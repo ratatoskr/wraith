@@ -1,8 +1,9 @@
-//! The game's file I/O as tuft's VFS sees it: its hooks, and recent activity for the workbench's IO page.
+//! The game's file I/O as tuft's VFS sees it: its hooks, and recent activity for the workbench's VFS panel.
 
 const Vfs = @This();
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -43,7 +44,7 @@ pub const Entry = struct {
     path: Message(max_path) = .{},
 };
 
-lock: Atomic(bool) = .init(false),
+lock: SpinLock = .{},
 entries: [capacity]Entry = undefined,
 next_seq: u64 = 0,
 start_ns: u64 = 0,
@@ -169,11 +170,11 @@ pub fn latest(self: *Vfs) ?Entry {
 }
 
 fn acquire(self: *Vfs) void {
-    while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    self.lock.lock();
 }
 
 fn release(self: *Vfs) void {
-    self.lock.store(false, .release);
+    self.lock.unlock();
 }
 
 const tests = struct {

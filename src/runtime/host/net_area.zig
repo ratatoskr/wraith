@@ -4,6 +4,7 @@ const std = @import("std");
 const Files = @import("../Files.zig");
 const Vfs = @import("../Vfs.zig");
 const Jobs = @import("../Jobs.zig");
+const Activity = @import("../Activity.zig");
 
 const api = @import("wraith_api");
 const core = @import("wraith_core");
@@ -96,7 +97,10 @@ fn checkUrl(loaded: *Loaded, url: []const u8) ?anyerror {
     const uri = parseUrl(url) catch return sal.host().explain(error.InvalidUrl, "{s} isn't an http:// or https:// URL", .{url});
     var buf: [256]u8 = undefined;
     const name = hostOf(uri, &buf) catch return error.InvalidUrl;
-    if (!loaded.allowsHost(name)) return notDeclared(name);
+    if (!loaded.allowsHost(name)) {
+        Activity.refused(.net, "request", loaded.name, url);
+        return notDeclared(name);
+    }
     return null;
 }
 
@@ -192,6 +196,8 @@ const Job = struct {
     /// When something last arrived, for the watchdog.
     heard: Atomic(u64) = .init(0),
     work: union(enum) { none, fetch: FetchResolver, download: DownloadResolver } = .none,
+    /// The plugin's name, for the Permissions panel.
+    who: []const u8 = "",
 
     fn make(loaded: *Loaded, owner: *sal.Owner, request: W.Net.Request, active: ?*Active) !*Job {
         const job = try allocator.create(Job);
@@ -218,6 +224,7 @@ const Job = struct {
                 else => .GET,
             },
             .url = try a.dupe(u8, request.url),
+            .who = try a.dupe(u8, loaded.name),
             .headers = headers,
             .body = try a.dupe(u8, request.body),
             .max = request.max_bytes,
@@ -256,11 +263,32 @@ const Job = struct {
 
     fn run(job: *Job) void {
         defer job.free();
+        const started = core.timing.now();
         switch (job.work) {
             .none => {},
-            .fetch => |r| settle(job, r, job.send(r, Raw.Wraith_Net_Response, fetchBody)),
-            .download => |r| settle(job, r, job.send(r, u64, downloadBody)),
+            .fetch => |r| {
+                const got = job.send(r, Raw.Wraith_Net_Response, fetchBody);
+                job.note("fetch", started, if (got) |_| null else |err| err, null);
+                settle(job, r, got);
+            },
+            .download => |r| {
+                const got = job.send(r, u64, downloadBody);
+                job.note("download", started, if (got) |_| null else |err| err, if (got) |n| n else |_| null);
+                settle(job, r, got);
+            },
         }
+    }
+
+    fn note(job: *const Job, what: []const u8, started: u64, err: ?anyerror, size: ?u64) void {
+        if (err) |e| if (e == error.Gone) return;
+        Activity.note(.{
+            .area = .net,
+            .what = what,
+            .result = if (err != null) .failed else .ok,
+            .err = err,
+            .size = size,
+            .ns = core.timing.now() -| started,
+        }, job.who, job.url);
     }
 
     /// Races the request against a watchdog, which cancels it once it's stalled or should stop.

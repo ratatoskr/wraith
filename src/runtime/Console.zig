@@ -22,5 +22,5 @@ pub fn show() void {
     core.log.setStderr(true);
     core.logo.print();
     // A line logged after stderr's on but before this reads it shows twice, which beats missing
-    LogHistory.global.replay();
+    core.log_ring.replay(&LogHistory.global);
 }

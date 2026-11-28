@@ -305,6 +305,13 @@ pub fn list(self: *Jobs, out: []Info) usize {
     return n;
 }
 
+/// How many distinct job and owner names are kept, for the Memory panel.
+pub fn namesKept(self: *Jobs) usize {
+    self.lock.lock();
+    defer self.lock.unlock();
+    return if (self.names) |*n| n.count() else 0;
+}
+
 pub fn runningCount(self: *Jobs) usize {
     self.lock.lock();
     defer self.lock.unlock();

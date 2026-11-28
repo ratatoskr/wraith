@@ -51,7 +51,8 @@ pub const SchemasPanel = @import("panels/Schemas.zig");
 pub const Classes = @import("panels/Classes.zig");
 pub const Hooks = @import("panels/Hooks.zig");
 pub const Claims = @import("panels/Claims.zig");
-pub const FileIo = @import("panels/FileIo.zig");
+pub const VfsPanel = @import("panels/VfsPanel.zig");
+pub const PermissionsPanel = @import("panels/Permissions.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
 pub const JobsPanel = @import("panels/Jobs.zig");
@@ -126,7 +127,8 @@ pub const Panels = struct {
     classes: Classes,
     hooks: Hooks,
     claims: Claims,
-    file_io: FileIo,
+    vfs: VfsPanel,
+    permissions: PermissionsPanel,
     log: Log = .{},
     timings: Timings = .{},
     jobs: JobsPanel = .{},
@@ -164,7 +166,8 @@ pub const Own = enum {
     environment,
     hooks,
     claims,
-    io,
+    vfs,
+    permissions,
 };
 
 const OwnTab = struct {
@@ -201,7 +204,8 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .environment = .{ .title = "Environment", .panel = "environment", .parent = .diagnostics },
     .hooks = .{ .title = "Hooks", .panel = "hooks", .parent = .diagnostics },
     .claims = .{ .title = "Claims", .panel = "claims", .parent = .diagnostics },
-    .io = .{ .title = "IO", .panel = "file_io", .parent = .diagnostics },
+    .vfs = .{ .title = "VFS", .panel = "vfs", .parent = .diagnostics },
+    .permissions = .{ .title = "Permissions", .panel = "permissions", .parent = .diagnostics },
 });
 
 /// Tabs drawing more than one panel.
@@ -359,7 +363,8 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
             .classes = .{ .nav = self.navigator(), .allocator = allocator },
             .hooks = .{ .nav = self.navigator() },
             .claims = .{ .nav = self.navigator() },
-            .file_io = .{ .allocator = allocator },
+            .vfs = .{ .allocator = allocator },
+            .permissions = .{ .allocator = allocator, .shell = options.shell },
             .environment = .{ .shell = options.shell },
             .frames = .{ .shell = options.shell },
             .console = .{ .wb = self },
@@ -464,7 +469,8 @@ pub const Tag = enum {
     environment,
     hooks,
     claims,
-    io,
+    vfs,
+    permissions,
     // In Scripts, split
     console,
     sessions,
@@ -600,7 +606,7 @@ pub fn destroy(self: *Workbench) void {
     self.panels.search.deinit();
     self.panels.accesses.deinit();
     self.panels.addresses.deinit();
-    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "file_io", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
+    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "permissions", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
     for (self.documents.items) |d| Documents.freeDocument(self, d);
     self.project_menu.deinit();
     self.sig_maker.deinit();

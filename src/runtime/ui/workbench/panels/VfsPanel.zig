@@ -1,7 +1,7 @@
 //! The game's file I/O. What it opens, reads, writes and closes, what's open now, and the virtual
 //! files plugins serve.
 
-const FileIo = @This();
+const VfsPanel = @This();
 
 const std = @import("std");
 
@@ -39,7 +39,7 @@ virtual: []tuft_vfs.Store.Info = &.{},
 virtual_at: u64 = 0,
 virtual_picked: ui.Selection = .{},
 
-pub fn deinit(self: *FileIo) void {
+pub fn deinit(self: *VfsPanel) void {
     self.picked.deinit();
     self.open_picked.deinit();
     self.virtual_picked.deinit();
@@ -49,15 +49,15 @@ pub fn deinit(self: *FileIo) void {
     self.virtual = &.{};
 }
 
-pub fn draw(self: *FileIo) void {
+pub fn draw(self: *VfsPanel) void {
     const vfs = Vfs.global.vfs orelse {
-        ui.textDisabled("The game's file I/O isn't being watched. Turn on file_io in the settings and restart.", .{});
+        ui.textDisabled("The game's file I/O isn't being watched. Turn on Watch file access in Wraith's advanced settings, then restart.", .{});
         return;
     };
     const added = self.pull();
     self.refresh(vfs);
 
-    const bar = ui.tabBar("io") orelse return;
+    const bar = ui.tabBar("vfs") orelse return;
     defer bar.end();
     if (ui.tabItem(ui.format("Activity###activity", .{}), .{})) |tab| {
         defer tab.end();
@@ -75,7 +75,7 @@ pub fn draw(self: *FileIo) void {
 
 // Activity
 
-fn drawActivity(self: *FileIo, added: bool) void {
+fn drawActivity(self: *VfsPanel, added: bool) void {
     inline for (.{ .{ .open, "Opens" }, .{ .read, "Reads" }, .{ .write, "Writes" }, .{ .close, "Closes" }, .{ .fail, "Failures" } }) |pair| {
         _ = ui.checkbox(pair[1], self.ops.getPtr(pair[0]));
         ui.sameLine();
@@ -133,7 +133,7 @@ fn drawActivity(self: *FileIo, added: bool) void {
     }
 }
 
-fn activityRow(_: *FileIo, picking: anytype, row: usize, e: *const Entry) void {
+fn activityRow(_: *VfsPanel, picking: anytype, row: usize, e: *const Entry) void {
     const scope = ui.id(@as(i32, @truncate(@as(i64, @bitCast(e.seq)))));
     defer scope.end();
     ui.tableNextRow();
@@ -165,7 +165,7 @@ fn activityRow(_: *FileIo, picking: anytype, row: usize, e: *const Entry) void {
 }
 
 const Shown = struct {
-    io: *const FileIo,
+    io: *const VfsPanel,
 
     pub fn id(self: Shown, row: usize) u64 {
         return self.io.at(self.io.shown[row]).seq;
@@ -173,7 +173,7 @@ const Shown = struct {
 };
 
 /// Takes what's new, and the newest again since back to back reads grow it.
-fn pull(self: *FileIo) bool {
+fn pull(self: *VfsPanel) bool {
     var added = false;
     var batch: [64]Entry = undefined;
     var from = if (self.len > 0) self.next_seq -| 1 else self.next_seq;
@@ -194,7 +194,7 @@ fn pull(self: *FileIo) bool {
     }
 }
 
-fn push(self: *FileIo, e: Entry) void {
+fn push(self: *VfsPanel, e: Entry) void {
     if (self.len < self.entries.len) {
         self.entries[(self.head + self.len) % self.entries.len] = e;
         self.len += 1;
@@ -204,15 +204,15 @@ fn push(self: *FileIo, e: Entry) void {
     }
 }
 
-fn at(self: *const FileIo, i: usize) *const Entry {
+fn at(self: *const VfsPanel, i: usize) *const Entry {
     return &self.entries[(self.head + i) % self.entries.len];
 }
 
-fn atMut(self: *FileIo, i: usize) *Entry {
+fn atMut(self: *VfsPanel, i: usize) *Entry {
     return &self.entries[(self.head + i) % self.entries.len];
 }
 
-fn select(self: *FileIo) usize {
+fn select(self: *VfsPanel) usize {
     const text = std.mem.sliceTo(&self.filter, 0);
     var n: usize = 0;
     for (0..self.len) |i| {
@@ -227,7 +227,7 @@ fn select(self: *FileIo) usize {
 
 // Open files
 
-fn refresh(self: *FileIo, vfs: *tuft_vfs) void {
+fn refresh(self: *VfsPanel, vfs: *tuft_vfs) void {
     const now = core.timing.now();
     if (now -| self.open_at < refresh_ns and self.open_at != 0) return;
     self.open_at = now;
@@ -243,7 +243,7 @@ fn refresh(self: *FileIo, vfs: *tuft_vfs) void {
 
 const OpenColumn = enum { path, access, kind, handles, reads, read, writes, written, thread, age };
 
-fn drawOpen(self: *FileIo) void {
+fn drawOpen(self: *VfsPanel) void {
     const table = ui.table("open", 10, .{
         .borders = true,
         .row_background = true,
@@ -330,7 +330,7 @@ fn openOrder(_: void, column: ?OpenColumn, a: tuft_vfs.Snapshot, b: tuft_vfs.Sna
 
 // Virtual files
 
-fn drawVirtual(self: *FileIo, vfs: *tuft_vfs) void {
+fn drawVirtual(self: *VfsPanel, vfs: *tuft_vfs) void {
     if (self.virtual.len == 0) {
         ui.textDisabled("None. Plugins and scripts serve them with vfs.put.", .{});
         return;

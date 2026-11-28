@@ -8,6 +8,7 @@ const sal = @import("salamander_runtime");
 const api = @import("wraith_api");
 const tuft_window = @import("tuft_window");
 const Toasts = @import("wraith_ui").Toasts;
+const Atomic = @import("tuft_arch").atomic.Value;
 
 const poses = @import("pose.zig");
 const transform = @import("transform.zig");
@@ -101,10 +102,9 @@ pub fn apply(store: *poses.Store, actor: u64, file: PoseFile, as: LoadAs, scratc
 }
 
 /// A dialog's open, or a file's being written.
-var busy: std.atomic.Value(bool) = .init(false);
-/// Where the last one went, for the next. The saving thread's, while busy.
-var last_folder: [std.fs.max_path_bytes]u8 = undefined;
-var last_folder_len: usize = 0;
+var busy: Atomic(bool) = .init(false);
+/// Where the last one went, for the next. The dialog's thread's, while busy.
+var last_folder: []u8 = &.{};
 
 const Job = struct {
     text: []u8,
@@ -127,16 +127,20 @@ pub const Loaded = struct {
 };
 
 /// The last one read, till it's taken.
-var ready: std.atomic.Value(?*Loaded) = .init(null);
+var ready: Atomic(?*Loaded) = .init(null);
 
 /// What's been read since last time. The render thread's.
 pub fn take() ?*Loaded {
     return ready.swap(null, .acq_rel);
 }
 
-/// One read but never taken, as posing goes.
+/// One read but never taken, and the folder kept, as posing goes.
 pub fn deinit() void {
     if (take()) |l| l.destroy();
+    if (!busy.load(.acquire)) {
+        gpa.free(last_folder);
+        last_folder = &.{};
+    }
 }
 
 /// Asks which file, then reads it for `take`. False when a dialog's already up.
@@ -177,14 +181,11 @@ fn runLoad(actor: u64, as: LoadAs, toasts: *Toasts) void {
 
 /// The player's pick, or null if they didn't. Remembers its folder for next time.
 fn ask(mode: @FieldType(tuft_window.FileDialog, "mode"), title: []const u8, file_name: []const u8) ?[]u8 {
-    const window = @import("../host/ui.zig").gameWindow();
-    // Over the game, not owned by it, which would tie the dialog to the game's message loop
-    const over: ?tuft_window.Handle = if (window != 0) @ptrFromInt(window) else null;
     const picked = tuft_window.pickFile(gpa, .{
         .mode = mode,
-        .over = over,
+        .over = @import("../host/ui.zig").dialogOver(),
         .title = title,
-        .folder = last_folder[0..last_folder_len],
+        .folder = last_folder,
         .file_name = file_name,
         .kind = "Wraith pose",
         .extension = extension,
@@ -193,10 +194,10 @@ fn ask(mode: @FieldType(tuft_window.FileDialog, "mode"), title: []const u8, file
         return null;
     };
     const path = picked orelse return null;
-    if (std.fs.path.dirname(path)) |dir| if (dir.len <= last_folder.len) {
-        @memcpy(last_folder[0..dir.len], dir);
-        last_folder_len = dir.len;
-    };
+    if (std.fs.path.dirname(path)) |dir| if (gpa.dupe(u8, dir)) |kept| {
+        gpa.free(last_folder);
+        last_folder = kept;
+    } else |_| {};
     return path;
 }
 

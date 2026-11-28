@@ -705,7 +705,7 @@ const tests = struct {
                 runtime_debug: bool = false,
                 plugin_debug: bool = false,
                 fn each(s: *@This(), entry: *const LogHistory.Entry) bool {
-                    if (entry.level != .debug) return true;
+                    if (entry.meta.level != .debug) return true;
                     if (std.mem.eql(u8, entry.text, "Runtime debug check")) s.runtime_debug = true;
                     if (std.mem.eql(u8, entry.text, "[fixture] Fixture debug start")) s.plugin_debug = true;
                     return true;

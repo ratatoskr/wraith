@@ -10,6 +10,7 @@ const core = @import("wraith_core");
 const tuft_sys = @import("tuft_sys");
 const memory = @import("tuft_mem");
 const Files = @import("Files.zig");
+const Atomic = @import("tuft_arch").atomic.Value;
 const Jobs = @import("Jobs.zig");
 
 const log = core.log.scoped(.wraith_runtime);
@@ -33,6 +34,42 @@ hits: std.StringHashMapUnmanaged(Hit) = .empty,
 dirty: bool = false,
 changed_ns: u64 = 0,
 saver: ?*Jobs.Thread = null,
+/// This session's, for the Names panel.
+found: Atomic(u32) = .init(0),
+missed: Atomic(u32) = .init(0),
+moved: Atomic(u32) = .init(0),
+
+pub const Stats = struct {
+    entries: usize,
+    /// Looked up and still matching there.
+    hits: u32,
+    /// Not in it yet, so scanned.
+    misses: u32,
+    /// In it but no longer matching, so dropped and scanned.
+    stale: u32,
+};
+
+pub fn stats(self: *SigCache) Stats {
+    self.lock.lockShared();
+    defer self.lock.unlockShared();
+    const moved = self.moved.load(.monotonic);
+    return .{ .entries = self.hits.count(), .hits = self.found.load(.monotonic) -| moved, .misses = self.missed.load(.monotonic), .stale = moved };
+}
+
+/// Where it's kept, or empty when it isn't. Fixed once started.
+pub fn filePath(self: *const SigCache) []const u8 {
+    return self.path orelse "";
+}
+
+/// Everything, so the next launch scans afresh. Saved soon after.
+pub fn forgetAll(self: *SigCache) void {
+    self.lock.lock();
+    defer self.lock.unlock();
+    var it = self.hits.keyIterator();
+    while (it.next()) |k| self.allocator.free(k.*);
+    self.hits.clearRetainingCapacity();
+    self.touch();
+}
 
 const Hit = struct {
     offset: usize,
@@ -96,7 +133,11 @@ pub fn lookup(self: *SigCache, start_: usize, len: usize, pattern: []const u8, f
     const base = writeKey(&key.writer, start_, len, pattern, first_match) orelse return null;
     self.lock.lockShared();
     defer self.lock.unlockShared();
-    const hit = self.hits.get(key.written()) orelse return null;
+    const hit = self.hits.get(key.written()) orelse {
+        _ = self.missed.fetchAdd(1, .monotonic);
+        return null;
+    };
+    _ = self.found.fetchAdd(1, .monotonic);
     return .{ .at = base + hit.offset, .source = hit.source };
 }
 
@@ -109,6 +150,7 @@ pub fn remember(self: *SigCache, start_: usize, len: usize, pattern: []const u8,
     defer self.lock.unlock();
     const h = hit orelse {
         const gone = self.hits.fetchRemove(key.written()) orelse return;
+        _ = self.moved.fetchAdd(1, .monotonic);
         self.allocator.free(gone.key);
         self.touch();
         return;
@@ -260,6 +302,14 @@ test "keyed by the module's build and where the range sits in it" {
     try testing.expectEqual(null, cache.lookup(text.start, text.len, "48 8B ??", true));
     cache.remember(text.start, text.len, "48 8B ??", false, null);
     try testing.expectEqual(null, cache.lookup(text.start, text.len, "48 8B ??", false));
+    // One found then dropped as moved, and three not in it
+    const s = cache.stats();
+    try testing.expectEqual(0, s.hits);
+    try testing.expectEqual(1, s.stale);
+    try testing.expectEqual(3, s.misses);
+    cache.remember(text.start, text.len, "C3", false, .{ .at = text.start });
+    cache.forgetAll();
+    try testing.expectEqual(0, cache.stats().entries);
 }
 
 test "only another build of a loaded module is stale" {

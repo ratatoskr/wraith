@@ -1509,7 +1509,7 @@ test "log clear from its menu" {
     const ui = @import("wraith_ui");
     var frames = try Frames.init();
     defer frames.deinit();
-    @import("../../LogHistory.zig").global.add(.warn, .runtime, "test", "clear me");
+    @import("../../LogHistory.zig").global.add(.{ .level = .warn, .subsystem = .runtime, .scope = "test" }, "clear me");
     var log: Workbench.Log = .{};
     defer log.deinit();
     const io = c.ImGui_GetIO();
@@ -1549,7 +1549,7 @@ test "debug panels" {
     const wb = try Workbench.create(testing.allocator, .{});
     defer wb.destroy();
 
-    @import("../../LogHistory.zig").global.add(.warn, .runtime, "test", "debug panels test");
+    @import("../../LogHistory.zig").global.add(.{ .level = .warn, .subsystem = .runtime, .scope = "test" }, "debug panels test");
     frames.run(wb, 3);
     const panels = &wb.panels;
 

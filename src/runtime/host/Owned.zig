@@ -157,6 +157,15 @@ pub fn Owned(comptime Record: type) type {
             return true;
         }
 
+        /// Each of `owner`'s, under the lock, so `f` mustn't call back in.
+        pub fn visit(self: *Self, owner: *const Owner, context: anytype, comptime f: fn (@TypeOf(context), *Record) void) void {
+            self.lock.lockShared();
+            defer self.lock.unlockShared();
+            for (self.entries.items) |e| {
+                if (&e.record.loaded.owner == owner and !e.stopped) f(context, e.record);
+            }
+        }
+
         /// What `owner` has that's still going. A record with `going` says whether it is.
         pub fn count(self: *Self, owner: *const Owner) u32 {
             self.lock.lockShared();

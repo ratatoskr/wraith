@@ -94,7 +94,7 @@ fn write(w: *std.Io.Writer, f: Facts) !void {
             w: *std.Io.Writer,
             failed: bool = false,
             fn line(self: *@This(), entry: *const LogHistory.Entry) bool {
-                self.w.print("  {s: <5} {s}\r\n", .{ @tagName(entry.level), entry.text }) catch {
+                self.w.print("  {s: <5} {s}\r\n", .{ @tagName(entry.meta.level), entry.text }) catch {
                     self.failed = true;
                     return false;
                 };
@@ -188,7 +188,7 @@ const tests = struct {
             var history: LogHistory.Ring = .{};
             var report: Report = .{};
         };
-        S.history.add(.info, .runtime, "runtime", "before the crash");
+        S.history.add(.{ .level = .info, .subsystem = .runtime, .scope = "runtime" }, "before the crash");
 
         S.report.build(.{ .exception = e, .thread_id = 7, .exe = "kai.exe", .pid = 42, .dump_path = "kai-42-crash.dmp", .dump_error = null, .history = &S.history });
         const t = S.report.text();

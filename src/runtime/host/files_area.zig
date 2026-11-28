@@ -24,6 +24,8 @@ const allocator = core.heap.main;
 
 const Jobs = @import("../Jobs.zig");
 const tuft_window = @import("tuft_window");
+const Activity = @import("../Activity.zig");
+const Owner = @import("tuft_event").Owner;
 const GameInfo = @import("../GameInfo.zig");
 const file_io = @import("../Files.zig");
 
@@ -62,7 +64,10 @@ fn resolvePath(loaded: *Loaded, root: Files.Root, path: []const u8, access: Acce
     // Its own installed files are only to read, and the game's too without "files"
     const own = loaded.ownsPath(full) and !(access == .write and inside(full, loaded.copy_dir));
     const game = access == .read and inside(full, rootDir(loaded, .game));
-    if (!own and !game and !granted(loaded, full, access) and !loaded.allows(.files)) return wraith.undeclared(error.NotDeclared, "files");
+    if (!own and !game and !granted(loaded, full, access) and !loaded.allows(.files)) {
+        Activity.refused(.files, if (access == .write) "write" else "read", loaded.name, full);
+        return wraith.undeclared(error.NotDeclared, "files");
+    }
     return full;
 }
 
@@ -83,6 +88,23 @@ const Grant = struct {
 };
 
 var grants: host.Owned(Grant) = .{};
+
+/// What the player's picked for a plugin, for the Permissions panel.
+pub const Picked = struct { path: []const u8, write: bool, folder: bool };
+
+pub fn pickedCount(owner: *const Owner) u32 {
+    return grants.count(owner);
+}
+
+/// Each of `owner`'s picks, under the list's lock.
+pub fn eachPicked(owner: *const Owner, context: anytype, comptime f: fn (@TypeOf(context), Picked) void) void {
+    const Visit = struct {
+        fn one(ctx: @TypeOf(context), g: *Grant) void {
+            f(ctx, .{ .path = g.path, .write = g.write, .folder = g.folder });
+        }
+    };
+    grants.visit(owner, context, Visit.one);
+}
 
 fn grant(loaded: *Loaded, path: []const u8, write: bool, folder: bool) !void {
     const g = try allocator.create(Grant);
@@ -125,6 +147,8 @@ fn Back(comptime P: type) type {
 /// One call, run on a worker. Owns its paths and bytes.
 const FileJob = struct {
     path: []u8,
+    /// The plugin's name, for the Permissions panel, copied since it can go first.
+    who: []u8 = &.{},
     to: []u8 = &.{},
     bytes: []u8 = &.{},
     max: usize = file_io.default_max,
@@ -141,6 +165,7 @@ const FileJob = struct {
 
     fn free(job: *FileJob) void {
         allocator.free(job.path);
+        if (job.who.len > 0) allocator.free(job.who);
         if (job.to.len > 0) allocator.free(job.to);
         if (job.bytes.len > 0) allocator.free(job.bytes);
         allocator.destroy(job);
@@ -148,6 +173,8 @@ const FileJob = struct {
 
     fn run(job: *FileJob) void {
         defer job.free();
+        const before = Activity.actFor(job.who);
+        defer Activity.done(before);
         const io = wraith.ioOf() orelse return switch (job.work) {
             inline else => |r| r.fail(error.Failed),
         };
@@ -203,6 +230,7 @@ fn startFile(comptime P: type, comptime field: []const u8, loaded: *Loaded, root
         return pair.promise;
     };
     job.* = .{ .path = full, .to = to, .work = @unionInit(@FieldType(FileJob, "work"), field, .of(pair.resolver, loaded)) };
+    job.who = allocator.dupe(u8, loaded.name) catch &.{};
     if (@hasField(@TypeOf(extra), "bytes")) job.bytes = allocator.dupe(u8, extra.bytes) catch {
         job.free();
         pair.resolver.fail(error.Failed);
@@ -243,9 +271,7 @@ const Dialog = struct {
         d.* = .{ .arena = .init(allocator), .owner = t.owner, .loaded = loaded, .what = undefined };
         // The plugin's strings are only borrowed for the call
         const a = d.arena.allocator();
-        const window = host.ui.gameWindow();
-        // Over the game, not owned by it, which would tie the dialog to the game's message loop
-        const over: ?tuft_window.Handle = if (window != 0) @ptrFromInt(window) else null;
+        const over = host.ui.dialogOver();
         const copied = copy: {
             const title = a.dupe(u8, options.title) catch break :copy false;
             const folder = a.dupe(u8, options.folder) catch break :copy false;
@@ -488,6 +514,7 @@ pub const ImagesImpl = struct {
         // Elsewhere, like with "..", it needs to say so
         if (full) |f| {
             if (!loaded.allows(.files) and !ownsResolved(loaded, f)) {
+                Activity.refused(.files, "read", loaded.name, f);
                 allocator.free(f);
                 resolver.fail(wraith.undeclared(error.NotDeclared, "files"));
                 return pair.promise;
@@ -546,6 +573,8 @@ const Load = struct {
         if (!self.owner.enter()) return self.resolver.drop();
         defer self.owner.leave();
         const io = wraith.ioOf() orelse return self.resolver.fail(error.Failed);
+        const before = Activity.actFor(self.loaded.name);
+        defer Activity.done(before);
         const bytes = file_io.readHere(io, allocator, self.path, max_file) catch |err|
             return self.resolver.fail(if (err == error.NotFound) error.NotFound else error.Failed);
         defer allocator.free(bytes);
@@ -638,6 +667,11 @@ const tests = struct {
         try grant(&loaded, elsewhere, false, false);
         try testing.expectError(error.NotFound, files.read(.data, elsewhere, 0).wait());
         try testing.expectError(error.NotDeclared, files.write(.data, elsewhere, "x").wait());
+        // Shown in the Permissions panel as refused, under the plugin's name
+        const last = Activity.ring.get(Activity.ring.count() - 1).?;
+        try testing.expectEqual(Activity.Result.refused, last.meta.result);
+        try testing.expectEqualStrings(loaded.name, Activity.whoOf(&last));
+        try testing.expectEqualStrings(elsewhere, Activity.onOf(&last));
         // A folder, everything in it
         const picked = try std.fs.path.join(testing.allocator, &.{ root, "picked" });
         defer testing.allocator.free(picked);

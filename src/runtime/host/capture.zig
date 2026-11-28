@@ -1,6 +1,7 @@
 //! Frame captures. Owners ask for the next frame drawn at a point, and the overlay copies it only then.
 
 const std = @import("std");
+const Activity = @import("../Activity.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -241,9 +242,11 @@ var creating: sync.RwLock = .{};
 pub fn capture(loaded: *Loaded, point: Point) Promise {
     const pair = Promise.make() catch return .{};
     if (!loaded.allows(.capture)) {
+        Activity.refused(.capture, "capture", loaded.name, "");
         pair.resolver.fail(host.wraith.undeclared(error.NotDeclared, "capture"));
         return pair.promise;
     }
+    Activity.note(.{ .area = .capture, .what = "capture" }, loaded.name, "");
     if (!frame.framesOn()) {
         pair.resolver.fail(error.NoFrames);
         return pair.promise;

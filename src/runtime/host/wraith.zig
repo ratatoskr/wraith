@@ -85,6 +85,7 @@ pub const Service = W.Plugin.Service;
 const allocator = core.heap.main;
 const Jobs = @import("../Jobs.zig");
 const SigCache = @import("../SigCache.zig");
+const Activity = @import("../Activity.zig");
 const memory = @import("tuft_mem");
 const log = core.log.scoped(.wraith_runtime);
 
@@ -455,9 +456,11 @@ const ClipboardImpl = struct {
     pub fn text(loaded: *Loaded) TextPromise {
         const pair = TextPromise.make() catch return .{};
         if (!loaded.allows(.clipboard)) {
+            Activity.refused(.clipboard, "read", loaded.name, "");
             pair.resolver.fail(undeclared(error.NotDeclared, "clipboard"));
             return pair.promise;
         }
+        Activity.note(.{ .area = .clipboard, .what = "read" }, loaded.name, "");
         const t = tablesOf(loaded) orelse {
             pair.resolver.drop();
             return pair.promise;
@@ -477,9 +480,11 @@ const ClipboardImpl = struct {
     pub fn setText(loaded: *Loaded, value: []const u8) SetPromise {
         const pair = SetPromise.make() catch return .{};
         if (!loaded.allows(.clipboard)) {
+            Activity.refused(.clipboard, "write", loaded.name, "");
             pair.resolver.fail(undeclared(error.NotDeclared, "clipboard"));
             return pair.promise;
         }
+        Activity.note(.{ .area = .clipboard, .what = "write", .size = value.len }, loaded.name, "");
         const t = tablesOf(loaded) orelse {
             pair.resolver.drop();
             return pair.promise;

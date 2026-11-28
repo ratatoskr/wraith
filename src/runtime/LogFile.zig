@@ -3,6 +3,7 @@
 const LogFile = @This();
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -58,7 +59,7 @@ pub fn open(self: *LogFile, allocator: std.mem.Allocator, io: std.Io, dir: []con
     self.writeRaw(std.fmt.bufPrint(&line_buf, "--- {s} (pid {d}), {d}-{d:0>2}-{d:0>2} ---\r\n", .{ exe_name, pid, t.year, t.month, t.day }) catch return);
     if (history) |h| h.visit(0, self, struct {
         fn write(log_file: *LogFile, e: *const LogHistory.Entry) bool {
-            log_file.writeLine(e.level, @tagName(e.subsystem), e.text);
+            log_file.writeLine(e.meta.level, @tagName(e.meta.subsystem), e.text);
             return true;
         }
     }.write);
@@ -138,7 +139,7 @@ fn drain(self: *LogFile) bool {
 const Queue = struct {
     const size = 256 << 10;
 
-    busy: Atomic(bool) = .init(false),
+    busy: SpinLock = .{},
     bytes: [size]u8 = undefined,
     /// Both only count up. `head - tail` is what's queued.
     head: usize = 0,
@@ -175,11 +176,11 @@ const Queue = struct {
     }
 
     fn acquire(self: *Queue) void {
-        while (self.busy.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+        self.busy.lock();
     }
 
     fn release(self: *Queue) void {
-        self.busy.store(false, .release);
+        self.busy.unlock();
     }
 };
 fn prepare(allocator: std.mem.Allocator, io: std.Io, dir: []const u8, own: []const u8) !void {

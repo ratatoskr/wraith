@@ -34,10 +34,10 @@ fn write(record: *const core.log.Record) void {
 }
 
 fn keep(record: *const core.log.Record) void {
-    lines.add(record.level, record.subsystem, record.scope, record.message);
+    lines.add(.{ .level = record.level, .subsystem = record.subsystem, .scope = record.scope }, record.message);
 }
 
 /// A line written after stderr's on but before this reads it shows twice, which beats missing.
 fn replay() void {
-    lines.replay();
+    core.log_ring.replay(&lines);
 }

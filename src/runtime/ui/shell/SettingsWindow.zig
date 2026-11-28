@@ -539,9 +539,7 @@ fn pick(job: *PickJob) void {
         job.arena.deinit();
         picker_allocator.destroy(job);
     }
-    const window = @import("../../host/ui.zig").gameWindow();
-    // Over the game, not owned by it, which would tie the dialog to the game's message loop
-    const over: ?tuft_window.Handle = if (window != 0) @ptrFromInt(window) else null;
+    const over = @import("../../host/ui.zig").dialogOver();
     const result = if (job.file)
         tuft_window.pickFile(picker_allocator, .{ .mode = .open, .over = over, .title = job.title, .folder = job.folder, .extension = job.extension })
     else

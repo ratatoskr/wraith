@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
+const RefCount = @import("tuft_arch").atomic.RefCount;
 
 const sys = @import("tuft_sys");
 
@@ -122,7 +123,7 @@ const Waiter = struct {
     /// The thread registering it, where settling straight away just goes round again.
     on: std.Thread.Id,
     /// The promise's and the task's.
-    refs: Atomic(u8) = .init(2),
+    refs: RefCount(u8) = .init(2),
 
     const Phase = enum(u8) { registering, parked, woken, claimed };
     const gpa = std.heap.smp_allocator;
@@ -149,7 +150,7 @@ const Waiter = struct {
     }
 
     fn release(w: *Waiter) void {
-        if (w.refs.fetchSub(1, .acq_rel) == 1) gpa.destroy(w);
+        if (w.refs.release()) gpa.destroy(w);
     }
 };
 

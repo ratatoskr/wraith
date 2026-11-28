@@ -10,6 +10,6 @@ pub var global: Ring = .{};
 pub const sink: core.log.Sink = .{ .write = record };
 
 fn record(r: *const core.log.Record) void {
-    global.add(r.level, r.subsystem, r.scope, r.message);
+    global.add(.{ .level = r.level, .subsystem = r.subsystem, .scope = r.scope }, r.message);
     core.log.default_sink.write(r);
 }

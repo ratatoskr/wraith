@@ -8,6 +8,7 @@ const api = @import("wraith_api");
 const input = @import("wraith_platform").input;
 const sync = @import("tuft_sys").sync;
 const Atomic = @import("tuft_arch").atomic.Value;
+const RefCount = @import("tuft_arch").atomic.RefCount;
 const Owner = @import("tuft_event").Owner;
 const OnGone = @import("Owned.zig").OnGone;
 
@@ -40,10 +41,10 @@ pub const Entry = struct {
     kept: ?*Kept = null,
     arena: std.heap.ArenaAllocator,
     /// The list's, plus one for each call in flight.
-    refs: Atomic(u32) = .init(1),
+    refs: RefCount(u32) = .init(1),
 
     fn release(self: *Entry) void {
-        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (!self.refs.release()) return;
         self.handler.release();
         if (self.kept) |k| k.free();
         var arena = self.arena;
@@ -248,7 +249,7 @@ pub fn removeFor(owner: *Owner, id: []const u8) void {
 
 /// Waits for its calls unless one of them is ours, then lets it go.
 fn finish(entry: *Entry) void {
-    if (calling == 0) while (entry.refs.load(.acquire) > 1) std.Thread.yield() catch {};
+    if (calling == 0) while (entry.refs.holders() > 1) std.Thread.yield() catch {};
     entry.release();
 }
 
@@ -299,7 +300,7 @@ pub fn call(name: []const u8, event: api.TweakEvent, problem: *api.TweakProblem)
         lock.lockShared();
         defer lock.unlockShared();
         for (entries.items) |e| if (std.mem.eql(u8, e.name, name)) {
-            _ = e.refs.fetchAdd(1, .acq_rel);
+            e.refs.retain();
             break :blk e;
         };
         return .gone;

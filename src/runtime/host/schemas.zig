@@ -302,7 +302,7 @@ fn findManaged(m: ManagedName, member: managed_area.Member, name: []const u8) Sc
 fn locate(annotations: []const SalSchema.Annotation, which: []const u8, name: []const u8) Schemas.Error!usize {
     var steps: [sigs.max_steps]mem.Sig.Step = undefined;
     const sig = (sigs.of(annotations, "wraith", which, &steps) catch unreachable) orelse return sal.host().explain(error.NotFound, "{s} has no [{s}]", .{ name, which });
-    const found = Names.global.symbols().scan(sig, name).unwrap() catch |err| return sal.host().explain(error.NotFound, "{s}'s [{s}(\"{s}\")] wasn't found: {t}", .{ name, which, sig.pattern, err });
+    const found = Names.global.symbols().scan(sig, name).unwrap() catch |err| return sal.host().explain(error.NotFound, "{s}'s [{s}(\"{s}\")] wasn't found: {t}", .{ name, if (sig.refers != null) "Str" else which, sig.refers orelse sig.pattern, err });
     return found;
 }
 

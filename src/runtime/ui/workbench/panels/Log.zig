@@ -106,7 +106,7 @@ fn select(self: *Log) usize {
         n: usize = 0,
 
         fn each(s: *@This(), e: *const Entry) bool {
-            if (!s.log.levels.get(e.level)) return true;
+            if (!s.log.levels.get(e.meta.level)) return true;
             if (s.text.len != 0 and std.ascii.findIgnoreCase(e.text, s.text) == null) return true;
             s.log.shown[s.n] = e.seq;
             s.n += 1;
@@ -120,13 +120,13 @@ fn select(self: *Log) usize {
 
 const line_fmt = "{d:>9.3}  {s:<5}  {t:<8}  {s}";
 
-fn lineArgs(e: *const Entry) struct { f64, []const u8, @TypeOf(e.subsystem), []const u8 } {
-    return .{ @as(f64, @floatFromInt(e.time_ns)) / std.time.ns_per_s, @tagName(e.level), e.subsystem, e.text };
+fn lineArgs(e: *const Entry) struct { f64, []const u8, @TypeOf(e.meta.subsystem), []const u8 } {
+    return .{ @as(f64, @floatFromInt(e.time_ns)) / std.time.ns_per_s, @tagName(e.meta.level), e.meta.subsystem, e.text };
 }
 
 fn line(_: *Log, picking: anytype, row: usize, e: *const Entry) void {
     // Packed ABGR, like ImGui's
-    const colour: ?u32 = switch (e.level) {
+    const colour: ?u32 = switch (e.meta.level) {
         .err => 0xFF6666FF,
         .warn => 0xFF4DCCFF,
         .info => null,

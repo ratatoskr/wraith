@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
+const RefCount = @import("tuft_arch").atomic.RefCount;
 
 const api = @import("wraith_api");
 const Owner = @import("Owner.zig");
@@ -175,7 +176,7 @@ pub fn onRender(io: std.Io, comptime func: anytype, args: std.meta.ArgsTuple(@Ty
         result: R = undefined,
         state: Atomic(State) = .init(.waiting),
         done: std.Io.Event = .unset,
-        refs: Atomic(u8) = .init(2),
+        refs: RefCount(u8) = .init(2),
 
         const State = enum(u8) { waiting, running, dropped };
         const gpa = std.heap.smp_allocator;
@@ -189,7 +190,7 @@ pub fn onRender(io: std.Io, comptime func: anytype, args: std.meta.ArgsTuple(@Ty
         }
 
         fn release(self: *@This()) void {
-            if (self.refs.fetchSub(1, .acq_rel) == 1) gpa.destroy(self);
+            if (self.refs.release()) gpa.destroy(self);
         }
     };
 

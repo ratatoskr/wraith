@@ -15,6 +15,7 @@ pub const log = @import("log.zig");
 pub const logo = @import("logo.zig");
 pub const log_ring = @import("LogRing.zig");
 pub const LogRing = log_ring.LogRing;
+pub const TextRing = log_ring.TextRing;
 pub const meta = @import("tuft_arch").meta;
 pub const runtime_abi = @import("runtime_abi.zig");
 pub const arch = @import("arch.zig");

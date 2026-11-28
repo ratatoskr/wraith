@@ -10,6 +10,7 @@ const core = @import("wraith_core");
 const wraith_platform = @import("wraith_platform");
 
 const Vfs = @import("Vfs.zig");
+const Activity = @import("Activity.zig");
 const Jobs = @import("Jobs.zig");
 const frame = @import("host/frame.zig");
 
@@ -139,44 +140,82 @@ fn hop(comptime name: []const u8, comptime f: anytype, args: std.meta.ArgsTuple(
 
 // Right here
 
+/// A call's bypass of the VFS, and its line in the Permissions panel once it ends.
+const Note = struct {
+    what: []const u8,
+    on: []const u8,
+    started: u64,
+    size: ?u64 = null,
+    err: ?Error = null,
+
+    fn begin(comptime what: []const u8, on: []const u8) Note {
+        Vfs.beginBypass();
+        return .{ .what = what, .on = on, .started = core.timing.now() };
+    }
+
+    fn fail(n: *Note, err: anyerror) Error {
+        const e = mapError(err);
+        n.err = e;
+        return e;
+    }
+
+    fn end(n: *Note) void {
+        Vfs.endBypass();
+        Activity.note(.{
+            .area = .files,
+            .what = n.what,
+            .result = if (n.err != null) .failed else .ok,
+            .err = n.err,
+            .size = n.size,
+            .ns = core.timing.now() -| n.started,
+        }, Activity.who(), n.on);
+    }
+};
+
 pub fn readHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![]u8 {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max)) catch |err| mapError(err);
+    var n: Note = .begin("read", path);
+    defer n.end();
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max)) catch |err| return n.fail(err);
+    n.size = bytes.len;
+    return bytes;
 }
 
 pub fn readZHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![:0]u8 {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    return std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(max), .of(u8), 0) catch |err| mapError(err);
+    var n: Note = .begin("read", path);
+    defer n.end();
+    const bytes = std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(max), .of(u8), 0) catch |err| return n.fail(err);
+    n.size = bytes.len;
+    return bytes;
 }
 
 pub fn writeHere(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    core.files.writeHere(io, path, bytes, .{ .make_dir = true, .replace = true }) catch |err| return mapError(err);
+    var n: Note = .begin("write", path);
+    defer n.end();
+    n.size = bytes.len;
+    core.files.writeHere(io, path, bytes, .{ .make_dir = true, .replace = true }) catch |err| return n.fail(err);
 }
 
 pub fn appendHere(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
+    var n: Note = .begin("append", path);
+    defer n.end();
+    n.size = bytes.len;
     const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch |err| return mapError(err);
-    const file = cwd.createFile(io, path, .{ .truncate = false }) catch |err| return mapError(err);
+    if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch |err| return n.fail(err);
+    const file = cwd.createFile(io, path, .{ .truncate = false }) catch |err| return n.fail(err);
     defer file.close(io);
-    const end = file.length(io) catch |err| return mapError(err);
-    file.writePositionalAll(io, bytes, end) catch |err| return mapError(err);
+    const end = file.length(io) catch |err| return n.fail(err);
+    file.writePositionalAll(io, bytes, end) catch |err| return n.fail(err);
 }
 
 pub fn listHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return mapError(err);
+    var n: Note = .begin("list", path);
+    defer n.end();
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return n.fail(err);
     defer dir.close(io);
     var out: std.ArrayList(Info) = .empty;
     errdefer freeList(gpa, out.items);
     var it = dir.iterate();
-    while (it.next(io) catch |err| return mapError(err)) |entry| {
+    while (it.next(io) catch |err| return n.fail(err)) |entry| {
         const st = dir.statFile(io, entry.name, .{}) catch continue;
         const name = try gpa.dupe(u8, entry.name);
         out.append(gpa, infoOf(st, name)) catch |err| {
@@ -188,15 +227,15 @@ pub fn listHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]In
 }
 
 pub fn walkHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return mapError(err);
+    var n: Note = .begin("walk", path);
+    defer n.end();
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return n.fail(err);
     defer dir.close(io);
-    var walker = dir.walk(gpa) catch |err| return mapError(err);
+    var walker = dir.walk(gpa) catch |err| return n.fail(err);
     defer walker.deinit(io);
     var out: std.ArrayList(Info) = .empty;
     errdefer freeList(gpa, out.items);
-    while (walker.next(io) catch |err| return mapError(err)) |entry| {
+    while (walker.next(io) catch |err| return n.fail(err)) |entry| {
         if (entry.kind != .file and entry.kind != .directory) continue;
         const st = entry.dir.statFile(io, entry.basename, .{}) catch continue;
         const name = try gpa.dupe(u8, entry.path);
@@ -217,9 +256,9 @@ pub fn freeList(gpa: std.mem.Allocator, infos: []const Info) void {
 }
 
 pub fn statHere(io: std.Io, path: []const u8) Error!Info {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| return mapError(err);
+    var n: Note = .begin("stat", path);
+    defer n.end();
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| return n.fail(err);
     return infoOf(st, "");
 }
 
@@ -228,60 +267,60 @@ fn infoOf(st: std.Io.File.Stat, name: []const u8) Info {
 }
 
 pub fn removeHere(io: std.Io, path: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
+    var n: Note = .begin("remove", path);
+    defer n.end();
     const cwd = std.Io.Dir.cwd();
     cwd.deleteFile(io, path) catch |err| switch (err) {
-        error.IsDir => cwd.deleteDir(io, path) catch |e| return mapError(e),
-        else => return mapError(err),
+        error.IsDir => cwd.deleteDir(io, path) catch |e| return n.fail(e),
+        else => return n.fail(err),
     };
 }
 
 pub fn removeTreeHere(io: std.Io, path: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    std.Io.Dir.cwd().deleteTree(io, path) catch |err| return mapError(err);
+    var n: Note = .begin("remove tree", path);
+    defer n.end();
+    std.Io.Dir.cwd().deleteTree(io, path) catch |err| return n.fail(err);
 }
 
 pub fn moveHere(io: std.Io, from: []const u8, to: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
+    var n: Note = .begin("move", from);
+    defer n.end();
     const cwd = std.Io.Dir.cwd();
-    if (cwd.statFile(io, to, .{})) |_| return error.Exists else |_| {}
-    if (std.fs.path.dirname(to)) |dir| cwd.createDirPath(io, dir) catch |err| return mapError(err);
-    cwd.rename(from, cwd, to, io) catch |err| return mapError(err);
+    if (cwd.statFile(io, to, .{})) |_| return n.fail(error.PathAlreadyExists) else |_| {}
+    if (std.fs.path.dirname(to)) |dir| cwd.createDirPath(io, dir) catch |err| return n.fail(err);
+    cwd.rename(from, cwd, to, io) catch |err| return n.fail(err);
 }
 
 pub fn makeDirHere(io: std.Io, path: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    std.Io.Dir.cwd().createDirPath(io, path) catch |err| return mapError(err);
+    var n: Note = .begin("make folder", path);
+    defer n.end();
+    std.Io.Dir.cwd().createDirPath(io, path) catch |err| return n.fail(err);
 }
 
 pub fn copyTreeHere(io: std.Io, gpa: std.mem.Allocator, from: []const u8, to: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    wraith_platform.fs.copyDirectory(gpa, io, from, to) catch |err| return mapError(err);
+    var n: Note = .begin("copy tree", from);
+    defer n.end();
+    wraith_platform.fs.copyDirectory(gpa, io, from, to) catch |err| return n.fail(err);
 }
 
 pub fn extractZipHere(io: std.Io, path: []const u8, dest: []const u8) Error!void {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
+    var n: Note = .begin("unzip", path);
+    defer n.end();
     const cwd = std.Io.Dir.cwd();
-    cwd.createDirPath(io, dest) catch |err| return mapError(err);
-    var out = cwd.openDir(io, dest, .{}) catch |err| return mapError(err);
+    cwd.createDirPath(io, dest) catch |err| return n.fail(err);
+    var out = cwd.openDir(io, dest, .{}) catch |err| return n.fail(err);
     defer out.close(io);
-    var file = cwd.openFile(io, path, .{}) catch |err| return mapError(err);
+    var file = cwd.openFile(io, path, .{}) catch |err| return n.fail(err);
     defer file.close(io);
     var buf: [4096]u8 = undefined;
     var reader = file.reader(io, &buf);
-    std.zip.extract(out, &reader, .{ .allow_backslashes = true }) catch |err| return mapError(err);
+    std.zip.extract(out, &reader, .{ .allow_backslashes = true }) catch |err| return n.fail(err);
 }
 
 pub fn realPathHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]u8 {
-    Vfs.beginBypass();
-    defer Vfs.endBypass();
-    return std.Io.Dir.cwd().realPathFileAlloc(io, path, gpa) catch |err| mapError(err);
+    var n: Note = .begin("full path", path);
+    defer n.end();
+    return std.Io.Dir.cwd().realPathFileAlloc(io, path, gpa) catch |err| n.fail(err);
 }
 
 /// Background saves of a file like settings, the latest winning. Callers never wait on the disk.

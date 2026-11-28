@@ -81,6 +81,8 @@ pub fn draw(self: *Memory) void {
         ui.tooltip("The whole game process, as Windows sees it", .{});
     }
     ui.text("Tracked by Wraith {Bi:.1}", .{tracked});
+    ui.textDisabled("Strings kept once: {d} group names shared by Names' records, {d} job names", .{ @import("../../../Names.zig").sharedGroups(), @import("../../../Jobs.zig").global.namesKept() });
+    ui.tooltip("Pools that keep each distinct string once. Names' groups go once nothing uses them, job names stay till Wraith stops", .{});
 
     self.heapTable(heaps);
     if (ui.collapsingHeader("By zone", true)) self.zoneTable();

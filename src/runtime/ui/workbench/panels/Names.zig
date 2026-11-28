@@ -16,6 +16,7 @@ const ui = @import("wraith_ui");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const Names = @import("../../../Names.zig");
+const SigCache = @import("../../../SigCache.zig");
 const Navigator = @import("../Navigator.zig");
 const Clip = @import("wraith_ui").Clip;
 const Workbench = @import("../Workbench.zig");
@@ -195,6 +196,19 @@ fn matches(info: *const Info, text: []const u8) bool {
     return false;
 }
 
+/// Where sigs were found before, so launches check there first.
+fn drawSigCache() void {
+    const cache = &SigCache.global;
+    const path = cache.filePath();
+    if (path.len == 0) return ui.textDisabled("Where sigs were found isn't remembered here", .{});
+    const s = cache.stats();
+    ui.textDisabled("Remembered where {d} were found. This launch {d} were still there, {d} were new and {d} had moved", .{ s.entries, s.hits, s.misses, s.stale });
+    ui.tooltip("Kept per game in {s}, so a launch checks where each sig was found instead of scanning. A spot's only used if the bytes still match there, and a game update starts it over", .{path});
+    ui.sameLine();
+    if (ui.smallButton("Forget them")) cache.forgetAll();
+    ui.tooltip("So the next launch scans for every sig afresh", .{});
+}
+
 pub fn draw(self: *NamesPanel) void {
     const now = core.timing.now();
     if (Names.global.generation() != self.generation or now -| self.refreshed_ns >= refresh_ns) self.refresh();
@@ -233,6 +247,7 @@ pub fn draw(self: *NamesPanel) void {
         ui.textColored(orange, "Rescanning, {d} of {d}", .{ self.progress.done.load(.acquire), self.progress.total.load(.acquire) });
     }
 
+    if (self.filter == .scans) drawSigCache();
     if (ui.collapsingHeader("New scan", false)) self.scanBox();
 
     const table = ui.table("names", 7, .{
@@ -336,7 +351,7 @@ fn groupOf(info: *const Info) []const u8 {
 
 fn drawLocation(info: *const Info) void {
     if (info.scan) |*s| {
-        ui.text("sig(\"{s}\")", .{s.pattern});
+        if (Names.textOf(s.pattern) != null) ui.text("str({s})", .{s.pattern}) else ui.text("sig(\"{s}\")", .{s.pattern});
         if (ui.isItemHovered()) ui.tooltip("{s}\n0x{x} .. 0x{x} ({Bi:.1})", .{ s.pattern, s.start, s.start + s.len, s.len });
         ui.sameLine();
         if (s.section.len != 0) {

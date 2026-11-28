@@ -4,6 +4,8 @@ const Names = @This();
 
 const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
+const RefCount = @import("tuft_arch").atomic.RefCount;
+const SharedPool = @import("tuft_text").SharedPool;
 
 const core = @import("wraith_core");
 const tuft_sys = @import("tuft_sys");
@@ -84,6 +86,10 @@ pub const Scan = struct {
     /// Where it looked, worked out when it's recorded.
     module: []const u8 = "",
     section: []const u8 = "",
+    /// The sig's own text it was first asked for by, so the same text finds it without being parsed.
+    asked: []const u8 = "",
+    /// `asked` is a string anchor's text, not bytes.
+    asked_text: bool = false,
     /// Took the first match of several.
     first_match: bool = false,
     scanned: Result,
@@ -647,7 +653,7 @@ pub fn list(self: *Names, out: []Info) usize {
             .owner = e.owner,
             .size = e.size,
             .failed = failureOf(r),
-            .group = zeroed(e.group),
+            .group = heldOf(r).group.get(),
             .name = e.name,
             .label = e.label,
             .type = e.type,
@@ -668,11 +674,6 @@ pub fn list(self: *Names, out: []Info) usize {
         }
     }
     return n;
-}
-
-/// A record's group, which `copy` keeps zero-terminated.
-fn zeroed(group: []const u8) [:0]const u8 {
-    return group.ptr[0..group.len :0];
 }
 
 /// What `list` gave, once it's no longer looked at.
@@ -724,6 +725,8 @@ pub fn recordScan(self: *Names, owner: ?*const Owner, r: *const memory.scans.Rec
             .len = r.len,
             .first_match = r.first_match,
             .scanned = .{ .outcome = r.outcome, .address = r.address, .ns = r.ns, .source = r.source },
+            .asked = if (asking) |a| a.text else "",
+            .asked_text = if (asking) |a| a.is_text else false,
         } },
         .size = (r.pattern.len + 1) / 3,
     });
@@ -742,39 +745,90 @@ fn furthest(allowed: memory.Sources, range: memory.Range) memory.AddressSource {
 
 /// Reuses an earlier scan of the same pattern and place if there was one, else scans now.
 fn scanSig(self: *Names, sig: memory.Sig, name: []const u8, cost: Cost) memory.Address {
-    const range = sig.range() catch |err| return .fail(err);
-    const p = memory.pattern.parseAlloc(self.allocator, sig.pattern) catch |err| return .fail(err);
-    defer self.allocator.free(p);
-    const pattern = memory.scans.formatAlloc(self.allocator, p) catch |err| return .fail(err);
-    defer self.allocator.free(pattern);
+    const range = sig.searched() catch |err| return .fail(err);
     const allowed = sig.sources orelse sourcesNow();
     // Before the lock, since the disk copy can still be on its way
     const far = if (cost == .cheap) .live else furthest(allowed, range);
-    const now = core.timing.now();
-    const Match = struct { at: usize, source: memory.AddressSource };
-    const match: ?Match = blk: {
-        self.lock.lockShared();
-        defer self.lock.unlockShared();
-        for (self.records.items) |r| {
-            const s = switch (r.entry.where) {
-                .scan => |s| s,
-                else => continue,
-            };
-            if (s.start != range.start or s.len != range.len or s.first_match != sig.first_match or !std.mem.eql(u8, s.pattern, pattern)) continue;
-            const result = s.rescanned orelse s.scanned;
-            if (result.err == null and result.outcome == .found) {
-                // Found somewhere this lookup can't use, so it looks again itself
-                if (!allowed.has(result.source)) continue;
-                break :blk .{ .at = result.address, .source = result.source };
-            }
-            // Without scanning, one that failed stays failed, if it looked as far as this one would
-            if (cost == .cheap or (now -| r.when_ns < retry_ns and @backingInt(result.source) >= @backingInt(far))) return .fail(if (result.err == null and result.outcome == .not_unique) error.PatternNotUnique else error.SignatureNotFound);
-        }
-        break :blk null;
+    const look: Look = .{ .range = range, .first_match = sig.first_match, .allowed = allowed, .far = far, .now = core.timing.now(), .cost = cost };
+    const asked: Asked = .{ .text = sig.refers orelse sig.pattern, .is_text = sig.refers != null };
+    // Location text asks with the same text every frame, which finds it without parsing anything
+    var verdict = self.lookUp(look, .{ .asked = asked });
+    if (verdict == .none) {
+        var stack: [2048]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&stack, self.allocator);
+        const gpa = first.allocator();
+        const pattern = sig.key(gpa) catch |err| return .fail(err);
+        defer gpa.free(pattern);
+        verdict = self.lookUp(look, .{ .pattern = pattern });
+    }
+    const found = switch (verdict) {
+        .match => |m| sig.fromIn(name, m.at, m.source),
+        .failed => |err| return .fail(err),
+        .none, .again => if (cost == .cheap) return .fail(error.NotScanned) else found: {
+            // So the scans it records keep the text it was asked by
+            const before = asking;
+            asking = asked;
+            defer asking = before;
+            break :found sig.locateWith(name, allowed);
+        },
     };
-    const found = if (match) |m| sig.fromIn(name, m.at, m.source) else if (cost == .cheap) return .fail(error.NotScanned) else sig.locateWith(name, allowed);
     if (found.orNull() != null) found_source = noteSource(found_source, found.source);
     return found;
+}
+
+/// A sig's own text, as written.
+const Asked = struct { text: []const u8, is_text: bool };
+
+/// What `scanSig` is looking up, on this thread, for `recordScan`.
+threadlocal var asking: ?Asked = null;
+
+const Look = struct {
+    range: memory.Range,
+    first_match: bool,
+    allowed: memory.Sources,
+    far: memory.AddressSource,
+    now: u64,
+    cost: Cost,
+};
+
+const Verdict = union(enum) {
+    /// No scan of it yet.
+    none,
+    /// There's one, but it's to be scanned again.
+    again,
+    match: struct { at: usize, source: memory.AddressSource },
+    failed: anyerror,
+};
+
+/// An earlier scan of the same place, by the text it was asked for by or its pattern, and whether to use it.
+fn lookUp(self: *Names, look: Look, by: union(enum) { asked: Asked, pattern: []const u8 }) Verdict {
+    self.lock.lockShared();
+    defer self.lock.unlockShared();
+    var seen = false;
+    for (self.records.items) |r| {
+        const s = switch (r.entry.where) {
+            .scan => |s| s,
+            else => continue,
+        };
+        if (s.start != look.range.start or s.len != look.range.len or s.first_match != look.first_match) continue;
+        const same = switch (by) {
+            .asked => |a| s.asked_text == a.is_text and std.mem.eql(u8, s.asked, a.text),
+            .pattern => |p| std.mem.eql(u8, s.pattern, p),
+        };
+        if (!same) continue;
+        seen = true;
+        const result = s.rescanned orelse s.scanned;
+        if (result.err == null and result.outcome == .found) {
+            // Found somewhere this lookup can't use, so it looks again itself
+            if (!look.allowed.has(result.source)) continue;
+            return .{ .match = .{ .at = result.address, .source = result.source } };
+        }
+        // Without scanning, one that failed stays failed, if it looked as far as this one would
+        if (look.cost == .cheap or (look.now -| r.when_ns < retry_ns and @backingInt(result.source) >= @backingInt(look.far))) {
+            return .{ .failed = if (result.err == null and result.outcome == .not_unique) error.PatternNotUnique else error.SignatureNotFound };
+        }
+    }
+    return if (seen) .again else .none;
 }
 
 pub fn scanList(self: *Names, out: []ScanInfo) usize {
@@ -906,7 +960,9 @@ fn scanIds(self: *Names, gpa: std.mem.Allocator) ![]u64 {
 }
 
 /// Live memory first, then each copy `sources` has, till one has a match. Counts the matches there.
+/// Text in quotes, as a string anchor's key, is the code that points at it.
 pub fn scanRange(pattern: []const u8, start: usize, len: usize, sources: memory.Sources, first_match: bool) !Result {
+    if (textOf(pattern)) |text| return scanText(text, start, len, sources, first_match);
     const p = try memory.pattern.parseAlloc(core.heap.main, pattern);
     defer core.heap.main.free(p);
     const started = core.timing.now();
@@ -931,6 +987,38 @@ pub fn scanRange(pattern: []const u8, start: usize, len: usize, sources: memory.
                 else => if (first_match) .found else .not_unique,
             },
             .address = if (n == 0) 0 else matches[0],
+            .matches = n,
+            .ns = core.timing.now() -| started,
+            .source = source,
+        };
+        if (n > 0) return result;
+        last = result;
+    }
+    return last;
+}
+
+/// A string anchor's text, from its key.
+pub const textOf = memory.Sig.textOfKey;
+
+fn scanText(text: []const u8, start: usize, len: usize, sources: memory.Sources, first_match: bool) !Result {
+    const started = core.timing.now();
+    var last: anyerror!Result = error.NoSources;
+    for (memory.AddressSource.order) |source| {
+        if (!sources.has(source)) continue;
+        var arena: std.heap.ArenaAllocator = .init(core.heap.main);
+        defer arena.deinit();
+        const found = memory.refs.inCode(arena.allocator(), start, len, source, text, max_matches) catch |err| {
+            if (last) |_| {} else |_| last = err;
+            continue;
+        };
+        const n = found.len;
+        const result: Result = .{
+            .outcome = switch (n) {
+                0 => .not_found,
+                1 => .found,
+                else => if (first_match) .found else .not_unique,
+            },
+            .address = if (n == 0) 0 else found[0],
             .matches = n,
             .ns = core.timing.now() -| started,
             .source = source,
@@ -997,8 +1085,10 @@ fn copy(self: *Names, entry: Entry) !*Record {
     errdefer arena.deinit();
     const a = arena.allocator();
     var e = entry;
-    // Zero-terminated, for `Info.group`
-    e.group = try a.dupeSentinel(u8, entry.group, 0);
+    // Shared with every other record in it, and zero-terminated for `Info.group`
+    const group = try groups.acquire(entry.group);
+    errdefer groups.release(group);
+    e.group = group.get();
     e.name = try a.dupe(u8, entry.name);
     e.label = try a.dupe(u8, entry.label);
     e.type = try a.dupe(u8, entry.type);
@@ -1008,20 +1098,30 @@ fn copy(self: *Names, entry: Entry) !*Record {
         .scan => |s| blk: {
             var c = s;
             c.pattern = try a.dupe(u8, s.pattern);
+            c.asked = try a.dupe(u8, s.asked);
             try describeRange(a, s.start, s.len, &c);
             break :blk .{ .scan = c };
         },
     };
     const holder = try a.create(Held);
-    holder.* = .{ .arena = arena, .record = .{ .id = 0, .entry = e } };
+    holder.* = .{ .arena = arena, .group = group, .record = .{ .id = 0, .entry = e } };
     return &holder.record;
+}
+
+/// Records' group names, which many share. For the whole process, so a record held past its `Names` is fine.
+var groups: SharedPool = .init(core.heap.main);
+
+/// How many distinct group names records share, for the Memory panel.
+pub fn sharedGroups() usize {
+    return groups.count();
 }
 
 /// A record and the arena its copies are in, gone once nothing holds it.
 const Held = struct {
     arena: std.heap.ArenaAllocator,
+    group: SharedPool.Shared,
     /// The list's, and each lookup's using it outside the lock.
-    refs: Atomic(u32) = .init(1),
+    refs: RefCount(u32) = .init(1),
     record: Record,
 };
 
@@ -1030,15 +1130,19 @@ fn destroy(_: *Names, r: *Record) void {
     release(r);
 }
 
+fn heldOf(r: *Record) *Held {
+    return @fieldParentPtr("record", r);
+}
+
 /// Needs `lock`, at least shared, so it isn't going.
 fn retain(r: *Record) void {
-    const held: *Held = @fieldParentPtr("record", r);
-    _ = held.refs.fetchAdd(1, .monotonic);
+    heldOf(r).refs.retain();
 }
 
 fn release(r: *Record) void {
-    const held: *Held = @fieldParentPtr("record", r);
-    if (held.refs.fetchSub(1, .acq_rel) != 1) return;
+    const held = heldOf(r);
+    if (!held.refs.release()) return;
+    groups.release(held.group);
     var arena = held.arena;
     arena.deinit();
 }
@@ -1245,6 +1349,29 @@ const tests = struct {
         names.removeOwner(&kai);
         try testing.expectEqual(1, names.scanCount());
         try testing.expect(!names.rescan(first.id, .live_only));
+    }
+
+    test "location text asking again by the same text doesn't parse or allocate" {
+        const saved = core.log.mute(&.{.memory});
+        defer core.log.setFilter(saved);
+        var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        // Scans are recorded into the global one, as in the runtime
+        const names = &global;
+        names.* = .init(counting.allocator());
+        defer names.deinit();
+        const previous = memory.scans.setRecorder(recordOwn);
+        defer _ = memory.scans.setRecorder(previous);
+        // Written another way from how scans keep it
+        const text = "sig(\"b80df0ed5eb90df0ed5e\", Offset(5), Section(\".text\"))";
+        var problem: Location.Problem = .{};
+        try testing.expectEqual(@intFromPtr(&code) + 5, try names.eval(text, .none, &problem));
+        const before = counting.allocations;
+        for (0..3) |_| try testing.expectEqual(@intFromPtr(&code) + 5, try names.eval(text, .none, &problem));
+        try testing.expectEqual(before, counting.allocations);
+        // Found by what it was asked with, not its pattern
+        const s = names.records.items[0].entry.where.scan;
+        try testing.expectEqualStrings("B8 0D F0 ED 5E B9 0D F0 ED 5E", s.pattern);
+        try testing.expectEqualStrings("b80df0ed5eb90df0ed5e", s.asked);
     }
 
     test "scanning everything finds signatures nothing used yet" {

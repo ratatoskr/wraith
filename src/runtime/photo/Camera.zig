@@ -4,6 +4,7 @@
 const Camera = @This();
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 const Atomic = @import("tuft_arch").atomic.Value;
 const math = @import("tuft_math");
 const tuft_input = @import("tuft_input");
@@ -29,7 +30,7 @@ const title = "Camera";
 
 /// What the game's thread and the render thread share. The game's thread only copies in and out.
 const Shared = struct {
-    lock: Atomic(u32) = .init(0),
+    lock: SpinLock = .{},
     basis: rig.Basis = .default,
     metre: f32 = 1,
     /// The game's camera, as of the last frame the free camera was off
@@ -45,11 +46,11 @@ const Shared = struct {
     restarted: bool = false,
 
     fn acquire(s: *Shared) void {
-        while (s.lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+        s.lock.lock();
     }
 
     fn release(s: *Shared) void {
-        s.lock.store(0, .release);
+        s.lock.unlock();
     }
 };
 

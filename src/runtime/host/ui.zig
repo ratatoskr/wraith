@@ -256,6 +256,13 @@ pub fn graphicsApiName() ?[]const u8 {
     return std.enums.tagName(@TypeOf(a), a);
 }
 
+/// What Wraith's file dialogs show over: the game's window, but not owned by it, which would tie the
+/// dialog to the game's message loop. Null till it's found. Any thread.
+pub fn dialogOver() ?@import("tuft_window").Handle {
+    const window = gameWindow();
+    return if (window != 0) @ptrFromInt(window) else null;
+}
+
 /// The game's window handle, or 0 till it's found. Any thread.
 pub fn gameWindow() usize {
     const o = overlay orelse return 0;
