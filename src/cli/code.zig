@@ -294,10 +294,18 @@ test "text found in an exe on disk, and the function using it" {
     var text = "2c19 rohcna rts edoc htiarw".*;
     std.mem.reverse(u8, &text);
     const found = try findText(a, image, code, try image.dataSections(a), &text);
-    try testing.expect(found.verdict == .one or found.verdict == .one_function);
+    try testing.expect(found.refs.len > 0);
     // Where it is in the running exe, moved from its preferred base
     const loaded = @import("tuft_sys").module.containingBase(@intFromPtr(&anchored)).?;
-    try testing.expectEqual(@intFromPtr(&anchored) - loaded, found.refs[0].function.? - image.preferred);
+    const offset = @intFromPtr(&anchored) - loaded;
+    if (@sizeOf(usize) == 8) {
+        try testing.expect(found.verdict == .one or found.verdict == .one_function);
+        try testing.expectEqual(offset, found.refs[0].function.? - image.preferred);
+    } else {
+        // x86 has no unwind table, so the function's start is only a guess. The use itself is exact
+        const use = found.refs[0].at - image.preferred;
+        try testing.expect(use > offset and use - offset < 256);
+    }
 }
 
 test "offsets as the workbench copies them" {
