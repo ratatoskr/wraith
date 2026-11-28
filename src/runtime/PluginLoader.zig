@@ -11,7 +11,7 @@ const Text = @import("tuft_text").Text;
 const memory = @import("tuft_mem");
 
 const Known = @import("plugins/Known.zig");
-const Jobs = @import("plugins/Jobs.zig");
+const LoadQueue = @import("plugins/LoadQueue.zig");
 const discovery = @import("plugins/discovery.zig");
 const lifecycle = @import("plugins/lifecycle.zig");
 const Managed = @import("Managed.zig");
@@ -22,8 +22,8 @@ pub const Loaded = @import("plugins/Loaded.zig");
 pub const State = Known.State;
 pub const Info = Known.Info;
 pub const About = Known.About;
-pub const Op = Jobs.Op;
-pub const Job = Jobs.Job;
+pub const Op = LoadQueue.Op;
+pub const Job = LoadQueue.Job;
 
 allocator: std.mem.Allocator,
 io: std.Io,
@@ -44,7 +44,7 @@ game_engine: Text(32) = .{},
 game_engine_variant: Text(32) = .{},
 known: Known.List = .{},
 op_lock: tuft_sys.sync.RwLock = .{},
-jobs: Jobs = .{},
+load_queue: LoadQueue = .{},
 /// Turned off by the user, while `start` runs. A plugin that needs one fails instead of loading it.
 skipping: []const []const u8 = &.{},
 /// While `start` runs, when plugins that'll load haven't yet, for `supersedes`.
@@ -103,7 +103,7 @@ fn coreClrReady(ctx: *anyopaque) void {
 
 pub fn deinit(self: *PluginLoader) void {
     Managed.global.listen(self, null);
-    self.jobs.stop();
+    self.load_queue.stop();
     self.op_lock.lock();
     defer self.op_lock.unlock();
     var i = self.known.items.items.len;
@@ -186,7 +186,7 @@ pub fn rescan(self: *PluginLoader) !Job {
 
 /// Reloading a plugin reloads what depends on it, too.
 pub fn job(self: *PluginLoader, op: Op, name: []const u8) !Job {
-    return self.jobs.add(op, name);
+    return self.load_queue.add(op, name);
 }
 
 /// Returns how many were copied.
@@ -220,7 +220,7 @@ pub fn count(self: *PluginLoader) usize {
 }
 
 pub fn busy(self: *PluginLoader) bool {
-    return self.jobs.busy();
+    return self.load_queue.busy();
 }
 
 /// Tests and startup only, a job could unload it right after.
@@ -1647,5 +1647,5 @@ test {
     _ = tests;
     _ = discovery;
     _ = lifecycle;
-    _ = Jobs;
+    _ = LoadQueue;
 }

@@ -20,6 +20,8 @@ owner: Owner,
 copy_dir: []const u8,
 config_dir: []const u8,
 game_config_dir: []const u8,
+/// Its cache, safe to delete. Empty for sessions and tests.
+cache_dir: []const u8 = "",
 runner: Runner,
 allocator: std.mem.Allocator,
 start_ns: u64 = 0,
@@ -114,13 +116,20 @@ pub fn allowsHost(self: *const Loaded, host: []const u8) bool {
     return self.own() or self.manifest.value.permissions.allowsHost(host);
 }
 
+/// Runs in a script engine, one thread at a time: a JS or Lua plugin, a script session, or a project's tweaks.
+pub fn isScript(self: *const Loaded) bool {
+    if (self.session or self.project != null) return true;
+    const p = self.manifest.value.provider orelse return false;
+    return std.mem.eql(u8, p, "js") or std.mem.eql(u8, p, "lua");
+}
+
 fn own(self: *const Loaded) bool {
     return self.session or self.project != null or self.manifest.arena == null;
 }
 
-/// Whether `path` is in its copy or config folders, where it needs no permission.
+/// Whether `path` is in its copy, config or cache folders, where it needs no permission.
 pub fn ownsPath(self: *const Loaded, path: []const u8) bool {
-    for ([_][]const u8{ self.copy_dir, self.config_dir, self.game_config_dir }) |dir| {
+    for ([_][]const u8{ self.copy_dir, self.config_dir, self.game_config_dir, self.cache_dir }) |dir| {
         if (dir.len == 0 or !std.mem.startsWith(u8, path, dir)) continue;
         if (path.len == dir.len or std.fs.path.isSep(path[dir.len])) return true;
     }

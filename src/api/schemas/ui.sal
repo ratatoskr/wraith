@@ -16,7 +16,6 @@ struct Toast {
     f32 seconds;
 }
 
-error DialogError { Failed = 1 }
 
 namespace WorkbenchPanel {
     // On the Workbench's own thread, not the render or game thread. Read what game-thread code left
@@ -174,20 +173,6 @@ namespace Ui {
         bool descending;
     }
 
-    struct FileDialog {
-        bool save;
-        string title;
-        string folder;
-        string file_name;
-        string kind;
-        string extension;
-    }
-
-    struct FolderDialog {
-        string title;
-        string folder;
-    }
-
     // One row of a clipped list.
     fn void ClipRow(u32 index);
 
@@ -285,9 +270,6 @@ trait Ui {
     // Opens the Workbench's Classes on a C# class by full name. Any thread.
     void showClass(string class_name);
 
-    // Windows' own dialogs. The full path, or null if cancelled. One at a time per plugin.
-    async ?string!DialogError pickFile(FileDialog options);
-    async ?string!DialogError pickFolder(FolderDialog options);
 
     // For native code that binds Dear ImGui itself
 

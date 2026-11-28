@@ -2,6 +2,7 @@
 //! by name when first asked for, then kept.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const core = @import("wraith_core");
 const api = @import("wraith_api");
@@ -532,21 +533,20 @@ pub const SchemaError = error{ OutOfMemory, Invalid };
 pub fn readFolder(gpa: std.mem.Allocator, io: std.Io, name: []const u8, dir_path: []const u8, files: *std.ArrayList(File)) !void {
     const path = try std.fs.path.join(gpa, &.{ dir_path, "schemas" });
     defer gpa.free(path);
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return,
+    const entries = Files.walk(io, gpa, path) catch |err| switch (err) {
+        error.NotFound => return,
         else => return err,
     };
-    defer dir.close(io);
-    var walker = try dir.walk(gpa);
-    defer walker.deinit(io);
+    defer Files.freeList(gpa, entries);
     const start = files.items.len;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".sal")) continue;
+    for (entries) |entry| {
+        if (entry.directory or !std.mem.endsWith(u8, entry.name, ".sal")) continue;
         try files.ensureUnusedCapacity(gpa, 1);
-        const text = try dir.readFileAlloc(io, entry.path, gpa, .limited(max_file));
+        const full = try std.fs.path.join(gpa, &.{ path, entry.name });
+        defer gpa.free(full);
+        const text = try Files.read(io, gpa, full, max_file);
         errdefer gpa.free(text);
-        const file_name = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ name, entry.path });
-        std.mem.replaceScalar(u8, file_name, '\\', '/');
+        const file_name = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ name, entry.name });
         files.appendAssumeCapacity(.{ .name = file_name, .text = text });
     }
     // A bundle's sorted by name, so it's always the same

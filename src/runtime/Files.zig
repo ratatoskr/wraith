@@ -1,202 +1,441 @@
-//! The game's file I/O, through tuft's VFS. Keeps recent activity for the workbench's IO page.
-
-const Files = @This();
+//! All of Wraith's and plugins' own file I/O, whole files at a time, with the VFS bypassed so the game's I/O
+//! watchers never see it. From the game or render thread a call runs as a job and waits, since std's file
+//! calls need more stack than game threads have; anywhere else it runs right there. The `...Here` ones always
+//! run right there, for code already on a worker, like the plugin area's jobs.
+//!
+//! Only the log writer and crash handling go around it, since they have to work when nothing else does.
 
 const std = @import("std");
-const Atomic = @import("tuft_arch").atomic.Value;
-
 const core = @import("wraith_core");
-pub const Vfs = @import("tuft_vfs");
-const Message = @import("tuft_text").Message;
+const wraith_platform = @import("wraith_platform");
 
-const log = core.log.scoped(.wraith_runtime);
+const Vfs = @import("Vfs.zig");
+const Jobs = @import("Jobs.zig");
+const frame = @import("host/frame.zig");
 
-pub const capacity = 4096;
-pub const max_path = 240;
+pub const Error = error{ NotFound, Exists, Denied, WrongKind, NotEmpty, TooBig, InvalidPath, Failed, OutOfMemory };
 
-pub const Op = enum(u8) {
-    open,
-    /// An open that failed, or that a listener refused.
-    fail,
-    read,
-    write,
-    /// A write a listener refused.
-    refused,
-    close,
+pub const Info = struct {
+    /// In the caller's allocator for `list`. Empty for `stat`.
+    name: []const u8 = "",
+    directory: bool,
+    size: u64,
+    /// Milliseconds since 1970.
+    modified_ms: i64,
 };
 
-pub const Entry = struct {
-    seq: u64 = 0,
-    time_ns: u64 = 0,
-    op: Op,
-    /// `Vfs.File.id`, 0 for a failed open.
-    file: u64,
-    thread: u32,
-    /// Back to back reads or writes of a file add up in one entry.
-    count: u32 = 1,
-    bytes: u64 = 0,
-    /// The system's status for `fail`, like an NTSTATUS.
-    status: u32 = 0,
-    virtual: bool = false,
-    /// Opened somewhere else than asked, by a listener.
-    redirected: bool = false,
-    path: Message(max_path) = .{},
-};
+/// What `read` keeps when the caller doesn't say.
+pub const default_max = 64 << 20;
 
-lock: Atomic(bool) = .init(false),
-entries: [capacity]Entry = undefined,
-next_seq: u64 = 0,
-start_ns: u64 = 0,
-/// Off stops new entries, not the VFS.
-recording: Atomic(bool) = .init(true),
-vfs: ?*Vfs = null,
-subs: Subs = .{},
-
-const Subs = struct {
-    opened: ?@FieldType(Vfs, "opened").Subscription = null,
-    open_failed: ?@FieldType(Vfs, "open_failed").Subscription = null,
-    read: ?@FieldType(Vfs, "read").Subscription = null,
-    write: ?@FieldType(Vfs, "write").Subscription = null,
-    closed: ?@FieldType(Vfs, "closed").Subscription = null,
-};
-
-pub var global: Files = .{};
-
-/// Hooks the file calls. Nothing happens if that fails, besides a warning.
-pub fn start(self: *Files, allocator: std.mem.Allocator) void {
-    const vfs = Vfs.init(allocator) catch |err| {
-        log.warn("Can't watch the game's files: {t}", .{err});
-        return;
+fn mapError(err: anyerror) Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound, error.NotDir => error.NotFound,
+        error.PathAlreadyExists => error.Exists,
+        error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileBusy, error.SharingViolation => error.Denied,
+        error.IsDir => error.WrongKind,
+        error.DirNotEmpty => error.NotEmpty,
+        error.StreamTooLong, error.FileTooBig => error.TooBig,
+        error.NameTooLong, error.BadPathName, error.InvalidUtf8, error.InvalidWtf8 => error.InvalidPath,
+        else => error.Failed,
     };
-    self.vfs = vfs;
-    // Last, so it sees what other listeners did
-    const last: @import("tuft_event").event.Options = .{ .priority = std.math.minInt(i32) };
-    inline for (.{ "opened", "open_failed", "read", "write", "closed" }, .{ onOpened, onFailed, onRead, onWrite, onClosed }) |name, func| {
-        @field(self.subs, name) = @field(vfs, name).subscribeUnscopedOpts(self, func, last) catch |err| blk: {
-            log.warn("Can't record file activity: {t}", .{err});
-            break :blk null;
+}
+
+// From any thread
+
+/// Its whole contents, in `gpa`, up to `max` bytes.
+pub fn read(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![]u8 {
+    return hop("read file", readHere, .{ io, gpa, path, max });
+}
+
+/// Like `read`, zero-terminated for parsers that want it.
+pub fn readZ(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![:0]u8 {
+    return hop("read file", readZHere, .{ io, gpa, path, max });
+}
+
+/// Replaces it whole through a temporary file, so it's never left half written. Makes its folders.
+pub fn write(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
+    return hop("write file", writeHere, .{ io, path, bytes });
+}
+
+/// Onto the end, making it and its folders if they aren't there.
+pub fn append(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
+    return hop("append file", appendHere, .{ io, path, bytes });
+}
+
+/// What's in a folder, names in `gpa`. Free with `freeList`.
+pub fn list(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
+    return hop("list folder", listHere, .{ io, gpa, path });
+}
+
+/// Every file and folder under a folder, each `name` its path from there with `/` between folders, folders
+/// before what's in them. Free with `freeList`.
+pub fn walk(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
+    return hop("walk folder", walkHere, .{ io, gpa, path });
+}
+
+pub fn stat(io: std.Io, path: []const u8) Error!Info {
+    return hop("stat file", statHere, .{ io, path });
+}
+
+/// Whether there's a file or folder there.
+pub fn exists(io: std.Io, path: []const u8) bool {
+    _ = stat(io, path) catch return false;
+    return true;
+}
+
+/// A file, or an empty folder.
+pub fn remove(io: std.Io, path: []const u8) Error!void {
+    return hop("remove file", removeHere, .{ io, path });
+}
+
+/// A folder and everything in it. Fine if it isn't there.
+pub fn removeTree(io: std.Io, path: []const u8) Error!void {
+    return hop("remove folder", removeTreeHere, .{ io, path });
+}
+
+/// Fails with `Exists` rather than replace what's at `to`. Makes `to`'s folders.
+pub fn move(io: std.Io, from: []const u8, to: []const u8) Error!void {
+    return hop("move file", moveHere, .{ io, from, to });
+}
+
+/// And the folders it's in. Fine if it's there already.
+pub fn makeDir(io: std.Io, path: []const u8) Error!void {
+    return hop("make folder", makeDirHere, .{ io, path });
+}
+
+/// Every file in `from` into `to`, making it.
+pub fn copyTree(io: std.Io, gpa: std.mem.Allocator, from: []const u8, to: []const u8) Error!void {
+    return hop("copy folder", copyTreeHere, .{ io, gpa, from, to });
+}
+
+/// Unpacks the zip at `path` into `dest`, which it makes.
+pub fn extractZip(io: std.Io, path: []const u8, dest: []const u8) Error!void {
+    return hop("unzip", extractZipHere, .{ io, path, dest });
+}
+
+/// Its full path with links followed, in `gpa`.
+pub fn realPath(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]u8 {
+    return hop("resolve path", realPathHere, .{ io, gpa, path });
+}
+
+/// Runs `f` right here, or as a job it waits for on the game or render thread.
+fn hop(comptime name: []const u8, comptime f: anytype, args: std.meta.ArgsTuple(@TypeOf(f))) @typeInfo(@TypeOf(f)).@"fn".return_type.? {
+    const R = @typeInfo(@TypeOf(f)).@"fn".return_type.?;
+    if (!frame.onRenderThread() and !frame.onGameThread()) return @call(.auto, f, args);
+    const Box = struct {
+        args: std.meta.ArgsTuple(@TypeOf(f)),
+        result: R = undefined,
+        fn go(box: *@This()) void {
+            box.result = @call(.auto, f, box.args);
+        }
+    };
+    var box: Box = .{ .args = args };
+    // Without the pool, as when shutting down, it still has to happen
+    const pending = Jobs.global.spawn(.{ .name = name }, Box.go, .{&box}) catch return @call(.auto, f, args);
+    pending.wait();
+    return box.result;
+}
+
+// Right here
+
+pub fn readHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![]u8 {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max)) catch |err| mapError(err);
+}
+
+pub fn readZHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) Error![:0]u8 {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    return std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(max), .of(u8), 0) catch |err| mapError(err);
+}
+
+pub fn writeHere(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    core.files.writeHere(io, path, bytes, .{ .make_dir = true, .replace = true }) catch |err| return mapError(err);
+}
+
+pub fn appendHere(io: std.Io, path: []const u8, bytes: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    const cwd = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch |err| return mapError(err);
+    const file = cwd.createFile(io, path, .{ .truncate = false }) catch |err| return mapError(err);
+    defer file.close(io);
+    const end = file.length(io) catch |err| return mapError(err);
+    file.writePositionalAll(io, bytes, end) catch |err| return mapError(err);
+}
+
+pub fn listHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return mapError(err);
+    defer dir.close(io);
+    var out: std.ArrayList(Info) = .empty;
+    errdefer freeList(gpa, out.items);
+    var it = dir.iterate();
+    while (it.next(io) catch |err| return mapError(err)) |entry| {
+        const st = dir.statFile(io, entry.name, .{}) catch continue;
+        const name = try gpa.dupe(u8, entry.name);
+        out.append(gpa, infoOf(st, name)) catch |err| {
+            gpa.free(name);
+            return err;
         };
     }
+    return out.toOwnedSlice(gpa);
 }
 
-/// Unhooks. Virtual files the game still has open stop working.
-pub fn stop(self: *Files) void {
-    inline for (@typeInfo(Subs).@"struct".field_names) |name| {
-        if (@field(self.subs, name)) |s| s.unsubscribe();
-        @field(self.subs, name) = null;
+pub fn walkHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]Info {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| return mapError(err);
+    defer dir.close(io);
+    var walker = dir.walk(gpa) catch |err| return mapError(err);
+    defer walker.deinit(io);
+    var out: std.ArrayList(Info) = .empty;
+    errdefer freeList(gpa, out.items);
+    while (walker.next(io) catch |err| return mapError(err)) |entry| {
+        if (entry.kind != .file and entry.kind != .directory) continue;
+        const st = entry.dir.statFile(io, entry.basename, .{}) catch continue;
+        const name = try gpa.dupe(u8, entry.path);
+        for (name) |*c| if (c.* == '\\') {
+            c.* = '/';
+        };
+        out.append(gpa, infoOf(st, name)) catch |err| {
+            gpa.free(name);
+            return err;
+        };
     }
-    if (self.vfs) |v| v.deinit();
-    self.vfs = null;
+    return out.toOwnedSlice(gpa);
 }
 
-/// For our own threads that do file I/O, like the log writer.
-pub const ignoreThread = Vfs.ignoreThread;
-
-fn onOpened(self: *Files, f: *const Vfs.File) void {
-    self.add(.{ .op = .open, .file = f.id, .thread = f.thread, .virtual = f.kind == .virtual, .redirected = f.requested != null }, f.path);
+pub fn freeList(gpa: std.mem.Allocator, infos: []const Info) void {
+    for (infos) |i| gpa.free(i.name);
+    gpa.free(infos);
 }
 
-fn onFailed(self: *Files, req: *const Vfs.OpenRequest, status: u32) void {
-    // Existence checks that miss are too common to be worth a line
-    if (req.query) return;
-    self.add(.{ .op = .fail, .file = 0, .thread = req.thread, .status = status, .redirected = req.path.ptr != req.requested.ptr }, req.requested);
+pub fn statHere(io: std.Io, path: []const u8) Error!Info {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| return mapError(err);
+    return infoOf(st, "");
 }
 
-fn onRead(self: *Files, r: *Vfs.Read) void {
-    self.addIo(.read, r.file, r.data.len);
+fn infoOf(st: std.Io.File.Stat, name: []const u8) Info {
+    return .{ .name = name, .directory = st.kind == .directory, .size = st.size, .modified_ms = st.mtime.toMilliseconds() };
 }
 
-fn onWrite(self: *Files, w: *Vfs.Write) void {
-    self.addIo(if (w.denied != null) .refused else .write, w.file, w.data.len);
+pub fn removeHere(io: std.Io, path: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteFile(io, path) catch |err| switch (err) {
+        error.IsDir => cwd.deleteDir(io, path) catch |e| return mapError(e),
+        else => return mapError(err),
+    };
 }
 
-fn onClosed(self: *Files, f: *const Vfs.File) void {
-    self.add(.{ .op = .close, .file = f.id, .thread = f.thread, .virtual = f.kind == .virtual, .bytes = f.stats.bytes_read.load(.monotonic) + f.stats.bytes_written.load(.monotonic) }, f.path);
+pub fn removeTreeHere(io: std.Io, path: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    std.Io.Dir.cwd().deleteTree(io, path) catch |err| return mapError(err);
 }
 
-fn addIo(self: *Files, op: Op, f: *const Vfs.File, bytes: usize) void {
-    if (!self.recording.load(.monotonic)) return;
-    self.acquire();
-    if (self.next_seq > 0) {
-        const last = &self.entries[@intCast((self.next_seq - 1) % capacity)];
-        if (last.op == op and last.file == f.id) {
-            last.count +|= 1;
-            last.bytes += bytes;
-            last.time_ns = core.timing.now() -| self.start_ns;
-            self.release();
+pub fn moveHere(io: std.Io, from: []const u8, to: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    const cwd = std.Io.Dir.cwd();
+    if (cwd.statFile(io, to, .{})) |_| return error.Exists else |_| {}
+    if (std.fs.path.dirname(to)) |dir| cwd.createDirPath(io, dir) catch |err| return mapError(err);
+    cwd.rename(from, cwd, to, io) catch |err| return mapError(err);
+}
+
+pub fn makeDirHere(io: std.Io, path: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    std.Io.Dir.cwd().createDirPath(io, path) catch |err| return mapError(err);
+}
+
+pub fn copyTreeHere(io: std.Io, gpa: std.mem.Allocator, from: []const u8, to: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    wraith_platform.fs.copyDirectory(gpa, io, from, to) catch |err| return mapError(err);
+}
+
+pub fn extractZipHere(io: std.Io, path: []const u8, dest: []const u8) Error!void {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDirPath(io, dest) catch |err| return mapError(err);
+    var out = cwd.openDir(io, dest, .{}) catch |err| return mapError(err);
+    defer out.close(io);
+    var file = cwd.openFile(io, path, .{}) catch |err| return mapError(err);
+    defer file.close(io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    std.zip.extract(out, &reader, .{ .allow_backslashes = true }) catch |err| return mapError(err);
+}
+
+pub fn realPathHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8) Error![]u8 {
+    Vfs.beginBypass();
+    defer Vfs.endBypass();
+    return std.Io.Dir.cwd().realPathFileAlloc(io, path, gpa) catch |err| mapError(err);
+}
+
+/// Background saves of a file like settings, the latest winning. Callers never wait on the disk.
+pub const Saver = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    /// On the job, when a save fails.
+    failed: ?*const fn (path: []const u8, err: Error) void = null,
+    lock: @import("tuft_sys").sync.Mutex = .{},
+    /// Held while writing, only on jobs, so saves land in order.
+    writing: @import("tuft_sys").sync.Mutex = .{},
+    /// The newest asked for and the newest written, so an older one landing late is skipped.
+    asked: u32 = 0,
+    written: u32 = 0,
+    pending: std.ArrayList(*Jobs.Pending) = .empty,
+    last_error: ?Error = null,
+
+    /// Copies `path` and `bytes`. Any thread.
+    pub fn save(self: *Saver, path: []const u8, bytes: []const u8) error{ OutOfMemory, Failed }!void {
+        const copy = try self.allocator.alloc(u8, path.len + bytes.len);
+        @memcpy(copy[0..path.len], path);
+        @memcpy(copy[path.len..], bytes);
+        self.lock.lock();
+        defer self.lock.unlock();
+        self.reap();
+        self.asked +%= 1;
+        const p = Jobs.global.spawn(.{ .name = "save file" }, run, .{ self, copy, path.len, self.asked }) catch {
+            self.allocator.free(copy);
+            return error.Failed;
+        };
+        self.pending.append(self.allocator, p) catch {
+            p.wait();
             return;
+        };
+    }
+
+    /// Needs `lock`. Lets go of saves that are done.
+    fn reap(self: *Saver) void {
+        var i: usize = 0;
+        while (i < self.pending.items.len) {
+            if (self.pending.items[i].isDone()) {
+                self.pending.swapRemove(i).wait();
+            } else i += 1;
         }
     }
-    self.release();
-    self.add(.{ .op = op, .file = f.id, .thread = Vfs.native.threadId(), .bytes = bytes, .virtual = f.kind == .virtual }, f.path);
-}
 
-fn add(self: *Files, entry: Entry, path: []const u8) void {
-    if (!self.recording.load(.monotonic)) return;
-    const time = core.timing.now();
-    self.acquire();
-    defer self.release();
-    if (self.next_seq == 0) self.start_ns = time;
-    const e = &self.entries[@intCast(self.next_seq % capacity)];
-    e.* = entry;
-    e.seq = self.next_seq;
-    e.time_ns = time -| self.start_ns;
-    e.path = .{};
-    e.path.set(path);
-    self.next_seq += 1;
-}
+    /// Waits for saves still going, giving how the latest went. Before freeing it.
+    pub fn wait(self: *Saver) Error!void {
+        const all = blk: {
+            self.lock.lock();
+            defer self.lock.unlock();
+            const list_ = self.pending;
+            self.pending = .empty;
+            break :blk list_;
+        };
+        for (all.items) |p| p.wait();
+        var copy = all;
+        copy.deinit(self.allocator);
+        self.lock.lock();
+        defer self.lock.unlock();
+        defer self.last_error = null;
+        if (self.last_error) |err| return err;
+    }
 
-/// Next time, read from the last `seq + 1`. Coalesced entries repeat as they grow; take the newest.
-pub fn readSince(self: *Files, seq: u64, out: []Entry) []Entry {
-    self.acquire();
-    defer self.release();
-    const oldest = self.next_seq -| capacity;
-    const start_at = @max(seq, oldest);
-    const n: usize = @intCast(@min(self.next_seq -| start_at, out.len));
-    for (out[0..n], 0..) |*dest, i| dest.* = self.entries[@intCast((start_at + i) % capacity)];
-    return out[0..n];
-}
-
-/// The newest entry, which can still grow.
-pub fn latest(self: *Files) ?Entry {
-    self.acquire();
-    defer self.release();
-    if (self.next_seq == 0) return null;
-    return self.entries[@intCast((self.next_seq - 1) % capacity)];
-}
-
-fn acquire(self: *Files) void {
-    while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-}
-
-fn release(self: *Files) void {
-    self.lock.store(false, .release);
-}
-
-const tests = struct {
-    const testing = std.testing;
-
-    test "back to back reads add up" {
-        const files = try testing.allocator.create(Files);
-        defer testing.allocator.destroy(files);
-        files.* = .{};
-        var f: Vfs.File = undefined;
-        f.id = 7;
-        f.path = "C:/a.pak";
-        f.kind = .real;
-        files.addIo(.read, &f, 10);
-        files.addIo(.read, &f, 5);
-        files.addIo(.write, &f, 1);
-        var out: [4]Entry = undefined;
-        const got = files.readSince(0, &out);
-        try testing.expectEqual(2, got.len);
-        try testing.expectEqual(2, got[0].count);
-        try testing.expectEqual(15, got[0].bytes);
-        try testing.expectEqualStrings("C:/a.pak", got[0].path.message());
-        try testing.expectEqual(.write, got[1].op);
+    fn run(self: *Saver, copy: []u8, path_len: usize, number: u32) void {
+        defer self.allocator.free(copy);
+        const path = copy[0..path_len];
+        self.writing.lock();
+        defer self.writing.unlock();
+        {
+            self.lock.lock();
+            defer self.lock.unlock();
+            // A newer one already went out
+            if (number -% self.written > std.math.maxInt(u32) / 2) return;
+        }
+        const result = writeHere(self.io, path, copy[path_len..]);
+        self.lock.lock();
+        defer self.lock.unlock();
+        if (result) |_| {
+            if (number -% self.written <= std.math.maxInt(u32) / 2) self.written = number;
+            self.last_error = null;
+        } else |err| {
+            self.last_error = err;
+            if (self.failed) |f| f(path, err);
+        }
     }
 };
 
-test {
-    _ = tests;
+const testing = std.testing;
+
+test "whole files: write, append, read, list, stat, move and remove" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const path = try std.fs.path.join(testing.allocator, &.{ root, "sub", "a.txt" });
+    defer testing.allocator.free(path);
+    const moved = try std.fs.path.join(testing.allocator, &.{ root, "b.txt" });
+    defer testing.allocator.free(moved);
+    const sub = std.fs.path.dirname(path).?;
+
+    try write(io, path, "one");
+    try append(io, path, " two");
+    const text = try read(io, testing.allocator, path, default_max);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("one two", text);
+    try testing.expectError(error.TooBig, read(io, testing.allocator, path, 3));
+
+    const infos = try list(io, testing.allocator, sub);
+    defer freeList(testing.allocator, infos);
+    try testing.expectEqual(1, infos.len);
+    try testing.expectEqualStrings("a.txt", infos[0].name);
+    try testing.expectEqual(7, (try stat(io, path)).size);
+    try testing.expect((try stat(io, sub)).directory);
+
+    try move(io, path, moved);
+    try testing.expect(!exists(io, path));
+    try write(io, path, "x");
+    try testing.expectError(error.Exists, move(io, path, moved));
+    try testing.expectError(error.NotEmpty, remove(io, sub));
+
+    const copy = try std.fs.path.join(testing.allocator, &.{ root, "copy" });
+    defer testing.allocator.free(copy);
+    try copyTree(io, testing.allocator, sub, copy);
+    const copied = try std.fs.path.join(testing.allocator, &.{ copy, "a.txt" });
+    defer testing.allocator.free(copied);
+    try testing.expect(exists(io, copied));
+    try removeTree(io, copy);
+    try removeTree(io, copy);
+    try testing.expect(!exists(io, copy));
+
+    try remove(io, path);
+    try remove(io, sub);
+    try remove(io, moved);
+    try testing.expectError(error.NotFound, read(io, testing.allocator, moved, default_max));
+}
+
+test "the saver keeps the latest and says when one fails" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const path = try std.fs.path.join(testing.allocator, &.{ root, "b.txt" });
+    defer testing.allocator.free(path);
+
+    var saver: Saver = .{ .allocator = testing.allocator, .io = io };
+    for (0..20) |i| {
+        var buf: [8]u8 = undefined;
+        try saver.save(path, try std.fmt.bufPrint(&buf, "{d}", .{i}));
+    }
+    try saver.wait();
+    const text = try read(io, testing.allocator, path, default_max);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("19", text);
 }

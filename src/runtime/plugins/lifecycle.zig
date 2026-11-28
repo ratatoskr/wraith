@@ -2,6 +2,7 @@
 //! Everything here runs with `op_lock` held.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const core = @import("wraith_core");
 const wraith_platform = @import("wraith_platform");
@@ -12,7 +13,7 @@ const build_info = @import("build_info");
 const PluginLoader = @import("../PluginLoader.zig");
 const Loaded = @import("Loaded.zig");
 const Known = @import("Known.zig");
-const Op = @import("Jobs.zig").Op;
+const Op = @import("LoadQueue.zig").Op;
 const discovery = @import("discovery.zig");
 const dotnet = @import("dotnet.zig");
 const host = @import("../host/root.zig");
@@ -361,10 +362,12 @@ fn instantiate(loader: *PluginLoader, known: *Known, runner: Loaded.Runner) !*Lo
     errdefer allocator.free(config_dir);
     const game_config_dir = try std.fs.path.join(allocator, &.{ loader.game_config_dir, "plugins", name });
     errdefer allocator.free(game_config_dir);
+    const cache_dir = try std.fs.path.join(allocator, &.{ loader.cache_dir, "plugins", name });
+    errdefer allocator.free(cache_dir);
 
     const copy_dir = try makeCopyDir(loader, name);
     errdefer allocator.free(copy_dir);
-    try wraith_platform.fs.copyDirectory(allocator, loader.io, source_dir, copy_dir);
+    try Files.copyTree(loader.io, allocator, source_dir, copy_dir);
     errdefer deleteCopy(loader, copy_dir);
 
     // Discovery read the source's, but the copy's is what runs
@@ -382,6 +385,7 @@ fn instantiate(loader: *PluginLoader, known: *Known, runner: Loaded.Runner) !*Lo
         .copy_dir = copy_dir,
         .config_dir = config_dir,
         .game_config_dir = game_config_dir,
+        .cache_dir = cache_dir,
         .runner = runner,
         .allocator = allocator,
         .schemas = schemas,
@@ -486,6 +490,7 @@ fn teardown(loaded: *Loaded) void {
     const r = &loaded.runner;
     // While everything still works, so it can put the game back from the thread that can
     host.wraith.runStopping(loaded);
+    host.wraith.stopThreads(loaded);
     loaded.owner.close();
     releaseServices(loaded);
     if (r.plugin.table != null) r.plugin.stop();
@@ -506,6 +511,7 @@ fn destroy(loader: *PluginLoader, loaded: *Loaded) void {
     loader.allocator.free(loaded.copy_dir);
     loader.allocator.free(loaded.config_dir);
     loader.allocator.free(loaded.game_config_dir);
+    if (loaded.cache_dir.len > 0) loader.allocator.free(loaded.cache_dir);
     loader.allocator.free(loaded.name);
     loaded.manifest.deinit();
     loader.allocator.destroy(loaded);
@@ -513,7 +519,7 @@ fn destroy(loader: *PluginLoader, loaded: *Loaded) void {
 
 /// Unique per load so a reload never hits a copy still being deleted.
 fn makeCopyDir(loader: *PluginLoader, name: []const u8) ![]const u8 {
-    try wraith_platform.fs.ensureDirectory(loader.io, loader.copies_dir);
+    try Files.makeDir(loader.io, loader.copies_dir);
 
     var random: [6]u8 = undefined;
     loader.io.random(&random);
@@ -525,7 +531,7 @@ fn makeCopyDir(loader: *PluginLoader, name: []const u8) ![]const u8 {
 }
 
 fn deleteCopy(loader: *PluginLoader, copy_dir: []const u8) void {
-    wraith_platform.fs.deleteDirectory(loader.io, copy_dir) catch |err| {
+    Files.removeTree(loader.io, copy_dir) catch |err| {
         // Bootstrap clears the temp dir on next start anyway
         log.warn("Couldn't delete copy {s}: {t}", .{ copy_dir, err });
     };
@@ -691,25 +697,24 @@ const tests = struct {
         core.log.setFilter(.{ .subsystems = .initMany(&.{ .runtime, .plugin }) });
         for ([_]std.log.Level{ .debug, .info, .debug }) |level| {
             Settings.applyLogLevel(level);
-            var entries: [16]LogHistory.Entry = undefined;
-            var seq: u64 = 0;
-            while (true) {
-                const batch = LogHistory.global.readSince(seq, &entries);
-                if (batch.len == 0) break;
-                seq = batch[batch.len - 1].seq + 1;
-            }
+            const seq = LogHistory.global.count();
 
             core.log.scoped(.wraith_runtime).debug("Runtime debug check", .{});
             try (try loader.load("fixture")).wait();
-            var runtime_debug = false;
-            var plugin_debug = false;
-            for (LogHistory.global.readSince(seq, &entries)) |entry| {
-                if (entry.level != .debug) continue;
-                if (std.mem.eql(u8, entry.message(), "Runtime debug check")) runtime_debug = true;
-                if (std.mem.eql(u8, entry.message(), "[fixture] Fixture debug start")) plugin_debug = true;
-            }
-            try testing.expectEqual(level == .debug, runtime_debug);
-            try testing.expectEqual(level == .debug, plugin_debug);
+            const Seen = struct {
+                runtime_debug: bool = false,
+                plugin_debug: bool = false,
+                fn each(s: *@This(), entry: *const LogHistory.Entry) bool {
+                    if (entry.level != .debug) return true;
+                    if (std.mem.eql(u8, entry.text, "Runtime debug check")) s.runtime_debug = true;
+                    if (std.mem.eql(u8, entry.text, "[fixture] Fixture debug start")) s.plugin_debug = true;
+                    return true;
+                }
+            };
+            var seen: Seen = .{};
+            LogHistory.global.visit(seq, &seen, Seen.each);
+            try testing.expectEqual(level == .debug, seen.runtime_debug);
+            try testing.expectEqual(level == .debug, seen.plugin_debug);
             try (try loader.unload("fixture")).wait();
         }
     }

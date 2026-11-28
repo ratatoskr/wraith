@@ -2,6 +2,7 @@
 //! the caller's scratch, which is safe since the caller waits.
 
 const std = @import("std");
+const Jobs = @import("../Jobs.zig");
 const core = @import("wraith_core");
 
 const api = @import("wraith_api");
@@ -78,12 +79,11 @@ pub const Impl = struct {
             return pair.promise;
         };
         job.* = .{ .owner = t.owner, .resolver = .of(pair.resolver, loaded) };
-        const thread = std.Thread.spawn(.{}, RunningWait.run, .{job}) catch {
+        Jobs.global.run(.{ .name = "wait for C#", .group = loaded.name }, RunningWait.run, .{job}) catch {
             gpa.destroy(job);
             pair.resolver.fail(error.Failed);
             return pair.promise;
         };
-        thread.detach();
         return pair.promise;
     }
 

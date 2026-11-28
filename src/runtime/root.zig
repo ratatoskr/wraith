@@ -24,7 +24,7 @@ var previous_sink: *const core.log.Sink = &core.log.default_sink;
 const sink: core.log.Sink = .{ .write = writeLog };
 
 fn writeLog(record: *const core.log.Record) void {
-    LogHistory.global.add(record.level, record.subsystem, record.message);
+    LogHistory.global.add(record.level, record.subsystem, record.scope, record.message);
     LogFile.global.write(record);
     core.log.default_sink.write(record);
 }
@@ -82,6 +82,9 @@ test {
     _ = @import("Manifest.zig");
     _ = @import("GameInfo.zig");
     _ = @import("Names.zig");
+    _ = @import("Jobs.zig");
+    _ = @import("SigCache.zig");
+    _ = @import("Files.zig");
     _ = @import("Managed.zig");
     _ = @import("Libraries.zig");
     _ = @import("OriginalCode.zig");
@@ -95,7 +98,7 @@ test {
     _ = LogHistory;
     _ = LogFile;
     _ = Console;
-    _ = @import("Files.zig");
+    _ = @import("Vfs.zig");
     _ = @import("ui/imgui.zig");
     _ = @import("ui/Overlay.zig");
     _ = @import("ui/Themes.zig");

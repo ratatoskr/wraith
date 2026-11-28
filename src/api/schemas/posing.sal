@@ -31,6 +31,39 @@ namespace Posing {
         // Only ever on or off: a checkbox, and its weight's 0 or 1
         bool toggle;
     }
+
+    // Scaled, then turned, then moved
+    struct Transform {
+        Vec3 position;
+        Quat rotation;
+        Vec3 scale;
+    }
+
+    struct BonePose {
+        string name;
+        Transform transform;
+    }
+
+    struct ShapePose {
+        // Empty in an edit for every mesh's shape of that name
+        string mesh;
+        string name;
+        f32 weight;
+    }
+
+    // A `.pose` file, as JSON: an actor as posed, and the edits that made it.
+    struct PoseFile {
+        // Goes up when what's in it changes
+        u32 version;
+        string actor;
+        // Each bone relative to its parent, as posed
+        []BonePose bones;
+        // Only the player's changes, each in its bone's own axes, on top of its animation
+        []BonePose edits;
+        // Every shape's weight, as posed
+        []ShapePose shapes;
+        []ShapePose shape_edits;
+    }
 }
 
 trait Posing {

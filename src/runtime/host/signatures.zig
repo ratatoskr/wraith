@@ -68,10 +68,12 @@ test "scans listed until release" {
     const mem = [_]u8{ 0x90, 0xC3 };
     _ = memory.Range.fromSlice(&mem).scan("ret", "C3");
     var out: [2]Names.ScanInfo = undefined;
-    try std.testing.expectEqual(1, Names.global.scanList(&out));
+    const listed = Names.global.scanList(&out);
+    defer Names.releaseScans(out[0..listed]);
+    try std.testing.expectEqual(1, listed);
     try std.testing.expectEqual(&loaded.owner, out[0].owner.?);
-    try std.testing.expectEqualStrings("kai", out[0].owner_name.get());
-    try std.testing.expectEqualStrings("ret", out[0].name.get());
+    try std.testing.expectEqualStrings("kai", out[0].owner_name);
+    try std.testing.expectEqualStrings("ret", out[0].name);
     try std.testing.expectEqual(@intFromPtr(&mem) + 1, out[0].scanned.address);
     try std.testing.expectEqual(@intFromPtr(&mem) + 1, try Names.global.get("kai.ret"));
 

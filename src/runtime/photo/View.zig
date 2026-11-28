@@ -9,6 +9,7 @@ const ui = @import("wraith_ui");
 
 const Gizmos = @import("../ui/Gizmos.zig");
 const frame = @import("../host/frame.zig");
+const StringPool = @import("tuft_text").StringPool;
 const Scene = @import("Scene.zig");
 
 const Mat4 = math.Mat4;
@@ -30,6 +31,8 @@ pub const Sink = struct {
     /// The mouse is over the game, not a window
     free: bool,
     best: ?struct { key: Scene.Key, at: ui.Vec2 } = null,
+    /// The scene's, for keeping the best one's strings
+    names: *StringPool,
     best_dist: f32 = pick_radius * pick_radius,
 
     /// World to screen through the camera, or null behind it.
@@ -52,7 +55,8 @@ pub const Sink = struct {
         const d = dx * dx + dy * dy;
         if (d < s.best_dist) {
             s.best_dist = d;
-            s.best = .{ .key = .of(t), .at = at };
+            // Kept, since a plugin's target is only lent for the call
+            s.best = .{ .key = Scene.Key.of(t, s.names) orelse return, .at = at };
         }
     }
 };
@@ -97,6 +101,7 @@ pub fn update(self: *View, open: bool) void {
     }
     var sink: Sink = .{
         .scene = s,
+        .names = &s.names,
         .view_proj = v.viewMatrix.mul(v.projection),
         .draw_list = ui.getBackgroundDrawList(),
         .mouse = ui.getMousePos(),

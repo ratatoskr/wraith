@@ -38,7 +38,7 @@ pub fn Config(comptime T: type) type {
         }
 
         fn loadInBackground(self: *Self) !T {
-            if (std.fs.path.dirname(self.path)) |dir| try std.Io.Dir.cwd().createDirPath(self.io, dir);
+            if (std.fs.path.dirname(self.path)) |dir| try files.makeDirHere(self.io, dir);
             return self.load();
         }
 
@@ -115,7 +115,7 @@ pub fn Config(comptime T: type) type {
         }
 
         fn read(self: *Self, arena: std.mem.Allocator) !T {
-            const source = try std.Io.Dir.cwd().readFileAllocOptions(self.io, self.path, self.allocator, .limited(16 << 20), .of(u8), 0);
+            const source = try files.readZHere(self.io, self.allocator, self.path, 16 << 20);
             defer self.allocator.free(source);
 
             var diagnostics: std.zon.parse.Diagnostics = undefined;
@@ -137,7 +137,7 @@ pub fn Config(comptime T: type) type {
         fn moveAside(self: *Self) void {
             const bad = std.mem.concat(self.allocator, u8, &.{ self.path, ".bad" }) catch return;
             defer self.allocator.free(bad);
-            std.Io.Dir.renameAbsolute(self.path, bad, self.io) catch |err| {
+            files.renameHere(self.io, self.path, bad) catch |err| {
                 log.warn("Couldn't move unreadable settings aside: {t}", .{err});
                 return;
             };

@@ -4,6 +4,7 @@
 const SigMaker = @This();
 
 const std = @import("std");
+const Jobs = @import("../../Jobs.zig");
 
 const core = @import("wraith_core");
 const tuft_arch = @import("tuft_arch");
@@ -21,7 +22,7 @@ const log = core.log.scoped(.wraith_ui);
 const done_seconds = 6;
 
 lock: sync.RwLock = .{},
-worker: ?std.Thread = null,
+worker: ?*Jobs.Pending = null,
 running: bool = false,
 cancel: Atomic(bool) = .init(false),
 progress: Atomic(u32) = .init(0),
@@ -41,7 +42,7 @@ const Result = struct {
 
 pub fn deinit(self: *SigMaker) void {
     self.cancel.store(true, .monotonic);
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     const gpa = self.allocator orelse return;
     if (self.finished) |r| free(gpa, r);
@@ -65,13 +66,13 @@ pub fn start(self: *SigMaker, wb: *Workbench, address: usize) void {
         self.running = true;
     }
     // The last one's done, so this doesn't wait
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     self.cancel.store(false, .monotonic);
     self.progress.store(0, .monotonic);
     const result = gpa.create(Result) catch return self.failed(wb, error.OutOfMemory);
     result.* = .{ .arena = .init(gpa), .address = address };
-    self.worker = std.Thread.spawn(.{}, work, .{ self, result }) catch |err| {
+    self.worker = Jobs.global.spawn(.{ .name = "make a sig" }, work, .{ self, result }) catch |err| {
         free(gpa, result);
         return self.failed(wb, err);
     };
@@ -92,8 +93,8 @@ fn failed(self: *SigMaker, wb: *Workbench, err: anyerror) void {
 /// How it went, in a toast.
 fn say(_: *SigMaker, wb: *Workbench, kind: ui.Toasts.Kind, title: []const u8, comptime fmt: []const u8, args: anytype) void {
     const app = wb.app orelse return;
-    var buf: [ui.Toasts.max_text]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, fmt, args) catch &buf;
+    const text = std.fmt.allocPrint(wb.allocator, fmt, args) catch return;
+    defer wb.allocator.free(text);
     _ = app.toasts.push(.{ .kind = kind, .title = title, .text = text, .seconds = done_seconds });
 }
 

@@ -8,6 +8,7 @@ const sal = @import("wraith_api").salamander;
 const sync = @import("tuft_sys").sync;
 
 const host = @import("root.zig");
+const Jobs = @import("../Jobs.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 
 const gpa = core.heap.main;
@@ -40,11 +41,6 @@ pub fn reachable(thread: Thread) bool {
     };
 }
 
-var lock: sync.Mutex = .{};
-/// Workers' jobs, waited for by `stop`.
-var group: std.Io.Group = .init;
-var stopped: bool = false;
-
 /// Runs `task` at the next frame, the next tick, or on a worker now. On failure it's still the caller's.
 pub fn post(thread: Thread, task: sal.Task) error{Failed}!void {
     queueOf(thread).postTask(task) catch return error.Failed;
@@ -62,11 +58,7 @@ pub fn queueOf(thread: Thread) sal.Queue {
 /// Wraith's workers as a queue. Posting runs it on one now.
 const Workers = struct {
     pub fn post(_: *Workers, task: sal.Task) bool {
-        const io = host.wraith.ioOf() orelse return false;
-        lock.lock();
-        defer lock.unlock();
-        if (stopped) return false;
-        group.concurrent(io, runTask, .{task}) catch return false;
+        Jobs.global.run(.{ .name = "plugin task" }, runTask, .{task}) catch return false;
         return true;
     }
 
@@ -80,17 +72,9 @@ fn runTask(task: sal.Task) void {
     task.invoke(.{});
 }
 
-/// Waits for workers' jobs, posting no more. After plugins go, before `io` does.
+/// Waits for the workers' jobs running now. For tests, between steps.
 pub fn stop() void {
-    const io = host.wraith.ioOf() orelse return;
-    lock.lock();
-    stopped = true;
-    lock.unlock();
-    group.await(io) catch {};
-    lock.lock();
-    defer lock.unlock();
-    group = .init;
-    stopped = false;
+    Jobs.global.drain();
 }
 
 /// What runs on `thread` for `loaded`. The render thread's runs inside its frame, so it can draw.

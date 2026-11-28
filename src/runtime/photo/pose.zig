@@ -3,6 +3,7 @@
 const std = @import("std");
 const math = @import("tuft_math");
 const transform = @import("transform.zig");
+const StringPool = @import("tuft_text").StringPool;
 
 const Vec3 = math.Vec3;
 const Quat = math.Quat;
@@ -11,25 +12,21 @@ const Mat4 = math.Mat4;
 /// Render frames an actor stays listed after the game last posed it.
 pub const stale_frames = 120;
 
-/// A short name, copied so it outlives the call it came in.
+/// A bone, shape or mesh name. Ones the store holds are in its `names`, so they can be copied as bytes.
 pub const Name = struct {
-    buf: [47]u8 = undefined,
-    len: u8 = 0,
+    text: []const u8 = "",
 
+    /// Borrowed, for looking one up.
     pub fn init(s: []const u8) Name {
-        var n: Name = .{};
-        const len = @min(s.len, n.buf.len);
-        @memcpy(n.buf[0..len], s[0..len]);
-        n.len = @intCast(len);
-        return n;
+        return .{ .text = s };
     }
 
     pub fn get(n: *const Name) []const u8 {
-        return n.buf[0..n.len];
+        return n.text;
     }
 
     pub fn eql(n: *const Name, s: []const u8) bool {
-        return std.mem.eql(u8, n.get(), s[0..@min(s.len, n.buf.len)]);
+        return std.mem.eql(u8, n.text, s);
     }
 };
 
@@ -76,7 +73,7 @@ pub const ShapeEdit = struct {
     weight: f32 = 0,
 
     fn fits(e: *const ShapeEdit, mesh: []const u8, shape: []const u8) bool {
-        if (e.mesh.len == 0) return e.shape.eql(shapeKey(shape));
+        if (e.mesh.text.len == 0) return e.shape.eql(shapeKey(shape));
         return e.mesh.eql(mesh) and e.shape.eql(shape);
     }
 };
@@ -267,6 +264,12 @@ pub const Store = struct {
     placed: std.ArrayList(Placed) = .empty,
     inside: std.ArrayList(bool) = .empty,
     scratch_parents: std.ArrayList(i32) = .empty,
+    scratch_world: std.ArrayList(Mat4) = .empty,
+    /// Loaded poses waiting for their actor's next frame, to be turned into edits against it.
+    pending: std.ArrayList(Pending) = .empty,
+    pending_shapes: std.ArrayList(PendingShape) = .empty,
+    /// Every name held, kept once till the store goes.
+    names: StringPool,
     /// Counts render frames
     frame: u64 = 0,
     /// Bumped whenever the edits change, for undo
@@ -282,7 +285,18 @@ pub const Store = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator) Store {
-        return .{ .gpa = gpa };
+        return .{ .gpa = gpa, .names = .init(gpa) };
+    }
+
+    /// The store's own copy, so edits can be copied as bytes. Null out of memory.
+    fn keep(s: *Store, text: []const u8) ?Name {
+        return .{ .text = s.names.keep(text) catch return null };
+    }
+
+    /// `old` if it already says `text`, so a frame with nothing new does no work.
+    fn update(s: *Store, old: Name, text: []const u8) Name {
+        if (old.eql(text)) return old;
+        return s.keep(text) orelse .{};
     }
 
     pub fn deinit(s: *Store) void {
@@ -297,6 +311,10 @@ pub const Store = struct {
         s.placed.deinit(s.gpa);
         s.inside.deinit(s.gpa);
         s.scratch_parents.deinit(s.gpa);
+        s.scratch_world.deinit(s.gpa);
+        s.pending.deinit(s.gpa);
+        s.pending_shapes.deinit(s.gpa);
+        s.names.deinit();
     }
 
     /// `bones` are anything with a `name` and a `parent`, and `matrices` one for each.
@@ -312,13 +330,13 @@ pub const Store = struct {
                 a.used = true;
                 a.id = id;
             }
-            a.name = .init(name);
+            a.name = s.update(a.name, name);
             a.seen = s.frame;
             a.to_world = to_world;
             if (a.count != count) a.base_count = 0;
             a.count = count;
             for (bones[0..count], 0..) |b, i| {
-                a.names[i] = .init(textOf(b.name));
+                a.names[i] = s.update(a.names[i], textOf(b.name));
                 a.parents[i] = b.parent;
             }
             if (a.frozen) {
@@ -327,6 +345,7 @@ pub const Store = struct {
                     a.base_count = count;
                 }
             }
+            if (s.hasPending(id)) s.settle(a, world);
         }
 
         s.placed.clearRetainingCapacity();
@@ -359,8 +378,8 @@ pub const Store = struct {
             if (a.shape_count != count) a.shape_base_count = 0;
             a.shape_count = count;
             for (shapes[0..count], 0..) |sh, i| {
-                a.shape_names[i] = .init(textOf(sh.name));
-                a.shape_meshes[i] = .init(textOf(sh.mesh));
+                a.shape_names[i] = s.update(a.shape_names[i], textOf(sh.name));
+                a.shape_meshes[i] = s.update(a.shape_meshes[i], textOf(sh.mesh));
                 a.shape_toggles[i] = toggleOf(sh);
             }
             if (a.frozen) {
@@ -369,12 +388,10 @@ pub const Store = struct {
                     a.shape_base_count = count;
                 }
             }
+            if (s.hasPendingShapes(id)) s.settleShapes(id, shapes[0..count], w);
         }
         if (s.hasShapeEdits(id)) for (shapes[0..count], w) |sh, *weight| {
-            // Cut short like the names the window has, so long ones still match
-            const mesh: Name = .init(textOf(sh.mesh));
-            const name: Name = .init(textOf(sh.name));
-            if (s.shapeEditFor(id, mesh.get(), name.get())) |e| {
+            if (s.shapeEditFor(id, textOf(sh.mesh), textOf(sh.name))) |e| {
                 // An on or off one is either, whatever was asked
                 weight.* = if (toggleOf(sh)) (if (e.weight >= 0.5) 1 else 0) else e.weight;
             }
@@ -391,7 +408,7 @@ pub const Store = struct {
         var every: ?*ShapeEdit = null;
         for (s.shape_edits.items) |*e| {
             if (e.actor != actor or !e.fits(mesh, shape_name)) continue;
-            if (e.mesh.len > 0) return e;
+            if (e.mesh.text.len > 0) return e;
             every = e;
         }
         return every;
@@ -410,8 +427,10 @@ pub const Store = struct {
         // Asked for to be changed
         s.changes +%= 1;
         if (s.findShapeEdit(actor, mesh, shape_name)) |e| return e;
+        const kept_mesh = s.keep(mesh) orelse return null;
+        const kept_shape = s.keep(shape_name) orelse return null;
         const e = s.shape_edits.addOne(s.gpa) catch return null;
-        e.* = .{ .actor = actor, .mesh = .init(mesh), .shape = .init(shape_name) };
+        e.* = .{ .actor = actor, .mesh = kept_mesh, .shape = kept_shape };
         return e;
     }
 
@@ -427,7 +446,7 @@ pub const Store = struct {
         var i: usize = 0;
         while (i < s.shape_edits.items.len) {
             const e = &s.shape_edits.items[i];
-            if (e.actor == actor and e.mesh.len > 0 and std.mem.eql(u8, shapeKey(e.shape.get()), key)) {
+            if (e.actor == actor and e.mesh.text.len > 0 and std.mem.eql(u8, shapeKey(e.shape.get()), key)) {
                 _ = s.shape_edits.swapRemove(i);
             } else i += 1;
         }
@@ -483,8 +502,9 @@ pub const Store = struct {
         // Asked for to be changed
         s.changes +%= 1;
         if (s.findEdit(actor, bone)) |e| return e;
+        const kept = s.keep(bone) orelse return null;
         const e = s.edits.addOne(s.gpa) catch return null;
-        e.* = .{ .actor = actor, .bone = .init(bone) };
+        e.* = .{ .actor = actor, .bone = kept };
         return e;
     }
 
@@ -496,6 +516,7 @@ pub const Store = struct {
 
     pub fn resetActor(s: *Store, actor: u64) void {
         s.changes +%= 1;
+        s.dropPending(actor);
         var i: usize = 0;
         while (i < s.edits.items.len) {
             if (s.edits.items[i].actor == actor) _ = s.edits.swapRemove(i) else i += 1;
@@ -527,6 +548,97 @@ pub const Store = struct {
         }
     }
 
+    /// Poses `actor` like `bones`, each relative to its parent, and `shapes`, from its next frame on:
+    /// edits for just what differs from its live skeleton and shapes then, so the rest stays animated.
+    /// What it doesn't have is left out. Replaces its edits.
+    pub fn loadPose(s: *Store, actor: u64, bones: []const PoseBone, shapes: []const PoseShape) error{OutOfMemory}!void {
+        s.resetActor(actor);
+        try s.pending.ensureUnusedCapacity(s.gpa, bones.len);
+        for (bones) |b| s.pending.appendAssumeCapacity(.{ .actor = actor, .bone = s.keep(b.name) orelse return error.OutOfMemory, .local = b.local });
+        try s.pending_shapes.ensureUnusedCapacity(s.gpa, shapes.len);
+        for (shapes) |sh| s.pending_shapes.appendAssumeCapacity(.{
+            .actor = actor,
+            .mesh = s.keep(sh.mesh) orelse return error.OutOfMemory,
+            .shape = s.keep(sh.name) orelse return error.OutOfMemory,
+            .weight = sh.weight,
+        });
+    }
+
+    /// Its edits as `edits` and its shapes as `shapes`, both replacing what it had.
+    pub fn setEdits(s: *Store, actor: u64, edits: []const PoseEdit, shapes: []const PoseShape) error{OutOfMemory}!void {
+        s.resetActor(actor);
+        for (edits) |e| (s.edit(actor, e.name) orelse return error.OutOfMemory).setLocal(e.local);
+        for (shapes) |sh| (s.shapeEdit(actor, sh.mesh, sh.name) orelse return error.OutOfMemory).weight = sh.weight;
+    }
+
+    fn hasPending(s: *const Store, actor: u64) bool {
+        for (s.pending.items) |*b| if (b.actor == actor) return true;
+        return false;
+    }
+
+    fn hasPendingShapes(s: *const Store, actor: u64) bool {
+        for (s.pending_shapes.items) |*p| if (p.actor == actor) return true;
+        return false;
+    }
+
+    fn dropPending(s: *Store, actor: u64) void {
+        var i: usize = 0;
+        while (i < s.pending.items.len) {
+            if (s.pending.items[i].actor == actor) _ = s.pending.swapRemove(i) else i += 1;
+        }
+        s.dropPendingShapes(actor);
+    }
+
+    fn dropPendingShapes(s: *Store, actor: u64) void {
+        var i: usize = 0;
+        while (i < s.pending_shapes.items.len) {
+            if (s.pending_shapes.items[i].actor == actor) _ = s.pending_shapes.swapRemove(i) else i += 1;
+        }
+    }
+
+    /// Edits for the pending shapes whose weight isn't what `weights`, the live ones, have now.
+    fn settleShapes(s: *Store, id: u64, shapes: anytype, weights: []const f32) void {
+        defer s.dropPendingShapes(id);
+        for (shapes, weights) |sh, live| {
+            const mesh = textOf(sh.mesh);
+            const name = textOf(sh.name);
+            const want = for (s.pending_shapes.items) |*p| {
+                if (p.actor == id and p.mesh.eql(mesh) and p.shape.eql(name)) break p.weight;
+            } else continue;
+            if (@abs(want - live) <= same_weight) continue;
+            (s.shapeEdit(id, mesh, name) orelse return).weight = want;
+        }
+    }
+
+    /// `a`'s pending pose as edits against `world`, its live skeleton before any. Parent first, each
+    /// bone's edit is what takes it from where its parent's left it to where it was saved, so applying
+    /// them gives the saved pose, and bones not in it keep their place on their parent.
+    fn settle(s: *Store, a: *Actor, world: []const Mat4) void {
+        const id = a.id;
+        defer s.dropPending(id);
+        const n = world.len;
+        s.scratch_world.resize(s.gpa, n) catch return;
+        s.inside.resize(s.gpa, n) catch return;
+        const now = s.scratch_world.items;
+        @memcpy(now, world);
+        for (0..n) |b| {
+            const local = for (s.pending.items) |*p| {
+                if (p.actor == id and p.bone.eql(a.names[b].get())) break p.local;
+            } else continue;
+            const parent = a.parents[b];
+            const target = if (parent >= 0 and parent < b) local.mul(now[@intCast(parent)]) else local;
+            const undo = now[b].inverse() orelse continue;
+            const change = target.mul(undo);
+            // Already where the file has it, so it's left to its animation
+            if (nearlyNothing(.of(change))) continue;
+            const e = s.edit(id, a.names[b].get()) orelse return;
+            e.setMatrix(change);
+            // What's stored, which may lose a shear, so the bones after build on what's applied
+            var one = [_]Placed{.{ .bone = @intCast(b), .matrix = e.matrix() }};
+            apply(a.parents[0..n], now, &one, s.inside.items);
+        }
+    }
+
     /// Every bone and shape edit, for undo. Edits are plain data, so they're kept as they are.
     pub fn saveEdits(s: *const Store, a: std.mem.Allocator) ![]u8 {
         const head = [2]u32{ @intCast(s.edits.items.len), @intCast(s.shape_edits.items.len) };
@@ -549,6 +661,35 @@ pub const Store = struct {
         s.changes +%= 1;
     }
 };
+
+/// A bone of a loaded pose, relative to its parent.
+pub const PoseBone = struct { name: []const u8, local: Mat4 };
+pub const PoseEdit = struct { name: []const u8, local: transform.Local };
+pub const PoseShape = struct { mesh: []const u8, name: []const u8, weight: f32 };
+
+const Pending = struct {
+    actor: u64,
+    bone: Name,
+    local: Mat4,
+};
+
+const PendingShape = struct {
+    actor: u64,
+    mesh: Name,
+    shape: Name,
+    weight: f32,
+};
+
+/// Closer than this is the same, since a saved pose comes back with float noise.
+const same_weight = 1e-3;
+const same_distance = 1e-4;
+const same_turn = 1e-5;
+
+fn nearlyNothing(l: transform.Local) bool {
+    const r = l.rotation;
+    return l.position.length() <= same_distance and @abs(r.x) <= same_turn and @abs(r.y) <= same_turn and @abs(r.z) <= same_turn and
+        l.scale.approxEql(.one, same_distance);
+}
 
 /// A plain slice, or a salamander `String` from an async call.
 fn textOf(name: anytype) []const u8 {
@@ -574,6 +715,59 @@ test "turning a bone swings its children round it" {
     try testing.expect(world[1].getTranslation().approxEql(.init(1, 0, 0), 1e-5));
     // 90 degrees round z takes x onto y
     try testing.expect(world[2].getTranslation().approxEql(.init(1, 1, 0), 1e-5));
+}
+
+test "a loaded pose is its difference from the live skeleton, as edits" {
+    var store: Store = .init(testing.allocator);
+    defer store.deinit();
+    // Shoulder, elbow, hand along x, and a head the file doesn't have
+    const bones = [_]TestBone{ .{ .name = "shoulder", .parent = -1 }, .{ .name = "elbow", .parent = 0 }, .{ .name = "hand", .parent = 1 }, .{ .name = "head", .parent = 0 } };
+    var live = [_]Mat4{ at(0, 0, 0), at(1, 0, 0), at(2, 0, 0), at(0, 5, 0) };
+    store.pose(7, "Kai", &bones, &live, .identity);
+    // Saved with the shoulder raised and the elbow bent up
+    const saved = [_]PoseBone{
+        .{ .name = "shoulder", .local = at(0, 2, 0) },
+        .{ .name = "elbow", .local = Mat4.transform(.init(1, 0, 0), euler(.init(0, 0, 90)), .one) },
+        .{ .name = "hand", .local = at(1, 0, 0) },
+        .{ .name = "missing", .local = at(9, 9, 9) },
+    };
+    try store.loadPose(7, &saved, &.{});
+    // The animation's moved on by the next frame, and the difference is taken from there
+    for (0..2) |_| {
+        var next = [_]Mat4{ at(0, 0, 3), at(1, 0, 3), at(2, 0, 3), at(0, 5, 3) };
+        store.pose(7, "Kai", &bones, &next, .identity);
+        try testing.expect(next[0].getTranslation().approxEql(.init(0, 2, 0), 1e-4));
+        try testing.expect(next[1].getTranslation().approxEql(.init(1, 2, 0), 1e-4));
+        // Turned with the elbow, so its x is up
+        try testing.expect(next[2].getTranslation().approxEql(.init(1, 3, 0), 1e-4));
+        // Not in the file, so it keeps its place on the shoulder
+        try testing.expect(next[3].getTranslation().approxEql(.init(0, 7, 0), 1e-4));
+    }
+    try testing.expect(!store.hasPending(7));
+    // The hand's where the file has it once the elbow's bent, so only the shoulder and elbow are edited
+    try testing.expectEqual(2, store.edits.items.len);
+}
+
+test "a loaded pose's shapes are edits only where they differ" {
+    var store: Store = .init(testing.allocator);
+    defer store.deinit();
+    const bones = [_]TestBone{.{ .name = "root", .parent = -1 }};
+    const Shape = struct { name: []const u8, mesh: []const u8 };
+    const shapes = [_]Shape{ .{ .name = "smile", .mesh = "face" }, .{ .name = "blink", .mesh = "face" } };
+    var live = [_]Mat4{at(0, 0, 0)};
+    store.pose(7, "Kai", &bones, &live, .identity);
+    var weights = [_]f32{ 0, 0.3 };
+    store.shape(7, &shapes, &weights);
+    try store.loadPose(7, &.{}, &.{ .{ .mesh = "face", .name = "smile", .weight = 1 }, .{ .mesh = "face", .name = "blink", .weight = 0.3 } });
+    store.pose(7, "Kai", &bones, &live, .identity);
+    weights = .{ 0, 0.3 };
+    store.shape(7, &shapes, &weights);
+    try testing.expectEqual(1, weights[0]);
+    // The same as it is, so it's left to blink
+    try testing.expectEqual(1, store.shape_edits.items.len);
+    weights = .{ 0, 0.8 };
+    store.shape(7, &shapes, &weights);
+    try testing.expectEqual(0.8, weights[1]);
 }
 
 test "a parent's edit goes on before its child's" {
@@ -808,4 +1002,15 @@ test "a shape's key is what's after its last dot" {
     try testing.expectEqualStrings("blink", shapeKey("Face_BS.blink"));
     try testing.expectEqualStrings("blink", shapeKey("blink"));
     try testing.expectEqualStrings("odd.", shapeKey("odd."));
+}
+
+test "names are kept whole, however long" {
+    var store: Store = .init(testing.allocator);
+    defer store.deinit();
+    const long = "Character_Rig_LeftHand_IndexFinger_Proximal_Joint_Twist_Helper";
+    var copy: [long.len]u8 = long.*;
+    store.edit(1, &copy).?.position = .init(0, 1, 0);
+    // Its own copy, not the caller's
+    copy[0] = 'X';
+    try testing.expectEqualStrings(long, store.findEdit(1, long).?.bone.get());
 }

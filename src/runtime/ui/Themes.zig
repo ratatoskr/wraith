@@ -3,6 +3,7 @@
 const Themes = @This();
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const c = @import("imgui.zig").c;
 
@@ -121,16 +122,14 @@ pub fn list(self: *const Themes) []const Theme {
 }
 
 fn loadDir(self: *Themes, io: std.Io, path: []const u8) !void {
-    var dir = std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return,
+    const a = self.arena.allocator();
+    const entries = Files.list(io, a, path) catch |err| switch (err) {
+        error.NotFound => return,
         else => return err,
     };
-    defer dir.close(io);
-    const a = self.arena.allocator();
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".zon")) continue;
-        const source = dir.readFileAllocOptions(io, entry.name, a, .limited(1 << 20), .of(u8), 0) catch |err| {
+    for (entries) |entry| {
+        if (entry.directory or !std.mem.endsWith(u8, entry.name, ".zon")) continue;
+        const source = Files.readZ(io, a, try std.fs.path.join(a, &.{ path, entry.name }), 1 << 20) catch |err| {
             log.warn("Couldn't read theme {s}: {t}", .{ entry.name, err });
             continue;
         };

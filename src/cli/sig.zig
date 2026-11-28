@@ -52,9 +52,9 @@ pub fn run(ctx: ops.Context, args: *cli.Args) !u8 {
             failed = true;
             continue;
         };
-        var buf: [mem.Sig.max_len * 3]u8 = undefined;
         const rip = found.resolve.len > 0;
-        log.printLn("{x}  \"{s}\"{s}", .{ target, patternText(found.pattern, &buf), if (rip) ", Rip" else "" });
+        const pattern = mem.scans.formatAlloc(a, found.pattern) catch return 1;
+        log.printLn("{x}  \"{s}\"{s}", .{ target, pattern, if (rip) ", Rip" else "" });
         if (rip) log.printLn("{s: <10} at {x}, pointing to it", .{ "", found.at });
     }
     return if (failed) 1 else 0;
@@ -86,20 +86,6 @@ fn codeOf(data: []const u8) ?Code {
         at += 40;
     }
     return null;
-}
-
-fn patternText(p: []const ?u8, buf: []u8) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    for (p, 0..) |b, i| {
-        if (i > 0) w.writeByte(' ') catch break;
-        if (b) |v| w.print("{X:0>2}", .{v}) catch break else w.writeAll("??") catch break;
-    }
-    return w.buffered();
-}
-
-test "patterns print as schemas take them" {
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("E8 ?? 4C", patternText(&.{ 0xE8, null, 0x4C }, &buf));
 }
 
 test "only exes and DLLs have code to look in" {

@@ -2,6 +2,7 @@
 //! which never waits: a busy tick is skipped. After an await it resumes per `Lanes`.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const core = @import("wraith_core");
 const api = @import("wraith_api");
@@ -119,10 +120,9 @@ const Running = struct {
 
     fn exists(r: *const Running, name: []const u8) bool {
         const io = host.wraith.ioOf() orelse return false;
-        var dir = std.Io.Dir.cwd().openDir(io, r.dir, .{}) catch return false;
-        defer dir.close(io);
-        _ = dir.statFile(io, name, .{}) catch return false;
-        return true;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}{c}{s}", .{ r.dir, std.fs.path.sep, name }) catch return false;
+        return Files.exists(io, path);
     }
 
     /// `name` as a file under the plugin's folder.
@@ -146,7 +146,7 @@ const Running = struct {
         const io = host.wraith.ioOf() orelse return null;
         const path = std.fs.path.join(gpa, &.{ r.dir, name }) catch return null;
         defer gpa.free(path);
-        return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20)) catch null;
+        return Files.read(io, gpa, path, 16 << 20) catch null;
     }
 
     fn report(ctx: ?*anyopaque, message: []const u8) void {

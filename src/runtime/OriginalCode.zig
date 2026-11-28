@@ -3,6 +3,8 @@
 const OriginalCode = @This();
 
 const std = @import("std");
+const Files = @import("Files.zig");
+const Jobs = @import("Jobs.zig");
 
 const core = @import("wraith_core");
 const memory = @import("tuft_mem");
@@ -23,7 +25,7 @@ snapshot: ?memory.CodeSnapshot = null,
 disk: ?memory.DiskImage = null,
 /// Set once reading the exe is done, whether it worked or not.
 disk_done: Atomic(bool) = .init(true),
-reader: ?std.Thread = null,
+reader: ?*Jobs.Pending = null,
 previous_disk: ?memory.originals.Provider = null,
 
 pub var global: OriginalCode = .{};
@@ -46,7 +48,7 @@ pub fn take(self: *OriginalCode, child: std.mem.Allocator, io: ?std.Io) void {
     const i = io orelse return;
     self.disk_done.store(false, .release);
     self.previous_disk = memory.originals.setProvider(.disk, provideDisk);
-    self.reader = std.Thread.spawn(.{}, readDisk, .{ self, i }) catch |err| {
+    self.reader = Jobs.global.spawn(.{ .name = "read the exe from disk" }, readDisk, .{ self, i }) catch |err| {
         log.warn("Couldn't read the game's exe: {t}", .{err});
         self.disk_done.store(true, .release);
         return;
@@ -54,8 +56,10 @@ pub fn take(self: *OriginalCode, child: std.mem.Allocator, io: ?std.Io) void {
 }
 
 pub fn release(self: *OriginalCode) void {
-    if (self.reader) |t| t.join();
-    if (!self.disk_done.load(.acquire) or self.reader != null) _ = memory.originals.setProvider(.disk, self.previous_disk);
+    const had_reader = self.reader != null;
+    if (self.reader) |p| p.wait();
+    self.reader = null;
+    if (!self.disk_done.load(.acquire) or had_reader) _ = memory.originals.setProvider(.disk, self.previous_disk);
     if (self.disk) |*d| d.deinit();
     if (self.snapshot) |*s| s.deinit();
     core.heap.registry.remove(&self.tracked.usage);
@@ -93,7 +97,7 @@ fn readDisk(self: *OriginalCode, io: std.Io) void {
         return;
     };
     const gpa = self.disk_tracked.allocator();
-    const file = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) catch |err| {
+    const file = Files.read(io, gpa, path, std.math.maxInt(usize)) catch |err| {
         log.warn("Couldn't read the game's exe from disk: {t}", .{err});
         return;
     };

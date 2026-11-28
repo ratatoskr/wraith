@@ -208,9 +208,11 @@ const tests = struct {
         try testing.expectEqual(@intFromPtr(&value), try get(&loaded, "kai.hp"));
 
         var shown: [2]Names.Info = undefined;
-        try testing.expectEqual(1, Names.global.list(&shown));
+        const listed = Names.global.list(&shown);
+        defer Names.releaseInfos(shown[0..listed]);
+        try testing.expectEqual(1, listed);
         try testing.expectEqual(.plugin, shown[0].origin);
-        try testing.expectEqualStrings("kai", shown[0].group.get());
+        try testing.expectEqualStrings("kai", shown[0].group);
 
         var problem: api.LocationProblem = .{};
         const names = [_]api.Name{.of("mine", 0x40)};

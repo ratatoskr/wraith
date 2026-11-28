@@ -3,6 +3,7 @@
 const GameInfo = @This();
 
 const std = @import("std");
+const Jobs = @import("Jobs.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -42,7 +43,7 @@ hash_state: Atomic(HashState) = .init(.idle),
 digest: [64]u8 = undefined,
 hash_ns: u64 = 0,
 cancel: Atomic(bool) = .init(false),
-thread: ?std.Thread = null,
+thread: ?*Jobs.Pending = null,
 
 pub var global: GameInfo = .{};
 
@@ -65,7 +66,7 @@ pub fn start(self: *GameInfo, allocator: std.mem.Allocator, io: std.Io) void {
     }
 
     self.hash_state.store(.hashing, .release);
-    self.thread = std.Thread.spawn(.{}, hashInBackground, .{ self, io }) catch |err| {
+    self.thread = Jobs.global.spawn(.{ .name = "hash the game" }, hashInBackground, .{ self, io }) catch |err| {
         log.warn("Couldn't hash the game's executable: {t}", .{err});
         self.hash_state.store(.failed, .release);
         return;
@@ -141,7 +142,7 @@ fn identifyOnWorker(arena: std.mem.Allocator, io: std.Io, exe: []const u8) !game
 
 pub fn stop(self: *GameInfo) void {
     self.cancel.store(true, .monotonic);
-    if (self.thread) |t| t.join();
+    if (self.thread) |p| p.wait();
     self.thread = null;
 }
 

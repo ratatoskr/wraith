@@ -865,7 +865,7 @@ test "address list" {
     try testing.expectEqual(2, addresses.list.nodes.items.len);
     const missing = try std.fs.path.join(testing.allocator, &.{ root, "none.rwa.zon" });
     defer testing.allocator.free(missing);
-    try testing.expectError(error.FileNotFound, addresses.importFrom(missing));
+    try testing.expectError(error.NotFound, addresses.importFrom(missing));
 }
 
 test "address list types from the project and plugins" {
@@ -1284,11 +1284,11 @@ test "names panel" {
     frames.run(wb, 4);
     try testing.expectEqual(4, panel.shown.items.len);
     const scanned = &panel.infos.items[0];
-    try testing.expectEqualStrings("start", scanned.name.get());
+    try testing.expectEqualStrings("start", scanned.name);
     try testing.expectEqual(text.start, scanned.scan.?.rescanned.?.address);
     try testing.expectEqual(.not_found, panel.infos.items[1].scan.?.scanned.outcome);
     const instance = &panel.infos.items[3];
-    try testing.expectEqualStrings("Game.instance", instance.name.get());
+    try testing.expectEqualStrings("Game.instance", instance.name);
     try testing.expectEqualStrings("nowhere: sig(\"DE AD BE EF DE AD BE EF DE AD BE EF 00 11 22 33\") wasn't found", instance.failed.?.message.message());
     try testing.expectEqual(@intFromPtr(&value), panel.infos.items[2].address.?);
 
@@ -1308,7 +1308,7 @@ test "names panel" {
     @memcpy(panel.group[0..3], "kai");
     panel.refresh();
     try testing.expectEqual(1, panel.shown.items.len);
-    try testing.expectEqualStrings("kai.hp", panel.shown.items[0].name.get());
+    try testing.expectEqualStrings("kai.hp", panel.shown.items[0].name);
     panel.kind = .any;
     panel.group = @splat(0);
 
@@ -1509,7 +1509,7 @@ test "log clear from its menu" {
     const ui = @import("wraith_ui");
     var frames = try Frames.init();
     defer frames.deinit();
-    @import("../../LogHistory.zig").global.add(.warn, .runtime, "clear me");
+    @import("../../LogHistory.zig").global.add(.warn, .runtime, "test", "clear me");
     var log: Workbench.Log = .{};
     defer log.deinit();
     const io = c.ImGui_GetIO();
@@ -1536,7 +1536,7 @@ test "log clear from its menu" {
         c.ImGui_Render();
     }
     try testing.expect(popped);
-    try testing.expectEqual(0, log.len);
+    try testing.expect(!log.has("clear me"));
 }
 
 test "debug panels" {
@@ -1549,7 +1549,7 @@ test "debug panels" {
     const wb = try Workbench.create(testing.allocator, .{});
     defer wb.destroy();
 
-    @import("../../LogHistory.zig").global.add(.warn, .runtime, "debug panels test");
+    @import("../../LogHistory.zig").global.add(.warn, .runtime, "test", "debug panels test");
     frames.run(wb, 3);
     const panels = &wb.panels;
 
@@ -1576,11 +1576,7 @@ test "debug panels" {
     // It reads new lines as it draws
     wb.focus(.log, null);
     frames.run(wb, 2);
-    var found_line = false;
-    for (0..panels.log.len) |i| {
-        if (std.mem.eql(u8, panels.log.at(i).message(), "debug panels test")) found_line = true;
-    }
-    try testing.expect(found_line);
+    try testing.expect(panels.log.has("debug panels test"));
 }
 
 var watched_value: u32 align(8) = 0;

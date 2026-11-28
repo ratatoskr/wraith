@@ -41,18 +41,25 @@ pub const Tab = struct {
     pick: Label = .{},
 };
 
-/// A tab inside another's label, kept by value since its entry can go.
+/// A tab inside another's label, copied since its entry can go. Only copied again when it changes.
 pub const Label = struct {
-    buf: [160]u8 = undefined,
-    len: usize = 0,
+    text: []u8 = &.{},
 
     fn set(self: *Label, text: []const u8) void {
-        self.len = @min(text.len, self.buf.len);
-        @memcpy(self.buf[0..self.len], text[0..self.len]);
+        if (std.mem.eql(u8, self.text, text)) return;
+        // Out of memory it keeps the last one
+        const copy = gpa.dupe(u8, text) catch return;
+        self.clear();
+        self.text = copy;
+    }
+
+    fn clear(self: *Label) void {
+        if (self.text.len > 0) gpa.free(self.text);
+        self.text = &.{};
     }
 
     pub fn is(self: *const Label, text: []const u8) bool {
-        return self.len > 0 and std.mem.eql(u8, self.buf[0..self.len], text);
+        return self.text.len > 0 and std.mem.eql(u8, self.text, text);
     }
 };
 
@@ -309,6 +316,8 @@ fn comesBefore(a: *const Tab, b: *const Tab) bool {
 fn free(t: *Tab) void {
     gpa.free(t.window.title);
     gpa.free(t.key);
+    t.front.clear();
+    t.pick.clear();
     if (t.id) |i| gpa.free(i);
     gpa.destroy(t);
 }
@@ -365,7 +374,7 @@ fn drawParts(t: *Tab, e: *slots.Entry, taken: []const *slots.Entry) void {
     const any = for (taken) |child| {
         if (std.mem.eql(u8, child.parent, key)) break true;
     } else false;
-    defer t.pick.len = 0;
+    defer t.pick.clear();
     if (!any) return ui.textDisabled("Nothing's in it yet.", .{});
     const bar = ui.tabBar("parts") orelse return;
     defer bar.end();

@@ -3,6 +3,7 @@
 const Addresses = @This();
 
 const std = @import("std");
+const Files = @import("../../../Files.zig");
 
 const devtools = @import("tuft_devtools");
 const core = @import("wraith_core");
@@ -324,7 +325,7 @@ pub fn exportTo(self: *Addresses, path: []const u8) !usize {
     const text = try out.toOwnedSlice();
     defer allocator.free(text);
 
-    try core.files.write(io, path, text, .{ .make_dir = true });
+    try Files.write(io, path, text);
     return items.len;
 }
 
@@ -334,8 +335,7 @@ pub fn importFrom(self: *Addresses, path: []const u8) !usize {
     var arena: std.heap.ArenaAllocator = .init(self.wb.allocator);
     defer arena.deinit();
 
-    var reading = try io.concurrent(readFile, .{ io, arena.allocator(), path });
-    const source = try reading.await(io);
+    const source = try Files.readZ(io, arena.allocator(), path, 16 << 20);
     var diagnostics: std.zon.parse.Diagnostics = undefined;
     const saved = std.zon.parse.fromSlice(AddressList.Saved, .{
         .gpa = self.wb.allocator,
@@ -349,8 +349,4 @@ pub fn importFrom(self: *Addresses, path: []const u8) !usize {
     };
     try self.list.append(saved.items);
     return saved.items.len;
-}
-
-fn readFile(io: std.Io, arena: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    return std.Io.Dir.cwd().readFileAllocOptions(io, path, arena, .limited(16 << 20), .of(u8), 0);
 }

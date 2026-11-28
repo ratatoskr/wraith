@@ -31,6 +31,12 @@ namespace Diagnostics {
         usize address;
         u64 ns;
     }
+
+    // Where a scan matched, kept in Wraith's sig cache. Address 0 is none
+    struct ScanHit {
+        usize address;
+        Addresses.Source source;
+    }
 }
 
 trait Diagnostics {
@@ -46,4 +52,9 @@ trait Diagnostics {
     void recordScanFrom(ScanRecord scan);
     // Where `source`'s copy of the game's code from `start` is, or 0. Live has none
     usize codeCopy(usize start, usize length, Addresses.Source source);
+    // Where a scan of `pattern`, as scans format it, matched in this range before, if its module's the same build.
+    // Check it still matches there before using it
+    Diagnostics.ScanHit cachedScan(usize start, usize length, string pattern, bool first_match);
+    // Where it matched, for next time. Address 0 forgets it
+    void cacheScan(usize start, usize length, string pattern, bool first_match, Diagnostics.ScanHit hit);
 }

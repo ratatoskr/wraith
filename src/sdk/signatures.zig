@@ -10,6 +10,7 @@ const Owner = @import("Owner.zig");
 
 var attached = false;
 var previous: ?memory.scans.Recorder = null;
+var previous_cache: ?*const memory.scans.Cache = null;
 var previous_snapshot: ?memory.originals.Provider = null;
 var previous_disk: ?memory.originals.Provider = null;
 
@@ -17,6 +18,7 @@ pub fn attach() void {
     if (attached) return;
     attached = true;
     previous = memory.scans.setRecorder(forward);
+    previous_cache = memory.scans.setCache(&cache);
     previous_snapshot = memory.originals.setProvider(.snapshot, snapshotCopy);
     previous_disk = memory.originals.setProvider(.disk, diskCopy);
 }
@@ -24,6 +26,7 @@ pub fn attach() void {
 pub fn detach() void {
     if (!attached) return;
     _ = memory.scans.setRecorder(previous);
+    _ = memory.scans.setCache(previous_cache);
     _ = memory.originals.setProvider(.snapshot, previous_snapshot);
     _ = memory.originals.setProvider(.disk, previous_disk);
     attached = false;
@@ -55,8 +58,11 @@ pub fn findText(text: []const u8) Error!Found {
 
 /// Where `sig` is, through the runtime.
 pub fn find(sig: memory.Sig) Error!Found {
-    var buf: [1024]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "{f}", .{sig}) catch return error.InvalidAddress;
+    var stack: [1024]u8 = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&stack, std.heap.smp_allocator);
+    const gpa = first.allocator();
+    const text = std.fmt.allocPrint(gpa, "{f}", .{sig}) catch return error.Failed;
+    defer gpa.free(text);
     return findText(text);
 }
 
@@ -77,6 +83,35 @@ fn diskCopy(start: usize, len: usize) ?[*]const u8 {
 fn copyOf(start: usize, len: usize, source: api.wraith.Addresses.Source) ?[*]const u8 {
     const owner = Owner.own() orelse return null;
     return @ptrFromInt(owner.root.diagnostics().codeCopy(start, len, source));
+}
+
+/// Wraith's sig cache, kept per game.
+const cache: memory.scans.Cache = .{ .lookup = cachedScan, .remember = cacheScan };
+
+fn cachedScan(start: usize, len: usize, pattern: []const u8, first_match: bool) ?memory.scans.Hit {
+    const owner = Owner.current() orelse return null;
+    const hit = owner.root.diagnostics().cachedScan(start, len, pattern, first_match);
+    if (hit.address == 0) return null;
+    return .{
+        .at = hit.address,
+        .source = switch (hit.source) {
+            .live => .live,
+            .snapshot => .snapshot,
+            .disk => .disk,
+            // A copy this plugin doesn't know of
+            else => return null,
+        },
+    };
+}
+
+fn cacheScan(start: usize, len: usize, pattern: []const u8, first_match: bool, hit: ?memory.scans.Hit) void {
+    const owner = Owner.current() orelse return;
+    const h = hit orelse memory.scans.Hit{ .at = 0 };
+    owner.root.diagnostics().cacheScan(start, len, pattern, first_match, .{ .address = h.at, .source = switch (h.source) {
+        .live => .live,
+        .snapshot => .snapshot,
+        .disk => .disk,
+    } });
 }
 
 fn forward(record: *const memory.scans.Record) void {

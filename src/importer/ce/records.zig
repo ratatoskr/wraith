@@ -46,13 +46,6 @@ pub const Saved = struct {
     items: []const Item = &.{},
 };
 
-/// What the list holds, past which it cuts things off.
-pub const max_name = 63;
-pub const max_id = 63;
-pub const max_address = 127;
-pub const max_offsets = 8;
-pub const max_offset = 15;
-
 pub fn zon(arena: std.mem.Allocator, items: []const Item) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
     try std.zon.stringify.serialize(Saved{ .items = items }, .{}, &out.writer);
@@ -83,14 +76,6 @@ pub fn lengthOf(e: table.Entry, kind: Kind) u16 {
     return @intCast(std.math.clamp(n, 1, 4096));
 }
 
-/// Cut to fit, between UTF-8 characters.
-pub fn fit(text: []const u8, max: usize) []const u8 {
-    if (text.len <= max) return text;
-    var end = max;
-    while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
-    return text[0..end];
-}
-
 const testing = std.testing;
 
 test "it saves the way the Addresses list reads" {
@@ -108,5 +93,4 @@ test "it saves the way the Addresses list reads" {
     try testing.expectEqualStrings("HP \"max\"", back.items[1].name);
     try testing.expectEqualStrings("0x10", back.items[1].offsets[1]);
     try testing.expectEqual(.two_bytes, back.items[1].kind);
-    try testing.expectEqualStrings("ab", fit("ab\xC3\xA9", 3));
 }

@@ -7,19 +7,19 @@ const api = @import("wraith_api");
 
 const host = @import("root.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
-const Files = @import("../Files.zig");
-const Vfs = Files.Vfs;
+const Vfs = @import("../Vfs.zig");
+const tuft_vfs = @import("tuft_vfs");
 
 const log = @import("wraith_core").log.scoped(.wraith_runtime);
 
-fn vfsOrFail() api.VfsError!*Vfs {
-    return Files.global.vfs orelse error.Unavailable;
+fn vfsOrFail() api.VfsError!*tuft_vfs {
+    return Vfs.global.vfs orelse error.Unavailable;
 }
 
 const PathBuf = [1024]u8;
 
 fn normalize(buf: *PathBuf, path: []const u8) api.VfsError![]u8 {
-    return Vfs.paths.normalize(buf, path) catch error.InvalidPath;
+    return tuft_vfs.paths.normalize(buf, path) catch error.InvalidPath;
 }
 
 /// A file or folder an owner put, removed when it goes unless someone else put it since.
@@ -30,7 +30,7 @@ const Put = struct {
 
     pub fn stop(self: *Put) void {
         if (self.replaced.load(.acquire)) return;
-        if (Files.global.vfs) |vfs| _ = vfs.remove(self.path);
+        if (Vfs.global.vfs) |vfs| _ = vfs.remove(self.path);
     }
 
     pub fn free(self: *Put) void {
@@ -97,7 +97,7 @@ pub fn putDir(loaded: *Loaded, path: []const u8) api.VfsError!void {
 }
 
 pub fn remove(_: *Loaded, path: []const u8) bool {
-    const vfs = Files.global.vfs orelse return false;
+    const vfs = Vfs.global.vfs orelse return false;
     return vfs.remove(path);
 }
 
@@ -105,7 +105,7 @@ pub fn read(_: *Loaded, path: []const u8, out: []u8) api.VfsError!usize {
     const vfs = try vfsOrFail();
     var buf: PathBuf = undefined;
     const p = try normalize(&buf, path);
-    const node = vfs.store.lookup(Vfs.paths.key(p, p)) orelse return error.NotFound;
+    const node = vfs.store.lookup(tuft_vfs.paths.key(p, p)) orelse return error.NotFound;
     defer vfs.store.release(node);
     if (node.kind != .file) return error.WrongKind;
     node.lock.lockShared();
@@ -135,12 +135,12 @@ pub const Watch = struct {
     stopped: Atomic(bool) = .init(false),
 
     const Subs = struct {
-        open: ?@FieldType(Vfs, "open").Subscription = null,
-        opened: ?@FieldType(Vfs, "opened").Subscription = null,
-        open_failed: ?@FieldType(Vfs, "open_failed").Subscription = null,
-        read: ?@FieldType(Vfs, "read").Subscription = null,
-        write: ?@FieldType(Vfs, "write").Subscription = null,
-        closed: ?@FieldType(Vfs, "closed").Subscription = null,
+        open: ?@FieldType(tuft_vfs, "open").Subscription = null,
+        opened: ?@FieldType(tuft_vfs, "opened").Subscription = null,
+        open_failed: ?@FieldType(tuft_vfs, "open_failed").Subscription = null,
+        read: ?@FieldType(tuft_vfs, "read").Subscription = null,
+        write: ?@FieldType(tuft_vfs, "write").Subscription = null,
+        closed: ?@FieldType(tuft_vfs, "closed").Subscription = null,
     };
 
     /// Waits for callbacks in flight, unless it's from inside one.
@@ -164,7 +164,7 @@ pub const Watch = struct {
     /// Either path matches, so a redirected file still counts as what the game asked for.
     fn wants(self: *Watch, path: []const u8, requested: ?[]const u8) bool {
         if (self.stopped.load(.acquire)) return false;
-        if (!self.options.loader and Vfs.native.holdsLoaderLock()) return false;
+        if (!self.options.loader and tuft_vfs.native.holdsLoaderLock()) return false;
         if (self.pattern.len == 0 or api.vfsMatches(self.pattern, path)) return true;
         return if (requested) |r| api.vfsMatches(self.pattern, r) else false;
     }
@@ -198,7 +198,7 @@ pub const Watch = struct {
         return out;
     }
 
-    fn fileEvent(kind: api.VfsEventKind, f: *const Vfs.File) api.VfsEvent {
+    fn fileEvent(kind: api.VfsEventKind, f: *const tuft_vfs.File) api.VfsEvent {
         return .{
             .kind = kind,
             .path = f.path,
@@ -212,7 +212,7 @@ pub const Watch = struct {
         };
     }
 
-    fn onOpen(self: *Watch, req: *Vfs.OpenRequest) void {
+    fn onOpen(self: *Watch, req: *tuft_vfs.OpenRequest) void {
         if (req.query and !self.options.queries) return;
         if (!self.wants(req.path, req.requested)) return;
         const reply = self.call(.{
@@ -229,20 +229,20 @@ pub const Watch = struct {
         if (reply.reply.redirected()) |to| req.redirect(to) catch log.warn("{s} redirected {s} to a path that isn't a full one: {s}", .{ self.loaded.name, req.path, to });
     }
 
-    fn onOpened(self: *Watch, f: *const Vfs.File) void {
+    fn onOpened(self: *Watch, f: *const tuft_vfs.File) void {
         if (self.wants(f.path, f.requested)) _ = self.call(fileEvent(.opened, f));
     }
 
-    fn onFailed(self: *Watch, req: *const Vfs.OpenRequest, status: u32) void {
+    fn onFailed(self: *Watch, req: *const tuft_vfs.OpenRequest, status: u32) void {
         if (req.query and !self.options.queries) return;
         if (!self.wants(req.path, req.requested)) return;
         _ = self.call(.{ .kind = .failed, .path = req.path, .requested = req.requested, .thread = req.thread, .query = req.query, .status = status });
     }
 
-    fn onRead(self: *Watch, r: *Vfs.Read) void {
+    fn onRead(self: *Watch, r: *tuft_vfs.Read) void {
         if (r.pending or !self.wants(r.file.path, r.file.requested)) return;
         var e = fileEvent(.read, r.file);
-        e.thread = Vfs.native.threadId();
+        e.thread = tuft_vfs.native.threadId();
         e.offset = if (r.offset) |o| @intCast(o) else -1;
         e.data = r.data;
         const reply = self.call(e);
@@ -252,24 +252,24 @@ pub const Watch = struct {
         }
     }
 
-    fn onWrite(self: *Watch, w: *Vfs.Write) void {
+    fn onWrite(self: *Watch, w: *tuft_vfs.Write) void {
         if (w.denied != null or !self.wants(w.file.path, w.file.requested)) return;
         var e = fileEvent(.write, w.file);
-        e.thread = Vfs.native.threadId();
+        e.thread = tuft_vfs.native.threadId();
         e.offset = if (w.offset) |o| @intCast(o) else -1;
         e.data = @constCast(w.data);
         const reply = self.call(e);
         if (reply.reply.denial()) |d| w.deny(denialOf(d));
     }
 
-    fn onClosed(self: *Watch, f: *const Vfs.File) void {
+    fn onClosed(self: *Watch, f: *const tuft_vfs.File) void {
         if (self.wants(f.path, f.requested)) _ = self.call(fileEvent(.closed, f));
     }
 };
 
-fn denialOf(d: api.VfsDenial) Vfs.Denial {
+fn denialOf(d: api.VfsDenial) tuft_vfs.Denial {
     return switch (d) {
-        inline else => |tag| @field(Vfs.Denial, @tagName(tag)),
+        inline else => |tag| @field(tuft_vfs.Denial, @tagName(tag)),
     };
 }
 
@@ -363,8 +363,8 @@ const tests = struct {
     test "through vfs.sal, with replies" {
         try hook.init(testing.allocator);
         defer hook.deinit();
-        Files.global.start(testing.allocator);
-        defer Files.global.stop();
+        Vfs.global.start(testing.allocator);
+        defer Vfs.global.stop();
 
         var a: FakePlugin = undefined;
         a.init("a");
@@ -392,7 +392,7 @@ const tests = struct {
 
         a.loaded.deinitForTest();
         host.wraith.forget(&a.loaded);
-        try testing.expectEqual(null, Files.global.vfs.?.exists("C:/wraith_vfs_zy/a.txt"));
+        try testing.expectEqual(null, Vfs.global.vfs.?.exists("C:/wraith_vfs_zy/a.txt"));
     }
 };
 

@@ -11,6 +11,8 @@ const RuntimeInfo = core.runtime_abi.RuntimeInfo;
 
 const PluginLoader = @import("PluginLoader.zig");
 const Settings = @import("Settings.zig");
+const Jobs = @import("Jobs.zig");
+const SigCache = @import("SigCache.zig");
 const GameSettings = @import("GameSettings.zig");
 const GameSettingsFile = core.config.Lifecycle(GameSettings);
 const Game = @import("Game.zig");
@@ -26,7 +28,7 @@ const SharedSchemas = @import("SharedSchemas.zig");
 const Libraries = @import("Libraries.zig");
 const Images = @import("Images.zig");
 const OriginalCode = @import("OriginalCode.zig");
-const Files = @import("Files.zig");
+const Vfs = @import("Vfs.zig");
 const Managed = @import("Managed.zig");
 const crash = @import("crash/root.zig");
 const memory = @import("tuft_mem");
@@ -43,6 +45,7 @@ own: Settings.Own,
 game: ?*Game,
 loader: PluginLoader,
 previous_recorder: ?memory.scans.Recorder = null,
+previous_sig_cache: ?*const memory.scans.Cache = null,
 
 pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime {
     if (info.size < RuntimeInfo.min_size) return error.IncompatibleBootstrap;
@@ -55,6 +58,12 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     self.threaded = .init(allocator, .{});
     errdefer self.threaded.deinit();
     const io = self.threaded.io();
+    // Every job and thread of Wraith's and plugins' goes through it
+    Jobs.global.start(allocator, io);
+    errdefer Jobs.global.stop();
+    // Settings and the rest of core's file calls stay out of the game's I/O watchers too
+    core.files.around = .{ .begin = Vfs.beginBypass, .end = Vfs.endBypass };
+    errdefer core.files.around = null;
 
     // Before any hook, so every one claims its bytes
     memory.Claims.enable(allocator);
@@ -72,6 +81,15 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     // First, since which game this is decides where its settings are
     GameInfo.global.start(allocator, io);
     errdefer GameInfo.global.stop();
+    // Before anything scans, so sigs found last time are checked where they were
+    {
+        const cache_dir = try locations.path(allocator, "cache");
+        defer allocator.free(cache_dir);
+        SigCache.global.start(allocator, io, cache_dir, GameInfo.global.id());
+    }
+    errdefer SigCache.global.stop();
+    self.previous_sig_cache = memory.scans.setCache(&SigCache.hooks);
+    errdefer _ = memory.scans.setCache(self.previous_sig_cache);
 
     const game_dir = try Settings.gameDirAlloc(allocator, config_root, GameInfo.global.id());
     defer allocator.free(game_dir);
@@ -98,8 +116,8 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     errdefer self.own.remove();
     Settings.applyLogLevel(self.own.logLevel());
     if (self.own.wantsConsole()) Console.show();
-    if (self.own.watchesFiles()) Files.global.start(allocator);
-    errdefer Files.global.stop();
+    if (self.own.watchesFiles()) Vfs.global.start(allocator);
+    errdefer Vfs.global.stop();
     host.sound.start(allocator);
     errdefer host.sound.stop();
     host.sound.setEnabled(self.own.playsSounds());
@@ -163,14 +181,17 @@ pub fn destroy(self: *Runtime) void {
     // After plugins and the game, which register settings in it
     host.keybinds.setRegistry(null);
     host.settings.setRegistry(null);
-    // After plugins, whose work on workers it waits for
-    host.threads.stop();
+    // After plugins' scans, and before Jobs, whose thread saves it
+    _ = memory.scans.setCache(self.previous_sig_cache);
+    SigCache.global.stop();
+    // After plugins, whose jobs and threads it waits for
+    Jobs.global.stop();
     host.wraith.setIo(null);
     self.own.remove();
     self.registry.destroy();
     _ = memory.scans.setRecorder(self.previous_recorder);
     // After plugins and the game, which may still hold its listeners
-    Files.global.stop();
+    Vfs.global.stop();
     host.sound.stop();
     // After plugins, which may be waiting on it
     Managed.global.stop();
@@ -185,6 +206,8 @@ pub fn destroy(self: *Runtime) void {
     hook.deinit();
     memory.Claims.disable();
     GameSettingsFile.close(self.game_settings);
+    // Last, after the final saves
+    core.files.around = null;
     self.threaded.deinit();
     self.allocator.destroy(self);
 }

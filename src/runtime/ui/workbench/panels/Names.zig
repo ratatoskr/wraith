@@ -4,6 +4,7 @@
 const NamesPanel = @This();
 
 const std = @import("std");
+const Jobs = @import("../../../Jobs.zig");
 
 const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
@@ -63,7 +64,7 @@ last_scan: ?(anyerror!Names.Result) = null,
 /// Which copies of the game's code rescans and new scans read.
 scan_from: ScanFrom = .fallback,
 /// Rescan all, which runs on a thread of its own.
-worker: ?std.Thread = null,
+worker: ?*Jobs.Pending = null,
 progress: Names.Progress = .{},
 running: Atomic(bool) = .init(false),
 
@@ -127,9 +128,10 @@ pub const KindFilter = enum {
 
 pub fn deinit(self: *NamesPanel) void {
     self.progress.cancel.store(true, .release);
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     self.picked.deinit();
+    Names.releaseInfos(self.infos.items);
     self.infos.deinit(self.allocator);
     self.shown.deinit(self.allocator);
     self.groups.deinit(self.allocator);
@@ -142,6 +144,9 @@ pub fn refresh(self: *NamesPanel) void {
     self.total = Names.global.count();
     self.shown.clearRetainingCapacity();
     self.groups.clearRetainingCapacity();
+    // What the last list held
+    Names.releaseInfos(self.infos.items);
+    self.infos.clearRetainingCapacity();
     self.infos.resize(self.allocator, @min(self.total, max_listed)) catch return;
     self.infos.shrinkRetainingCapacity(Names.global.list(self.infos.items));
     self.listGroups();
@@ -151,7 +156,7 @@ pub fn refresh(self: *NamesPanel) void {
 fn listGroups(self: *NamesPanel) void {
     self.groups.append(self.allocator, "Any plugin") catch return;
     for (self.infos.items) |*info| {
-        const g = info.group.get();
+        const g = info.group;
         if (g.len == 0) continue;
         const seen = for (self.groups.items[1..]) |had| {
             if (std.mem.eql(u8, had, g)) break true;
@@ -176,15 +181,15 @@ fn refilter(self: *NamesPanel) void {
     const group = std.mem.sliceTo(&self.group, 0);
     for (self.infos.items) |*info| {
         if (!self.filter.lets(info.origin) or !self.kind.lets(info.kind) or !matches(info, text)) continue;
-        if (group.len > 0 and !std.mem.eql(u8, info.group.get(), group)) continue;
+        if (group.len > 0 and !std.mem.eql(u8, info.group, group)) continue;
         self.shown.append(self.allocator, info) catch return;
     }
 }
 
 fn matches(info: *const Info, text: []const u8) bool {
     if (text.len == 0) return true;
-    const scan_pattern = if (info.scan) |*s| s.pattern.get() else "";
-    for ([_][]const u8{ info.name.get(), info.label.get(), info.group.get(), info.text.get(), info.type.get(), scan_pattern }) |field| {
+    const scan_pattern = if (info.scan) |*s| s.pattern else "";
+    for ([_][]const u8{ info.name, info.label, info.group, info.text, info.type, scan_pattern }) |field| {
         if (std.ascii.findIgnoreCase(field, text) != null) return true;
     }
     return false;
@@ -258,8 +263,8 @@ pub fn draw(self: *NamesPanel) void {
         defer scope.end();
         ui.tableNextRow();
         _ = ui.tableNextColumn();
-        _ = picking.row(i, ui.format("{s}", .{info.name.get()}));
-        if (info.label.len() > 0 and !std.mem.eql(u8, info.label.get(), info.name.get()) and ui.isItemHovered()) ui.tooltip("{s}", .{info.label.get()});
+        _ = picking.row(i, ui.format("{s}", .{info.name}));
+        if (info.label.len > 0 and !std.mem.eql(u8, info.label, info.name) and ui.isItemHovered()) ui.tooltip("{s}", .{info.label});
         _ = ui.tableNextColumn();
         switch (info.kind) {
             .data => ui.textDisabled("data", .{}),
@@ -325,37 +330,37 @@ fn sourceName(source: Names.Origin) []const u8 {
 fn groupOf(info: *const Info) []const u8 {
     return switch (info.origin) {
         .user => "",
-        else => info.group.get(),
+        else => info.group,
     };
 }
 
 fn drawLocation(info: *const Info) void {
     if (info.scan) |*s| {
-        ui.text("sig(\"{s}\")", .{s.pattern.get()});
-        if (ui.isItemHovered()) ui.tooltip("{s}\n0x{x} .. 0x{x} ({Bi:.1})", .{ s.pattern.get(), s.start, s.start + s.len, s.len });
+        ui.text("sig(\"{s}\")", .{s.pattern});
+        if (ui.isItemHovered()) ui.tooltip("{s}\n0x{x} .. 0x{x} ({Bi:.1})", .{ s.pattern, s.start, s.start + s.len, s.len });
         ui.sameLine();
-        if (s.section.len() != 0) {
-            ui.textDisabled("{s} {s}", .{ s.module.get(), s.section.get() });
+        if (s.section.len != 0) {
+            ui.textDisabled("{s} {s}", .{ s.module, s.section });
         } else {
-            ui.textDisabled("{s}", .{if (s.module.len() != 0) s.module.get() else "?"});
+            ui.textDisabled("{s}", .{if (s.module.len != 0) s.module else "?"});
         }
         return;
     }
-    if (info.text.len() == 0) {
+    if (info.text.len == 0) {
         if (info.address) |at| ui.text("0x{x}", .{at});
         return;
     }
-    ui.text("{s}", .{info.text.get()});
-    if (ui.isItemHovered()) ui.tooltip("{s}", .{info.text.get()});
-    for (info.offsets[0..info.offsets_len]) |o| {
+    ui.text("{s}", .{info.text});
+    if (ui.isItemHovered()) ui.tooltip("{s}", .{info.text});
+    for (info.offsets) |o| {
         ui.sameLine();
         if (o < 0) ui.textDisabled("[-0x{x}]", .{@abs(o)}) else ui.textDisabled("[0x{x}]", .{o});
     }
 }
 
 fn drawType(info: *const Info) void {
-    if (info.type.len() > 0) {
-        ui.text("{s}", .{info.type.get()});
+    if (info.type.len > 0) {
+        ui.text("{s}", .{info.type});
         if (info.size == 0) return;
         ui.sameLine();
     }
@@ -451,7 +456,7 @@ fn commands(self: *NamesPanel, rows: []const *const Info) void {
             if (info.scan != null) {
                 _ = Names.global.rescan(info.id, self.scan_from.sources());
             } else if (lookable(info)) {
-                _ = Names.global.get(info.name.get()) catch {};
+                _ = Names.global.get(info.name) catch {};
             }
         };
         self.refreshSoon();
@@ -459,7 +464,7 @@ fn commands(self: *NamesPanel, rows: []const *const Info) void {
     menu.separator();
     if (menu.item(.{ .label = "Copy name", .chord = keys.copy, .enabled = any })) {
         var clip: Clip = .{};
-        for (rows) |info| if (self.picked.contains(info.id)) clip.line("{s}", .{info.name.get()});
+        for (rows) |info| if (self.picked.contains(info.id)) clip.line("{s}", .{info.name});
         clip.copy();
     }
     if (menu.item(.{ .label = "Copy address", .chord = keys.copy_address, .enabled = any, .tooltip = "Where each is now, if it was found" })) {
@@ -472,7 +477,7 @@ fn commands(self: *NamesPanel, rows: []const *const Info) void {
     if (menu.item(.{ .label = "Copy pattern", .enabled = scans })) {
         var clip: Clip = .{};
         for (rows) |info| if (self.picked.contains(info.id)) {
-            if (info.scan) |*s| clip.line("{s}", .{s.pattern.get()});
+            if (info.scan) |*s| clip.line("{s}", .{s.pattern});
         };
         clip.copy();
     }
@@ -480,7 +485,7 @@ fn commands(self: *NamesPanel, rows: []const *const Info) void {
         var clip: Clip = .{};
         for (rows) |info| if (self.picked.contains(info.id)) {
             var status_buf: [600]u8 = undefined;
-            clip.line("{s}\t{s}\t{s}\t{s}\t{s}", .{ info.name.get(), @tagName(info.kind), sourceName(info.origin), if (info.address) |at| ui.format("0x{x}", .{at}) else "-", statusText(info, &status_buf) });
+            clip.line("{s}\t{s}\t{s}\t{s}\t{s}", .{ info.name, @tagName(info.kind), sourceName(info.origin), if (info.address) |at| ui.format("0x{x}", .{at}) else "-", statusText(info, &status_buf) });
         };
         clip.copy();
     }
@@ -494,7 +499,7 @@ fn commands(self: *NamesPanel, rows: []const *const Info) void {
 
 /// A name with location text that isn't anywhere yet, so looking for it might scan.
 fn lookable(info: *const Info) bool {
-    return info.scan == null and info.text.len() > 0 and info.address == null;
+    return info.scan == null and info.text.len > 0 and info.address == null;
 }
 
 fn rescanning(self: *NamesPanel) bool {
@@ -505,11 +510,11 @@ fn rescanning(self: *NamesPanel) bool {
 pub fn rescanAll(self: *NamesPanel) void {
     if (self.rescanning()) return;
     // The last one's done, so this doesn't wait
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     self.progress = .{};
     self.running.store(true, .release);
-    self.worker = std.Thread.spawn(.{}, rescanWork, .{ self, self.scan_from.sources() }) catch {
+    self.worker = Jobs.global.spawn(.{ .name = "rescan names" }, rescanWork, .{ self, self.scan_from.sources() }) catch {
         Names.global.scanEverything(self.scan_from.sources(), &self.progress);
         self.running.store(false, .release);
         self.refreshSoon();
@@ -535,13 +540,13 @@ fn statusText(info: *const Info, buf: []u8) []const u8 {
 /// Where it is now. Looks for it, maybe scanning, if that's not known yet.
 fn whereIs(self: *NamesPanel, info: *const Info) ?usize {
     if (info.address) |at| return at;
-    const at = Names.global.get(info.name.get()) catch null;
+    const at = Names.global.get(info.name) catch null;
     self.refreshSoon();
     return at;
 }
 
 fn lengthOf(info: *const Info) usize {
-    if (info.scan) |*s| return (s.pattern.len() + 1) / 3;
+    if (info.scan) |*s| return (s.pattern.len + 1) / 3;
     return if (info.size > 0) @min(info.size, 4096) else 16;
 }
 
@@ -555,8 +560,8 @@ fn addToAddresses(self: *NamesPanel, info: *const Info) void {
 /// An entry at `(name)`, or `[name]` for a pointer to a struct like `Player*`, typed like the name.
 /// Null if the name doesn't fit in `buf`.
 pub fn itemFor(info: *const Info, schemas: []const *const Schema, buf: []u8) ?AddressList.Item {
-    const name = info.name.get();
-    var t = std.mem.trim(u8, info.type.get(), " ");
+    const name = info.name;
+    var t = std.mem.trim(u8, info.type, " ");
     var count: []const u8 = "";
     if (std.mem.indexOfScalar(u8, t, '[')) |open| if (t.len > open + 1 and t[t.len - 1] == ']') {
         count = t[open + 1 .. t.len - 1];
@@ -573,7 +578,7 @@ pub fn itemFor(info: *const Info, schemas: []const *const Schema, buf: []u8) ?Ad
         std.fmt.bufPrint(buf, "(\"{s}\")", .{name})) catch return null;
 
     var item: AddressList.Item = .{
-        .name = if (info.label.len() > 0) info.label.get() else name,
+        .name = if (info.label.len > 0) info.label else name,
         .address = address,
         .count = count,
     };
@@ -583,7 +588,7 @@ pub fn itemFor(info: *const Info, schemas: []const *const Schema, buf: []u8) ?Ad
         item.kind = kind;
     } else if (info.scan) |*s| {
         item.kind = .bytes;
-        item.length = @intCast(@min((s.pattern.len() + 1) / 3, values.max_len));
+        item.length = @intCast(@min((s.pattern.len + 1) / 3, values.max_len));
     } else if (info.size > 0 and count.len == 0) {
         item.kind = AddressList.kindForLength(info.size);
         if (item.kind == .bytes) item.length = @intCast(@min(info.size, values.max_len));
@@ -639,18 +644,18 @@ const Column = enum { name, kind, source, location, address, type, status };
 
 fn order(_: void, column: ?Column, a: *const Info, b: *const Info) std.math.Order {
     return switch (column orelse return std.math.order(a.id, b.id)) {
-        .name => std.mem.order(u8, a.name.get(), b.name.get()),
+        .name => std.mem.order(u8, a.name, b.name),
         .kind => std.math.order(@backingInt(a.kind), @backingInt(b.kind)),
         .source => switch (std.math.order(@backingInt(a.origin), @backingInt(b.origin))) {
-            .eq => std.mem.order(u8, a.group.get(), b.group.get()),
+            .eq => std.mem.order(u8, a.group, b.group),
             else => |o| o,
         },
-        .location => std.mem.order(u8, a.text.get(), b.text.get()),
+        .location => std.mem.order(u8, a.text, b.text),
         // Not found goes last
         .address => if (a.address) |x|
             (if (b.address) |y| std.math.order(x, y) else .lt)
         else if (b.address != null) .gt else .eq,
-        .type => std.mem.order(u8, a.type.get(), b.type.get()),
+        .type => std.mem.order(u8, a.type, b.type),
         .status => std.math.order(@intFromBool(a.failed != null), @intFromBool(b.failed != null)),
     };
 }

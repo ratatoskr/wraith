@@ -1,6 +1,9 @@
 //! `net.sal`: HTTP for plugins, a thread each request. Every host, redirects too, has to be declared.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
+const Vfs = @import("../Vfs.zig");
+const Jobs = @import("../Jobs.zig");
 
 const api = @import("wraith_api");
 const core = @import("wraith_core");
@@ -227,14 +230,13 @@ const Job = struct {
     }
 
     fn start(job: *Job) void {
-        const thread = std.Thread.spawn(.{}, run, .{job}) catch {
+        Jobs.global.run(.{ .name = "net request" }, run, .{job}) catch {
             switch (job.work) {
                 .none => {},
                 inline else => |r| r.fail(error.Failed),
             }
             return job.free();
         };
-        thread.detach();
     }
 
     fn allows(job: *const Job, name: []const u8) bool {
@@ -427,8 +429,11 @@ const Job = struct {
             if (job.max != 0 and len > job.max) return error.TooBig;
             active.total.store(len, .monotonic);
         }
+        // It writes as it arrives, which `Files` can't yet, so it keeps out of the game's I/O watchers itself
+        Vfs.beginBypass();
+        defer Vfs.endBypass();
         const cwd = std.Io.Dir.cwd();
-        if (std.fs.path.dirname(active.path)) |dir| cwd.createDirPath(io, dir) catch return error.WriteFailed;
+        if (std.fs.path.dirname(active.path)) |dir| Files.makeDir(io, dir) catch return error.WriteFailed;
         const partial = std.fmt.allocPrint(job.arena.allocator(), "{s}.partial", .{active.path}) catch return error.Failed;
         const file = cwd.createFile(io, partial, .{}) catch return error.WriteFailed;
         var done = false;

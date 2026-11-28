@@ -1,6 +1,7 @@
 //! The overlay's About window. Render thread.
 
 const std = @import("std");
+const Jobs = @import("../../Jobs.zig");
 const build_info = @import("build_info");
 
 const core = @import("wraith_core");
@@ -158,11 +159,9 @@ fn openSlice(url: []const u8) void {
 }
 
 fn open(url: []const u8) void {
-    const thread = std.Thread.spawn(.{}, openOnThread, .{url}) catch |err| {
+    Jobs.global.run(.{ .name = "open link" }, openOnThread, .{url}) catch |err| {
         log.warn("Couldn't open {s}: {t}", .{ url, err });
-        return;
     };
-    thread.detach();
 }
 
 fn openOnThread(url: []const u8) void {

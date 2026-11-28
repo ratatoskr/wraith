@@ -81,6 +81,9 @@ pub const Scan = struct {
     pattern: []const u8,
     start: usize,
     len: usize,
+    /// Where it looked, worked out when it's recorded.
+    module: []const u8 = "",
+    section: []const u8 = "",
     /// Took the first match of several.
     first_match: bool = false,
     scanned: Result,
@@ -127,20 +130,22 @@ pub const Entry = struct {
     size: usize = 0,
 };
 
-/// A scan, copied for views.
+/// A scan, for views. Its text is the record's, held till `releaseScans`.
 pub const ScanInfo = struct {
     id: u64 = 0,
     /// Null for the runtime. Compare it, don't follow it.
     owner: ?*const Owner = null,
-    owner_name: Text(64) = .{},
-    name: Text(512) = .{},
-    pattern: Text(512) = .{},
-    module: Text(64) = .{},
-    section: Text(16) = .{},
+    owner_name: []const u8 = "",
+    name: []const u8 = "",
+    pattern: []const u8 = "",
+    module: []const u8 = "",
+    section: []const u8 = "",
     start: usize = 0,
     len: usize = 0,
     scanned: Result = .{},
     rescanned: ?Result = null,
+    /// Null inside an `Info`, which holds it.
+    held: ?*Record = null,
 };
 
 /// Why a name wasn't found.
@@ -149,21 +154,20 @@ pub const Failure = struct {
     message: Location.Problem = .{},
 };
 
-/// A record, copied for views.
+/// A record, for views. Its text is the record's, held till `releaseInfos`, so nothing's copied or cut.
 pub const Info = struct {
     id: u64 = 0,
     origin: Origin = .user,
     kind: Kind = .other,
     /// Compare it, don't follow it.
     owner: ?*const Owner = null,
-    group: Text(64) = .{},
-    name: Text(512) = .{},
-    label: Text(64) = .{},
+    group: [:0]const u8 = "",
+    name: []const u8 = "",
+    label: []const u8 = "",
     /// Location text. Empty for scans and ones that stay put.
-    text: Text(512) = .{},
-    offsets: [devtools.AddressList.max_offsets]isize = undefined,
-    offsets_len: u8 = 0,
-    type: Text(96) = .{},
+    text: []const u8 = "",
+    offsets: []const isize = &.{},
+    type: []const u8 = "",
     size: usize = 0,
     /// Where it was last worked out to be.
     address: ?usize = null,
@@ -171,6 +175,7 @@ pub const Info = struct {
     failed: ?Failure = null,
     /// Just for scans.
     scan: ?ScanInfo = null,
+    held: ?*Record = null,
 };
 
 const Record = struct {
@@ -309,19 +314,16 @@ pub fn setList(self: *Names, origin: Origin, owner: ?*const Owner, group: []cons
     for (items, 0..) |item, i| {
         if (item.id.len == 0) continue;
         if (item.group and std.mem.trim(u8, item.address, " \t").len == 0) continue;
-        const text = devtools.AddressList.locationOf(items, i, arena.allocator()) catch continue;
-        // Plans copy it out, so longer ones can't be found
-        if (text.len > max_text) continue;
-        var type_buf: [160]u8 = undefined;
-        var name_buf: [192]u8 = undefined;
+        const a = arena.allocator();
+        const text = devtools.AddressList.locationOf(items, i, a) catch continue;
         self.put(.{
             .origin = origin,
             .owner = owner,
             .group = group,
-            .name = if (prefix.len == 0) item.id else std.fmt.bufPrint(&name_buf, "{s}.{s}", .{ prefix, item.id }) catch continue,
+            .name = if (prefix.len == 0) item.id else std.fmt.allocPrint(a, "{s}.{s}", .{ prefix, item.id }) catch continue,
             .label = item.name,
             .where = .{ .text = .{ .text = text } },
-            .type = devtools.AddressList.typeOfItem(item, &type_buf),
+            .type = devtools.AddressList.typeOfItem(a, item) catch continue,
             .size = devtools.AddressList.sizeOfItem(item, schemas),
         }) catch {};
     }
@@ -413,16 +415,11 @@ fn scanCheap(context: ?*anyopaque, sig: memory.Sig, name: []const u8) memory.Add
 
 const Cost = enum { full, cheap };
 
-/// Longest location text a name can have.
-pub const max_text = 2048;
-
-/// What it takes to work out where a record is, copied out from under the lock.
+/// What it takes to work out where a record is, taken from under the lock.
 const Plan = struct {
     at: union(enum) { at: usize, text: void, none: void } = .none,
-    text: [max_text]u8 = undefined,
-    text_len: usize = 0,
-    offsets: [devtools.AddressList.max_offsets]isize = undefined,
-    offsets_len: usize = 0,
+    /// Held for `.text`, so its text outlives the lock.
+    record: ?*Record = null,
     id: u64 = 0,
 };
 
@@ -447,16 +444,14 @@ fn find(self: *Names, name: []const u8, cost: Cost) GetError!?usize {
                 if (result.err != null or result.outcome != .found) return error.NotFound;
                 plan.at = .{ .at = result.address };
             },
-            .text => |t| {
-                if (t.text.len > plan.text.len or t.offsets.len > plan.offsets.len) return error.InvalidAddress;
-                @memcpy(plan.text[0..t.text.len], t.text);
-                plan.text_len = t.text.len;
-                @memcpy(plan.offsets[0..t.offsets.len], t.offsets);
-                plan.offsets_len = t.offsets.len;
+            .text => {
+                retain(r);
+                plan.record = r;
                 plan.at = .text;
             },
         }
     }
+    defer if (plan.record) |r| release(r);
     const at = switch (plan.at) {
         .at => |a| return a,
         .none => unreachable,
@@ -465,7 +460,8 @@ fn find(self: *Names, name: []const u8, cost: Cost) GetError!?usize {
             defer depth -= 1;
             const vtable = if (cost == .full) &full_vtable else &cheap_vtable;
             var problem: Location.Problem = .{};
-            const base = Location.eval(plan.text[0..plan.text_len], .{ .symbols = .{ .context = self, .vtable = vtable }, .memory = .local }, &problem) catch |err| {
+            const where = plan.record.?.entry.where.text;
+            const base = Location.eval(where.text, .{ .symbols = .{ .context = self, .vtable = vtable }, .memory = .local }, &problem) catch |err| {
                 const e: GetError = switch (err) {
                     error.Unreadable => error.Unreadable,
                     error.NotFound => error.NotFound,
@@ -477,7 +473,7 @@ fn find(self: *Names, name: []const u8, cost: Cost) GetError!?usize {
                 return e;
             };
             var here = base;
-            for (plan.offsets[0..plan.offsets_len]) |offset| {
+            for (where.offsets) |offset| {
                 const pointer = memory.Memory.local.load(usize, here) catch {
                     problem.print("can't read [0x{x}]", .{here});
                     self.setFailed(plan.id, error.Unreadable, problem.message());
@@ -617,43 +613,51 @@ fn placeOf(r: *const Record) ?usize {
 
 /// Works out where text entries are now without scanning, so `describe` keeps up.
 pub fn refresh(self: *Names) void {
-    var ids: [256]u64 = undefined;
-    var names_buf: [256][96]u8 = undefined;
-    var lens: [256]usize = undefined;
-    var n: usize = 0;
-    {
-        self.lock.lockShared();
-        defer self.lock.unlockShared();
-        for (self.records.items) |r| {
-            if (r.entry.where != .text or n == ids.len or r.entry.name.len > names_buf[0].len) continue;
-            ids[n] = r.id;
-            @memcpy(names_buf[n][0..r.entry.name.len], r.entry.name);
-            lens[n] = r.entry.name.len;
-            n += 1;
-        }
+    // One at a time, each held while it's looked up, so nothing's copied. A change meanwhile may skip one
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        const r = blk: {
+            self.lock.lockShared();
+            defer self.lock.unlockShared();
+            while (i < self.records.items.len) : (i += 1) {
+                const r = self.records.items[i];
+                if (r.entry.where != .text) continue;
+                retain(r);
+                break :blk r;
+            }
+            return;
+        };
+        defer release(r);
+        _ = self.find(r.entry.name, .cheap) catch {};
     }
-    for (0..n) |i| _ = self.find(names_buf[i][0..lens[i]], .cheap) catch {};
 }
 
-/// Every name, copied into `out` for views. Returns how many fit.
+/// Every name into `out` for views, each held till `releaseInfos`. Returns how many fit.
 pub fn list(self: *Names, out: []Info) usize {
     self.lock.lockShared();
     defer self.lock.unlockShared();
     const n = @min(self.records.items.len, out.len);
     for (self.records.items[0..n], out[0..n]) |r, *info| {
         const e = &r.entry;
-        info.* = .{ .id = r.id, .origin = e.origin, .kind = kindOf(e), .owner = e.owner, .size = e.size, .failed = failureOf(r) };
-        info.group.set(e.group);
-        info.name.set(e.name);
-        info.label.set(e.label);
-        info.type.set(e.type);
+        retain(r);
+        info.* = .{
+            .id = r.id,
+            .origin = e.origin,
+            .kind = kindOf(e),
+            .owner = e.owner,
+            .size = e.size,
+            .failed = failureOf(r),
+            .group = zeroed(e.group),
+            .name = e.name,
+            .label = e.label,
+            .type = e.type,
+            .held = r,
+        };
         switch (e.where) {
             .at => |a| info.address = a,
             .text => |t| {
-                info.text.set(t.text);
-                const k = @min(t.offsets.len, info.offsets.len);
-                @memcpy(info.offsets[0..k], t.offsets[0..k]);
-                info.offsets_len = @intCast(k);
+                info.text = t.text;
+                info.offsets = t.offsets;
                 info.address = r.cached;
             },
             .scan => |s| {
@@ -664,6 +668,21 @@ pub fn list(self: *Names, out: []Info) usize {
         }
     }
     return n;
+}
+
+/// A record's group, which `copy` keeps zero-terminated.
+fn zeroed(group: []const u8) [:0]const u8 {
+    return group.ptr[0..group.len :0];
+}
+
+/// What `list` gave, once it's no longer looked at.
+pub fn releaseInfos(infos: []const Info) void {
+    for (infos) |*info| if (info.held) |r| release(r);
+}
+
+/// What `scanList` gave.
+pub fn releaseScans(scans: []const ScanInfo) void {
+    for (scans) |*s| if (s.held) |r| release(r);
 }
 
 pub fn count(self: *Names) usize {
@@ -689,9 +708,10 @@ pub fn recordOwn(record_: *const memory.scans.Record) void {
 /// Null owner means the runtime. Call `removeOwner` before the owner is gone.
 pub fn recordScan(self: *Names, owner: ?*const Owner, r: *const memory.scans.Record) !void {
     const group = if (owner) |o| o.name else "wraith";
-    var buf: [192]u8 = undefined;
     // Named after their owner, like plugins' addresses, except the runtime's and the user's
-    const name = if (owner == null or owner == &manual) r.name else std.fmt.bufPrint(&buf, "{s}.{s}", .{ group, r.name }) catch r.name;
+    const owned = owner != null and owner != &manual;
+    const name = if (owned) try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ group, r.name }) else r.name;
+    defer if (owned) self.allocator.free(name);
     try self.put(.{
         .origin = .scan,
         .owner = owner,
@@ -723,10 +743,10 @@ fn furthest(allowed: memory.Sources, range: memory.Range) memory.AddressSource {
 /// Reuses an earlier scan of the same pattern and place if there was one, else scans now.
 fn scanSig(self: *Names, sig: memory.Sig, name: []const u8, cost: Cost) memory.Address {
     const range = sig.range() catch |err| return .fail(err);
-    var buf: [memory.Sig.max_len]?u8 = undefined;
-    const p = memory.pattern.parseInto(sig.pattern, &buf) catch |err| return .fail(err);
-    var text: [memory.Sig.max_len * 3]u8 = undefined;
-    const pattern = memory.scans.format(p, &text);
+    const p = memory.pattern.parseAlloc(self.allocator, sig.pattern) catch |err| return .fail(err);
+    defer self.allocator.free(p);
+    const pattern = memory.scans.formatAlloc(self.allocator, p) catch |err| return .fail(err);
+    defer self.allocator.free(pattern);
     const allowed = sig.sources orelse sourcesNow();
     // Before the lock, since the disk copy can still be on its way
     const far = if (cost == .cheap) .live else furthest(allowed, range);
@@ -767,7 +787,9 @@ pub fn scanList(self: *Names, out: []ScanInfo) usize {
             else => continue,
         };
         if (n == out.len) break;
+        retain(r);
         out[n] = scanInfoOf(r, s);
+        out[n].held = r;
         n += 1;
     }
     return n;
@@ -775,12 +797,20 @@ pub fn scanList(self: *Names, out: []ScanInfo) usize {
 
 /// Needs `lock`.
 fn scanInfoOf(r: *const Record, s: Scan) ScanInfo {
-    var info: ScanInfo = .{ .id = r.id, .owner = r.entry.owner, .start = s.start, .len = s.len, .scanned = s.scanned, .rescanned = s.rescanned };
-    if (r.entry.owner) |o| info.owner_name.set(o.name);
-    info.name.set(r.entry.label);
-    info.pattern.set(s.pattern);
-    describeRange(s.start, s.len, &info);
-    return info;
+    return .{
+        .id = r.id,
+        .owner = r.entry.owner,
+        // Its group is its owner's name, kept in the record, since the owner can go first
+        .owner_name = if (r.entry.owner != null) r.entry.group else "",
+        .name = r.entry.label,
+        .pattern = s.pattern,
+        .module = s.module,
+        .section = s.section,
+        .start = s.start,
+        .len = s.len,
+        .scanned = s.scanned,
+        .rescanned = s.rescanned,
+    };
 }
 
 pub fn scanCount(self: *Names) usize {
@@ -792,23 +822,21 @@ pub fn scanCount(self: *Names) usize {
 }
 
 pub fn rescan(self: *Names, id: u64, sources: memory.Sources) bool {
-    var pattern_buf: [256 * 3]u8 = undefined;
     var start: usize = 0;
     var len: usize = 0;
-    var pattern_len: usize = 0;
     var first_match = false;
-    {
+    const pattern = blk: {
         self.lock.lockShared();
         defer self.lock.unlockShared();
         const s = self.scanOf(id) orelse return false;
-        pattern_len = @min(s.pattern.len, pattern_buf.len);
-        @memcpy(pattern_buf[0..pattern_len], s.pattern[0..pattern_len]);
         start = s.start;
         len = s.len;
         first_match = s.first_match;
-    }
+        break :blk self.allocator.dupe(u8, s.pattern) catch return false;
+    };
+    defer self.allocator.free(pattern);
     // Scan outside the lock since a big range takes a while
-    const result = scanRange(pattern_buf[0..pattern_len], start, len, sources, first_match) catch |err| Result{ .err = err };
+    const result = scanRange(pattern, start, len, sources, first_match) catch |err| Result{ .err = err };
 
     self.lock.lock();
     defer self.lock.unlock();
@@ -879,8 +907,8 @@ fn scanIds(self: *Names, gpa: std.mem.Allocator) ![]u64 {
 
 /// Live memory first, then each copy `sources` has, till one has a match. Counts the matches there.
 pub fn scanRange(pattern: []const u8, start: usize, len: usize, sources: memory.Sources, first_match: bool) !Result {
-    var buf: [256]?u8 = undefined;
-    const p = try memory.pattern.parseInto(pattern, &buf);
+    const p = try memory.pattern.parseAlloc(core.heap.main, pattern);
+    defer core.heap.main.free(p);
     const started = core.timing.now();
     var last: anyerror!Result = error.NoSources;
     for (memory.AddressSource.order) |source| {
@@ -919,12 +947,13 @@ pub fn scanManual(self: *Names, name: []const u8, module: []const u8, section: [
     const range = if (section.len == 0) try m.range() else try m.section(section);
     const result = try scanRange(pattern, range.start, range.len, sources, false);
     // Store the pattern the way scans format it
-    var buf: [256]?u8 = undefined;
-    var text: [768]u8 = undefined;
-    const p = try memory.pattern.parseInto(pattern, &buf);
+    const p = try memory.pattern.parseAlloc(self.allocator, pattern);
+    defer self.allocator.free(p);
+    const text = try memory.scans.formatAlloc(self.allocator, p);
+    defer self.allocator.free(text);
     try self.recordScan(&manual, &.{
         .name = name,
-        .pattern = memory.scans.format(p, &text),
+        .pattern = text,
         .start = range.start,
         .len = range.len,
         .source = result.source,
@@ -947,14 +976,15 @@ fn scanOf(self: *Names, id: u64) ?*Scan {
     return null;
 }
 
-fn describeRange(start: usize, len: usize, info: *ScanInfo) void {
+/// The module a range is in, and the section if it's a whole one. In `arena`.
+fn describeRange(arena: std.mem.Allocator, start: usize, len: usize, scan: *Scan) !void {
     const module = memory.Module.containing(start) catch return;
-    var name_buf: [260]u8 = undefined;
-    if (module.name(&name_buf)) |name| info.module.set(name);
+    var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (module.name(&name_buf)) |name| scan.module = try arena.dupe(u8, name);
     var sections = module.sections() catch return;
     while (sections.next()) |s| {
         if (s.start == start and s.len == len) {
-            info.section.set(s.name());
+            scan.section = try arena.dupe(u8, s.name());
             return;
         }
     }
@@ -967,7 +997,8 @@ fn copy(self: *Names, entry: Entry) !*Record {
     errdefer arena.deinit();
     const a = arena.allocator();
     var e = entry;
-    e.group = try a.dupe(u8, entry.group);
+    // Zero-terminated, for `Info.group`
+    e.group = try a.dupeSentinel(u8, entry.group, 0);
     e.name = try a.dupe(u8, entry.name);
     e.label = try a.dupe(u8, entry.label);
     e.type = try a.dupe(u8, entry.type);
@@ -977,6 +1008,7 @@ fn copy(self: *Names, entry: Entry) !*Record {
         .scan => |s| blk: {
             var c = s;
             c.pattern = try a.dupe(u8, s.pattern);
+            try describeRange(a, s.start, s.len, &c);
             break :blk .{ .scan = c };
         },
     };
@@ -985,14 +1017,28 @@ fn copy(self: *Names, entry: Entry) !*Record {
     return &holder.record;
 }
 
-/// A record and the arena its copies are in.
+/// A record and the arena its copies are in, gone once nothing holds it.
 const Held = struct {
     arena: std.heap.ArenaAllocator,
+    /// The list's, and each lookup's using it outside the lock.
+    refs: Atomic(u32) = .init(1),
     record: Record,
 };
 
+/// Out of the list. Needs `lock`.
 fn destroy(_: *Names, r: *Record) void {
+    release(r);
+}
+
+/// Needs `lock`, at least shared, so it isn't going.
+fn retain(r: *Record) void {
     const held: *Held = @fieldParentPtr("record", r);
+    _ = held.refs.fetchAdd(1, .monotonic);
+}
+
+fn release(r: *Record) void {
+    const held: *Held = @fieldParentPtr("record", r);
+    if (held.refs.fetchSub(1, .acq_rel) != 1) return;
     var arena = held.arena;
     arena.deinit();
 }
@@ -1076,8 +1122,10 @@ const tests = struct {
         try testing.expectEqualStrings("can't read [0x10]", miss.message);
         try testing.expectEqual(null, names.why("nobody", &buf));
         var out: [4]Info = undefined;
-        try testing.expectEqual(4, names.list(&out));
-        try testing.expectEqualStrings("kai.hp", out[2].name.get());
+        var n = names.list(&out);
+        defer releaseInfos(out[0..n]);
+        try testing.expectEqual(4, n);
+        try testing.expectEqualStrings("kai.hp", out[2].name);
         try testing.expectEqualStrings("can't read [0x10]", out[2].failed.?.message.message());
 
         // Gone once it's found
@@ -1085,9 +1133,26 @@ const tests = struct {
         var text: [32]u8 = undefined;
         try names.put(.{ .origin = .plugin, .name = "kai.hp", .where = .{ .text = .{ .text = try std.fmt.bufPrint(&text, "0x{x}", .{@intFromPtr(&value)}) } } });
         try testing.expectEqual(@intFromPtr(&value) + 4, try names.get("kai.mp"));
-        _ = names.list(&out);
+        releaseInfos(out[0..n]);
+        n = names.list(&out);
         try testing.expectEqual(null, out[3].failed);
         try testing.expectEqual(@intFromPtr(&value) + 4, out[3].address.?);
+    }
+
+    test "names and their text, however long" {
+        var names: Names = .init(testing.allocator);
+        defer names.deinit();
+        var value: u32 = 5;
+        var text: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer text.deinit();
+        try text.writer.print("0x{x}", .{@intFromPtr(&value)});
+        for (0..1000) |_| try text.writer.writeAll(" + 0");
+        const id: [300]u8 = @splat('a');
+        names.setList(.user, null, "", "prefix", &.{.{ .id = &id, .address = text.written() }}, &.{});
+        const name = try std.fmt.allocPrint(testing.allocator, "prefix.{s}", .{&id});
+        defer testing.allocator.free(name);
+        try testing.expectEqual(@intFromPtr(&value), try names.get(name));
+        names.refresh();
     }
 
     test "user entries" {
@@ -1159,15 +1224,18 @@ const tests = struct {
         try testing.expectEqual(@intFromPtr(&code), try names.get("kai.seed"));
 
         var out: [4]ScanInfo = undefined;
-        try testing.expectEqual(2, names.scanList(&out));
+        var n = names.scanList(&out);
+        defer releaseScans(out[0..n]);
+        try testing.expectEqual(2, n);
         const first = out[0];
         try testing.expectEqual(&kai, first.owner.?);
-        try testing.expectEqualStrings("kai", first.owner_name.get());
-        try testing.expectEqualStrings("seed", first.name.get());
-        try testing.expectEqualStrings(".text", first.section.get());
+        try testing.expectEqualStrings("kai", first.owner_name);
+        try testing.expectEqualStrings("seed", first.name);
+        try testing.expectEqualStrings(".text", first.section);
 
         try testing.expect(names.rescan(first.id, .live_only));
-        _ = names.scanList(&out);
+        releaseScans(out[0..n]);
+        n = names.scanList(&out);
         try testing.expectEqual(1, out[0].rescanned.?.matches.?);
 
         // Location text finds it from the scan already made, then runs the steps
@@ -1257,15 +1325,17 @@ const tests = struct {
         try testing.expectEqual(@intFromPtr(&code), result.address);
 
         var out: [1]ScanInfo = undefined;
-        _ = names.scanList(&out);
+        var n = names.scanList(&out);
+        defer releaseScans(out[0..n]);
         try testing.expectEqual(&manual, out[0].owner.?);
-        try testing.expectEqualStrings("manual", out[0].owner_name.get());
-        try testing.expectEqualStrings("B8 0D F0 ED 5E B9 0D F0 ED 5E", out[0].pattern.get());
+        try testing.expectEqualStrings("manual", out[0].owner_name);
+        try testing.expectEqualStrings("B8 0D F0 ED 5E B9 0D F0 ED 5E", out[0].pattern);
         try testing.expectEqual(@intFromPtr(&code), try names.get("seed"));
         try testing.expectError(error.InvalidSignature, names.scanManual("bad", "", ".text", "4", .live_only));
 
         try testing.expect(names.rescan(out[0].id, .only(.snapshot)));
-        _ = names.scanList(&out);
+        releaseScans(out[0..n]);
+        n = names.scanList(&out);
         try testing.expectEqual(error.NoOriginalCopy, out[0].rescanned.?.err.?);
     }
 };

@@ -263,6 +263,7 @@ test {
     _ = Scene;
     _ = View;
     _ = @import("transform.zig");
+    _ = @import("pose_file.zig");
     _ = Scene.History;
 }
 

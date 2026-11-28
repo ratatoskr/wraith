@@ -11,12 +11,14 @@ const LogHistory = @import("../../../LogHistory.zig");
 const Clip = @import("wraith_ui").Clip;
 const Entry = LogHistory.Entry;
 
-/// Render thread only, oldest at `head`.
-lines: [LogHistory.capacity]Entry = undefined,
-head: usize = 0,
-len: usize = 0,
+/// Its own copy, so clearing doesn't touch the log. Render thread only.
+ring: LogHistory.Ring = .{},
+/// The next line to read from the log.
 next_seq: u64 = 0,
-shown: [LogHistory.capacity]u16 = undefined,
+/// `ring`'s first since the last clear.
+first_seq: u64 = 0,
+/// `ring` seqs.
+shown: [LogHistory.Ring.entries]u64 = undefined,
 levels: std.EnumArray(std.log.Level, bool) = .initFill(true),
 filter: [64:0]u8 = @splat(0),
 follow: bool = true,
@@ -43,7 +45,9 @@ pub fn draw(self: *Log) void {
     var picking = self.picked.begin(count, Shown{ .log = self }, .{});
     var rows = ui.clip(count);
     rows.include(picking.keep());
-    while (rows.next()) |row| self.line(&picking, row, self.at(self.shown[row]));
+    while (rows.next()) |row| {
+        if (self.ring.get(self.shown[row])) |e| self.line(&picking, row, &e);
+    }
     picking.end();
     if (self.follow and added and ui.getScrollY() >= ui.getScrollMaxY()) ui.setScrollHereY(1);
 
@@ -51,16 +55,15 @@ pub fn draw(self: *Log) void {
     defer menu.end();
     if (menu.item(.{ .label = "Copy", .chord = devtools.keys.copy, .enabled = self.picked.count() > 0, .tooltip = "The picked lines as shown" })) {
         var clip: Clip = .{};
-        for (self.shown[0..count]) |i| {
-            const e = self.at(i);
-            if (self.picked.contains(e.seq)) clip.line(line_fmt, lineArgs(e));
+        for (self.shown[0..count]) |seq| {
+            const e = self.ring.get(seq) orelse continue;
+            if (self.picked.contains(seq)) clip.line(line_fmt, lineArgs(&e));
         }
         clip.copy();
     }
     menu.separator();
     if (menu.item(.{ .label = "Clear", .tooltip = "Forget what's shown so far. New lines still come in" })) {
-        self.head = 0;
-        self.len = 0;
+        self.first_seq = self.ring.next_seq;
         self.picked.clear();
     }
 }
@@ -69,53 +72,56 @@ const Shown = struct {
     log: *const Log,
 
     pub fn id(self: Shown, row: usize) u64 {
-        return self.log.at(self.log.shown[row]).seq;
+        return self.log.shown[row];
     }
 };
 
+/// Copies what's new, without allocating.
 fn pull(self: *Log) bool {
-    var added = false;
-    var batch: [32]Entry = undefined;
-    while (true) {
-        const got = LogHistory.global.readSince(self.next_seq, &batch);
-        if (got.len == 0) return added;
-        for (got) |e| self.push(e);
-        self.next_seq = got[got.len - 1].seq + 1;
-        added = true;
-    }
+    const before = self.ring.next_seq;
+    LogHistory.global.visit(self.next_seq, self, struct {
+        fn copy(log: *Log, e: *const Entry) bool {
+            log.ring.copy(e);
+            log.next_seq = e.seq + 1;
+            return true;
+        }
+    }.copy);
+    return self.ring.next_seq != before;
 }
 
-fn push(self: *Log, e: Entry) void {
-    if (self.len < self.lines.len) {
-        self.lines[(self.head + self.len) % self.lines.len] = e;
-        self.len += 1;
-    } else {
-        self.lines[self.head] = e;
-        self.head = (self.head + 1) % self.lines.len;
+/// Whether a line it has says `text`, for tests.
+pub fn has(self: *Log, text: []const u8) bool {
+    var seq = self.first_seq;
+    while (seq < self.ring.next_seq) : (seq += 1) {
+        const e = self.ring.get(seq) orelse continue;
+        if (std.mem.eql(u8, e.text, text)) return true;
     }
-}
-
-pub fn at(self: *const Log, i: usize) *const Entry {
-    return &self.lines[(self.head + i) % self.lines.len];
+    return false;
 }
 
 fn select(self: *Log) usize {
-    const text = std.mem.sliceTo(&self.filter, 0);
-    var n: usize = 0;
-    for (0..self.len) |i| {
-        const e = self.at(i);
-        if (!self.levels.get(e.level)) continue;
-        if (text.len != 0 and std.ascii.findIgnoreCase(e.message(), text) == null) continue;
-        self.shown[n] = @intCast(i);
-        n += 1;
-    }
-    return n;
+    const Select = struct {
+        log: *Log,
+        text: []const u8,
+        n: usize = 0,
+
+        fn each(s: *@This(), e: *const Entry) bool {
+            if (!s.log.levels.get(e.level)) return true;
+            if (s.text.len != 0 and std.ascii.findIgnoreCase(e.text, s.text) == null) return true;
+            s.log.shown[s.n] = e.seq;
+            s.n += 1;
+            return true;
+        }
+    };
+    var select_: Select = .{ .log = self, .text = std.mem.sliceTo(&self.filter, 0) };
+    self.ring.visit(self.first_seq, &select_, Select.each);
+    return select_.n;
 }
 
 const line_fmt = "{d:>9.3}  {s:<5}  {t:<8}  {s}";
 
 fn lineArgs(e: *const Entry) struct { f64, []const u8, @TypeOf(e.subsystem), []const u8 } {
-    return .{ @as(f64, @floatFromInt(e.time_ns)) / std.time.ns_per_s, @tagName(e.level), e.subsystem, e.message() };
+    return .{ @as(f64, @floatFromInt(e.time_ns)) / std.time.ns_per_s, @tagName(e.level), e.subsystem, e.text };
 }
 
 fn line(_: *Log, picking: anytype, row: usize, e: *const Entry) void {

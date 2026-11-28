@@ -464,7 +464,7 @@ const Importer = struct {
         try self.items.append(self.arena, .{ .name = "Symbols", .group = true, .expanded = false });
         for (self.table.symbols) |s| {
             const addr = try self.address(s.address, s.name);
-            try self.items.append(self.arena, .{ .name = records.fit(s.name, records.max_name), .id = records.fit(s.name, records.max_name), .address = addr, .depth = 1 });
+            try self.items.append(self.arena, .{ .name = s.name, .id = s.name, .address = addr, .depth = 1 });
         }
     }
 
@@ -486,7 +486,7 @@ const Importer = struct {
         for (list) |*e| {
             if (e.isScript()) {
                 const at = self.items.items.len;
-                try self.items.append(self.arena, .{ .name = records.fit(e.description, records.max_name), .group = true, .depth = depth, .expanded = !e.hide_children });
+                try self.items.append(self.arena, .{ .name = e.description, .group = true, .depth = depth, .expanded = !e.hide_children });
                 try self.addRecords(e.children, depth + 1, e);
                 if (self.items.items.len == at + 1) _ = self.items.pop();
                 continue;
@@ -500,7 +500,7 @@ const Importer = struct {
                 const at = self.items.items.len;
                 const addr = if (e.address) |a| try self.address(a, e.description) else "";
                 const id = if (addr.len > 0) try self.idFor(e) else "";
-                try self.items.append(self.arena, .{ .name = records.fit(e.description, records.max_name), .id = id, .address = addr, .offsets = try self.offsets(e), .group = true, .depth = depth, .expanded = !e.hide_children });
+                try self.items.append(self.arena, .{ .name = e.description, .id = id, .address = addr, .offsets = try self.offsets(e), .group = true, .depth = depth, .expanded = !e.hide_children });
                 try self.addRecords(e.children, depth + 1, null);
                 if (self.items.items.len == at + 1 and addr.len == 0) _ = self.items.pop();
                 continue;
@@ -520,13 +520,8 @@ const Importer = struct {
     }
 
     fn offsets(self: *Importer, e: *const Entry) ![]const []const u8 {
-        if (e.offsets.len > records.max_offsets) try self.report.add(e.description, "the Addresses list", "it has {d} offsets but only {d} fit", .{ e.offsets.len, records.max_offsets });
-        const n = @min(e.offsets.len, records.max_offsets);
-        const out = try self.arena.alloc([]const u8, n);
-        for (e.offsets[0..n], out) |o, *d| {
-            d.* = try self.address(o, e.description);
-            if (d.len > records.max_offset) try self.report.add(e.description, "the Addresses list", "its offset `{s}` is too long for the list", .{d.*});
-        }
+        const out = try self.arena.alloc([]const u8, e.offsets.len);
+        for (e.offsets, out) |o, *d| d.* = try self.address(o, e.description);
         return out;
     }
 
@@ -552,9 +547,8 @@ const Importer = struct {
             } else kind = .four_bytes;
         }
         const addr = if (e.address) |a| try self.address(a, e.description) else "";
-        if (addr.len > records.max_address) try self.report.add(e.description, where, "its address is too long for the list", .{});
         var item: records.Item = .{
-            .name = records.fit(e.description, records.max_name),
+            .name = e.description,
             .address = addr,
             .offsets = try self.offsets(e),
             .kind = kind.?,
@@ -999,7 +993,6 @@ fn idText(arena: std.mem.Allocator, prefix: []const u8, description: []const u8)
         } else if (out.items.len > start and out.items[out.items.len - 1] != '_') {
             try out.append(arena, '_');
         }
-        if (out.items.len >= records.max_id - 4) break;
     }
     while (out.items.len > start and out.items[out.items.len - 1] == '_') _ = out.pop();
     if (out.items.len == start) try out.appendSlice(arena, "record");

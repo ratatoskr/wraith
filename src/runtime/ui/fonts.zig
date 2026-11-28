@@ -2,6 +2,7 @@
 //! in. The system's CJK fonts go in after, for users who read or type them.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const tuft_imgui = @import("tuft_imgui");
 const wraith_platform = @import("wraith_platform");
@@ -62,7 +63,7 @@ fn readSystem(allocator: std.mem.Allocator, io: std.Io) void {
         for (system_fonts.files(script)) |name| {
             var path_buf: [600]u8 = undefined;
             const path = std.fmt.bufPrint(&path_buf, "{s}\\{s}", .{ dir, name }) catch continue;
-            slot.* = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_system_mb << 20)) catch continue;
+            slot.* = Files.read(io, allocator, path, max_system_mb << 20) catch continue;
             break;
         }
     }

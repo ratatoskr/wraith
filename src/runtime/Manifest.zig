@@ -3,6 +3,7 @@
 const Manifest = @This();
 
 const std = @import("std");
+const Files = @import("Files.zig");
 
 const api = @import("wraith_api");
 const core = @import("wraith_core");
@@ -21,8 +22,8 @@ arena: ?*std.heap.ArenaAllocator = null,
 pub fn read(allocator: std.mem.Allocator, io: std.Io, dir: []const u8) !?Manifest {
     const path = try std.fs.path.join(allocator, &.{ dir, core.manifest.file_name });
     defer allocator.free(path);
-    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 << 10)) catch |err| switch (err) {
-        error.FileNotFound => return null,
+    const source = Files.read(io, allocator, path, 64 << 10) catch |err| switch (err) {
+        error.NotFound => return null,
         else => return err,
     };
     defer allocator.free(source);

@@ -10,6 +10,43 @@ pub const Options = struct {
     replace: bool = false,
 };
 
+/// Around each of these calls, set by the runtime so its own I/O stays out of the game's I/O watchers.
+pub const Around = struct {
+    begin: *const fn () void,
+    end: *const fn () void,
+};
+pub var around: ?Around = null;
+
+fn enter() void {
+    if (around) |a| a.begin();
+}
+
+fn leave() void {
+    if (around) |a| a.end();
+}
+
+/// Its whole contents, zero-terminated, up to `max`. Needs a worker's stack, see `write`.
+pub fn readZHere(io: std.Io, gpa: std.mem.Allocator, path: []const u8, max: usize) ![:0]u8 {
+    enter();
+    defer leave();
+    return std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(max), .of(u8), 0);
+}
+
+/// And the folders it's in. Needs a worker's stack.
+pub fn makeDirHere(io: std.Io, path: []const u8) !void {
+    enter();
+    defer leave();
+    try std.Io.Dir.cwd().createDirPath(io, path);
+}
+
+/// Over whatever's at `to`. Needs a worker's stack.
+pub fn renameHere(io: std.Io, from: []const u8, to: []const u8) !void {
+    enter();
+    defer leave();
+    const cwd = std.Io.Dir.cwd();
+    try cwd.rename(from, cwd, to, io);
+}
+
 /// Writes `data` to `path` on a worker and waits for it. Not for the render thread.
 pub fn write(io: std.Io, path: []const u8, data: []const u8, options: Options) !void {
     var writing = try io.concurrent(writeHere, .{ io, path, data, options });
@@ -18,6 +55,8 @@ pub fn write(io: std.Io, path: []const u8, data: []const u8, options: Options) !
 
 /// Needs a worker's stack, see `write`.
 pub fn writeHere(io: std.Io, path: []const u8, data: []const u8, options: Options) !void {
+    enter();
+    defer leave();
     const cwd = std.Io.Dir.cwd();
     if (options.make_dir) if (std.fs.path.dirname(path)) |dir| try cwd.createDirPath(io, dir);
     if (!options.replace) return cwd.writeFile(io, .{ .sub_path = path, .data = data });

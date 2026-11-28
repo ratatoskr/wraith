@@ -14,6 +14,7 @@ const icons = @import("../ui/icons.zig");
 const View = @import("View.zig");
 pub const History = @import("History.zig");
 const transform = @import("transform.zig");
+const StringPool = @import("tuft_text").StringPool;
 
 const c = ui.c;
 const Entry = slots.Entry;
@@ -22,28 +23,24 @@ const Vec3 = math.Vec3;
 pub const Target = slots.Target;
 pub const Local = transform.Local;
 
-/// A node or part of one, like `Target`, owning its strings so it outlives whoever named it.
+/// A node or part of one, like `Target`, with its strings in the scene's `names` so it outlives whoever named it.
 pub const Key = struct {
-    kind_buf: [64]u8 = undefined,
-    kind_len: u8 = 0,
+    kind_text: []const u8 = "",
     id: u64 = 0,
     parent: u64 = 0,
-    name_buf: [48]u8 = undefined,
-    name_len: u8 = 0,
+    name_text: []const u8 = "",
 
-    pub fn of(t: Target) Key {
-        var k: Key = .{ .id = t.id, .parent = t.parent, .kind_len = @intCast(@min(t.kind.len, 64)), .name_len = @intCast(@min(t.name.len, 48)) };
-        @memcpy(k.kind_buf[0..k.kind_len], t.kind[0..k.kind_len]);
-        @memcpy(k.name_buf[0..k.name_len], t.name[0..k.name_len]);
-        return k;
+    /// Null out of memory.
+    pub fn of(t: Target, names: *StringPool) ?Key {
+        return .{ .kind_text = names.keep(t.kind) catch return null, .id = t.id, .parent = t.parent, .name_text = names.keep(t.name) catch return null };
     }
 
     pub fn kind(k: *const Key) []const u8 {
-        return k.kind_buf[0..k.kind_len];
+        return k.kind_text;
     }
 
     pub fn name(k: *const Key) []const u8 {
-        return k.name_buf[0..k.name_len];
+        return k.name_text;
     }
 
     /// Good while the key is.
@@ -52,8 +49,7 @@ pub const Key = struct {
     }
 
     pub fn eql(k: *const Key, t: Target) bool {
-        return k.id == t.id and k.parent == t.parent and std.mem.eql(u8, k.kind(), t.kind) and
-            std.mem.eql(u8, k.name(), t.name[0..@min(t.name.len, 48)]);
+        return k.id == t.id and k.parent == t.parent and std.mem.eql(u8, k.kind(), t.kind) and std.mem.eql(u8, k.name(), t.name);
     }
 };
 
@@ -229,9 +225,11 @@ search: [64:0]u8 = @splat(0),
 focus_at: ?math.Vec3 = null,
 /// The tree's labels and the like, freed as the next frame's drawn
 frame: std.heap.ArenaAllocator,
+/// Keys' kinds and names, each kept once till the scene goes
+names: StringPool,
 
 pub fn init(allocator: std.mem.Allocator) Scene {
-    return .{ .allocator = allocator, .frame = .init(core.heap.named("photo frame", core.heap.main)), .history = .init(allocator) };
+    return .{ .allocator = allocator, .frame = .init(core.heap.named("photo frame", core.heap.main)), .history = .init(allocator), .names = .init(allocator) };
 }
 
 pub fn deinit(self: *Scene) void {
@@ -241,6 +239,12 @@ pub fn deinit(self: *Scene) void {
     self.picked.deinit(self.allocator);
     self.history.deinit();
     self.frame.deinit();
+    self.names.deinit();
+}
+
+/// `t` kept, so it outlives whoever named it. Null out of memory.
+pub fn keyOf(self: *Scene, t: Target) ?Key {
+    return .of(t, &self.names);
 }
 
 /// A part's state, so undo and redo cover it. For as long as the scene's around.
@@ -285,7 +289,7 @@ pub fn selectTarget(self: *Scene, t: Target) void {
 /// `t` as well, and the active one.
 pub fn addPick(self: *Scene, t: Target) void {
     if (self.find(t)) |i| _ = self.picked.orderedRemove(i);
-    self.picked.append(self.allocator, .of(t)) catch return;
+    self.picked.append(self.allocator, self.keyOf(t) orelse return) catch return;
     self.picked_version +%= 1;
 }
 
@@ -792,9 +796,9 @@ pub fn drawInspector(self: *Scene) void {
         return;
     };
     // Copied, since drawing may change what's picked
-    const key: Key = .of(self.panelOf(picked));
+    const key = self.keyOf(self.panelOf(picked)) orelse return;
     const target = key.target();
-    const part: Key = .of(picked);
+    const part = self.keyOf(picked) orelse return;
     // What every kind shares: tools, then the picked part's beside them, then its boxes
     const any = self.drawTools(target, false);
     if (!part.eql(target)) _ = self.drawTools(part.target(), any);

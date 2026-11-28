@@ -1,6 +1,7 @@
 //! Finds plugin folders, installed and dev ones, and reads their manifests.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const core = @import("wraith_core");
 const build_info = @import("build_info");
@@ -174,17 +175,16 @@ fn isProject(loader: *PluginLoader, name: []const u8) bool {
 }
 
 fn listFolders(loader: *PluginLoader, dir_path: []const u8, out: *std.ArrayList([]u8)) !void {
-    var dir = std.Io.Dir.openDirAbsolute(loader.io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => {
+    const entries = Files.list(loader.io, loader.allocator, dir_path) catch |err| switch (err) {
+        error.NotFound => {
             log.info("No folder at {s}", .{dir_path});
             return;
         },
         else => return err,
     };
-    defer dir.close(loader.io);
-    var it = dir.iterate();
-    while (try it.next(loader.io)) |entry| {
-        if (entry.kind != .directory) continue;
+    defer Files.freeList(loader.allocator, entries);
+    for (entries) |entry| {
+        if (!entry.directory) continue;
         const owned = try loader.allocator.dupe(u8, entry.name);
         out.append(loader.allocator, owned) catch |err| {
             loader.allocator.free(owned);
@@ -224,7 +224,7 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     var keep_dir = false;
     defer if (!keep_dir) loader.allocator.free(source_dir);
     const manifest = (try Manifest.read(loader.allocator, loader.io, source_dir)) orelse {
-        std.Io.Dir.cwd().access(loader.io, source_dir, .{}) catch return error.FileNotFound;
+        if (!Files.exists(loader.io, source_dir)) return error.FileNotFound;
         log.err("Plugin {s} has no {s} in {s}", .{ known.name, core.manifest.file_name, source_dir });
         return error.NoManifest;
     };

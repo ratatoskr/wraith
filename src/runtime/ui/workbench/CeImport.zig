@@ -4,6 +4,8 @@
 const CeImport = @This();
 
 const std = @import("std");
+const Files = @import("../../Files.zig");
+const Jobs = @import("../../Jobs.zig");
 
 const ce = @import("wraith_importer").ce;
 const ui = @import("wraith_ui");
@@ -15,7 +17,7 @@ const Workbench = @import("Workbench.zig");
 const done_popup = "Imported##ce";
 
 lock: sync.RwLock = .{},
-worker: ?std.Thread = null,
+worker: ?*Jobs.Pending = null,
 running: bool = false,
 /// Left by the worker for the render thread.
 finished: ?*Result = null,
@@ -32,7 +34,7 @@ const Result = struct {
 };
 
 pub fn deinit(self: *CeImport) void {
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     const gpa = self.allocator orelse return;
     if (self.finished) |r| free(gpa, r);
@@ -58,7 +60,7 @@ pub fn start(self: *CeImport, wb: *Workbench, path: []const u8) void {
         self.running = true;
     }
     // The last one's done, so this doesn't wait
-    if (self.worker) |w| w.join();
+    if (self.worker) |w| w.wait();
     self.worker = null;
     const result = gpa.create(Result) catch return self.failed(wb, error.OutOfMemory);
     result.* = .{ .arena = .init(gpa) };
@@ -66,7 +68,7 @@ pub fn start(self: *CeImport, wb: *Workbench, path: []const u8) void {
         free(gpa, result);
         return self.failed(wb, error.OutOfMemory);
     };
-    self.worker = std.Thread.spawn(.{}, work, .{ self, io, gpa, result, owned }) catch |err| {
+    self.worker = Jobs.global.spawn(.{ .name = "CE import" }, work, .{ self, io, gpa, result, owned }) catch |err| {
         free(gpa, result);
         return self.failed(wb, err);
     };
@@ -104,7 +106,7 @@ fn work(self: *CeImport, io: std.Io, gpa: std.mem.Allocator, result: *Result, pa
 
 fn convert(io: std.Io, gpa: std.mem.Allocator, result: *Result, path: []const u8) !void {
     const arena = result.arena.allocator();
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20));
+    const source = try Files.read(io, arena, path, 64 << 20);
     const project = try ce.import(arena, gpa, source, .{ .name = std.fs.path.basename(path) });
     result.files = project.files;
     result.stats = project.stats;

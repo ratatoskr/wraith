@@ -25,7 +25,7 @@ pub const Facts = struct {
     dump_path: []const u8,
     /// Null if the dump got written.
     dump_error: ?anyerror,
-    history: ?*LogHistory = null,
+    history: ?*LogHistory.Ring = null,
 };
 
 pub fn text(self: *const Report) [:0]const u8 {
@@ -90,10 +90,20 @@ fn write(w: *std.Io.Writer, f: Facts) !void {
 
     if (f.history) |h| {
         try w.writeAll("\r\nRecent log\r\n");
-        var entries: [40]LogHistory.Entry = undefined;
-        for (h.readSince(h.next_seq -| entries.len, &entries)) |*entry| {
-            try w.print("  {s: <5} {s}\r\n", .{ @tagName(entry.level), entry.message() });
-        }
+        const Write = struct {
+            w: *std.Io.Writer,
+            failed: bool = false,
+            fn line(self: *@This(), entry: *const LogHistory.Entry) bool {
+                self.w.print("  {s: <5} {s}\r\n", .{ @tagName(entry.level), entry.text }) catch {
+                    self.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        var lines: Write = .{ .w = w };
+        h.visit(h.next_seq -| 40, &lines, Write.line);
+        if (lines.failed) return error.WriteFailed;
     }
 }
 
@@ -175,10 +185,10 @@ const tests = struct {
         if (comptime arch.bits == 64) e.cpu.rsp = @intFromPtr(&stack) else e.cpu.esp = @intCast(@intFromPtr(&stack));
         // Too big for the stack
         const S = struct {
-            var history: LogHistory = .{};
+            var history: LogHistory.Ring = .{};
             var report: Report = .{};
         };
-        S.history.add(.info, .runtime, "before the crash");
+        S.history.add(.info, .runtime, "runtime", "before the crash");
 
         S.report.build(.{ .exception = e, .thread_id = 7, .exe = "kai.exe", .pid = 42, .dump_path = "kai-42-crash.dmp", .dump_error = null, .history = &S.history });
         const t = S.report.text();

@@ -3,6 +3,7 @@
 const Project = @This();
 
 const std = @import("std");
+const Files = @import("Files.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -234,7 +235,7 @@ pub fn exportTo(self: *Project, path: []const u8) !void {
         defer self.lock.unlockShared();
         try zipTo(self.allocator, &out.writer, self.files.items);
     }
-    try core.files.write(self.io, path, out.written(), .{ .make_dir = true });
+    try Files.write(self.io, path, out.written());
 }
 
 /// Becomes the `.rwp` in `path`, unsaved till `save`. Unsaved changes here are dropped.
@@ -351,7 +352,7 @@ pub fn adopt(self: *Project, old: []const u8) !void {
     }
     var loading = try self.io.concurrent(readPlain, .{ self.io, self.allocator, old });
     const text = loading.await(self.io) catch |err| switch (err) {
-        error.FileNotFound => return,
+        error.NotFound => return,
         else => return err,
     };
     defer self.allocator.free(text);
@@ -437,7 +438,7 @@ pub fn exportMod(self: *Project, path: []const u8) !void {
         for (self.files.items) |f| if (!std.mem.eql(u8, f.path, manifest_file)) try files.append(self.allocator, f);
         try zipTo(self.allocator, &out.writer, files.items);
     }
-    try core.files.write(self.io, path, out.written(), .{ .make_dir = true });
+    try Files.write(self.io, path, out.written());
 }
 
 fn unzip(self: *Project, path: []const u8) !std.ArrayList(File) {
@@ -450,26 +451,16 @@ fn unzip(self: *Project, path: []const u8) !std.ArrayList(File) {
 // On an `Io` worker, since std's file calls need more stack than a game thread may have
 
 fn unzipAll(io: std.Io, gpa: std.mem.Allocator, path: []const u8, scratch: []const u8) !std.ArrayList(File) {
-    const cwd = std.Io.Dir.cwd();
-    cwd.deleteTree(io, scratch) catch {};
-    try cwd.createDirPath(io, scratch);
-    defer cwd.deleteTree(io, scratch) catch {};
-    {
-        var dest = try cwd.openDir(io, scratch, .{});
-        defer dest.close(io);
-        var file = try cwd.openFile(io, path, .{});
-        defer file.close(io);
-        var read_buf: [4096]u8 = undefined;
-        var reader = file.reader(io, &read_buf);
-        try std.zip.extract(dest, &reader, .{ .allow_backslashes = true });
-    }
+    Files.removeTree(io, scratch) catch {};
+    defer Files.removeTree(io, scratch) catch {};
+    try Files.extractZip(io, path, scratch);
     return readTree(io, gpa, scratch);
 }
 
 /// Empty if there's no folder yet.
 fn readSaved(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !std.ArrayList(File) {
     return readTree(io, gpa, path) catch |err| switch (err) {
-        error.FileNotFound => .empty,
+        error.NotFound => .empty,
         else => err,
     };
 }
@@ -484,17 +475,15 @@ fn readTree(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !std.ArrayList
         }
         out.deinit(gpa);
     }
-    var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
-    defer dir.close(io);
-    var walker = try dir.walk(gpa);
-    defer walker.deinit(io);
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or hidden(entry.path)) continue;
-        const text = try dir.readFileAlloc(io, entry.path, gpa, .limited(max_file));
+    const entries = try Files.walk(io, gpa, path);
+    defer Files.freeList(gpa, entries);
+    for (entries) |entry| {
+        if (entry.directory or hidden(entry.name)) continue;
+        const full = try std.fs.path.join(gpa, &.{ path, entry.name });
+        defer gpa.free(full);
+        const text = try Files.read(io, gpa, full, max_file);
         errdefer gpa.free(text);
-        const p = try gpa.dupe(u8, entry.path);
-        std.mem.replaceScalar(u8, p, '\\', '/');
-        try out.append(gpa, .{ .path = p, .text = text });
+        try out.append(gpa, .{ .path = try gpa.dupe(u8, entry.name), .text = text });
     }
     return out;
 }
@@ -508,42 +497,31 @@ fn hidden(path: []const u8) bool {
 
 /// Writes `files` into `path`, then deletes the old ones and any folders left empty.
 fn saveTree(io: std.Io, gpa: std.mem.Allocator, path: []const u8, files: []const File) !void {
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, path);
+    try Files.makeDir(io, path);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     for (files) |f| {
         const at = try std.fmt.bufPrint(&buf, "{s}{c}{s}", .{ path, std.fs.path.sep, f.path });
-        try core.files.writeHere(io, at, f.text, .{ .make_dir = true, .replace = true });
+        try Files.write(io, at, f.text);
     }
-    var stale: std.ArrayList([]u8) = .empty;
-    defer freePaths(gpa, &stale);
-    var folders: std.ArrayList([]u8) = .empty;
-    defer freePaths(gpa, &folders);
-    var dir = try cwd.openDir(io, path, .{ .iterate = true });
-    defer dir.close(io);
-    {
-        var walker = try dir.walk(gpa);
-        defer walker.deinit(io);
-        while (try walker.next(io)) |entry| {
-            if (hidden(entry.path)) continue;
-            switch (entry.kind) {
-                .directory => try folders.append(gpa, try gpa.dupe(u8, entry.path)),
-                .file => {
-                    const kept = for (files) |f| {
-                        if (samePath(f.path, entry.path)) break true;
-                    } else false;
-                    if (!kept) try stale.append(gpa, try gpa.dupe(u8, entry.path));
-                },
-                else => {},
-            }
-        }
+    const entries = try Files.walk(io, gpa, path);
+    defer Files.freeList(gpa, entries);
+    for (entries) |entry| {
+        if (entry.directory or hidden(entry.name)) continue;
+        const kept = for (files) |f| {
+            if (samePath(f.path, entry.name)) break true;
+        } else false;
+        if (kept) continue;
+        const at = try std.fmt.bufPrint(&buf, "{s}{c}{s}", .{ path, std.fs.path.sep, entry.name });
+        Files.remove(io, at) catch |err| log.warn("Couldn't delete {s} from {s}: {t}", .{ entry.name, path, err });
     }
-    for (stale.items) |s| dir.deleteFile(io, s) catch |err| log.warn("Couldn't delete {s} from {s}: {t}", .{ s, path, err });
-    // Deepest first, and only empty ones go
-    var i = folders.items.len;
+    // Deepest first, folders coming before what's in them, and only empty ones go
+    var i = entries.len;
     while (i > 0) {
         i -= 1;
-        dir.deleteDir(io, folders.items[i]) catch {};
+        const entry = entries[i];
+        if (!entry.directory or hidden(entry.name)) continue;
+        const at = try std.fmt.bufPrint(&buf, "{s}{c}{s}", .{ path, std.fs.path.sep, entry.name });
+        Files.remove(io, at) catch {};
     }
 }
 
@@ -558,18 +536,19 @@ fn samePath(a: []const u8, b: []const u8) bool {
 }
 
 fn readPlain(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_file));
+    return Files.read(io, gpa, path, max_file);
 }
 
 fn deleteFile(io: std.Io, path: []const u8) !void {
-    try std.Io.Dir.cwd().deleteFile(io, path);
+    try Files.remove(io, path);
 }
 
 fn renameOld(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !void {
     const to = try std.mem.concat(gpa, u8, &.{ path, ".old" });
     defer gpa.free(to);
-    const cwd = std.Io.Dir.cwd();
-    try cwd.rename(path, cwd, to, io);
+    // Over the last one
+    Files.remove(io, to) catch {};
+    try Files.move(io, path, to);
 }
 
 /// Stored, not compressed. They're small text files.

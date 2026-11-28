@@ -4,6 +4,7 @@
 const SettingsWindow = @This();
 
 const std = @import("std");
+const Jobs = @import("../../Jobs.zig");
 
 const core = @import("wraith_core");
 const ui = @import("wraith_ui");
@@ -478,8 +479,8 @@ const Picked = struct {
     lock: sync.RwLock = .{},
     busy: bool = false,
     ready: bool = false,
-    id: [160]u8 = undefined,
-    id_len: usize = 0,
+    /// The setting it's for, owned.
+    id: ?[]u8 = null,
     path: ?[]u8 = null,
 };
 
@@ -506,10 +507,11 @@ fn browse(s: *const Setting, path: Registry.Path, now: []const u8) void {
         mailbox.lock.lock();
         defer mailbox.lock.unlock();
         if (mailbox.busy) return;
+        const id = picker_allocator.dupe(u8, s.def.id) catch return;
+        if (mailbox.id) |old| picker_allocator.free(old);
+        mailbox.id = id;
         mailbox.busy = true;
         mailbox.ready = false;
-        mailbox.id_len = @min(s.def.id.len, mailbox.id.len);
-        @memcpy(mailbox.id[0..mailbox.id_len], s.def.id[0..mailbox.id_len]);
     }
     const started = start: {
         const job = picker_allocator.create(PickJob) catch break :start false;
@@ -519,12 +521,11 @@ fn browse(s: *const Setting, path: Registry.Path, now: []const u8) void {
         job.title = a.dupe(u8, s.def.name) catch "";
         job.folder = a.dupe(u8, folder) catch "";
         job.extension = a.dupe(u8, path.extension) catch "";
-        const thread = std.Thread.spawn(.{}, pick, .{job}) catch {
+        Jobs.global.run(.{ .name = "file dialog" }, pick, .{job}) catch {
             job.arena.deinit();
             picker_allocator.destroy(job);
             break :start false;
         };
-        thread.detach();
         break :start true;
     };
     if (started) return;
@@ -559,17 +560,21 @@ fn pick(job: *PickJob) void {
 
 /// Puts what the dialog picked in its setting, once it's closed.
 fn takePicked(self: *SettingsWindow, shell: *Shell) void {
-    var id_buf: [160]u8 = undefined;
     const id, const path = blk: {
         mailbox.lock.lock();
         defer mailbox.lock.unlock();
         if (!mailbox.ready) return;
         mailbox.ready = false;
-        const path = mailbox.path orelse return;
+        const id = mailbox.id orelse return;
+        mailbox.id = null;
+        const path = mailbox.path orelse {
+            picker_allocator.free(id);
+            return;
+        };
         mailbox.path = null;
-        @memcpy(id_buf[0..mailbox.id_len], mailbox.id[0..mailbox.id_len]);
-        break :blk .{ id_buf[0..mailbox.id_len], path };
+        break :blk .{ id, path };
     };
+    defer picker_allocator.free(id);
     defer picker_allocator.free(path);
     const s = shell.registry.find(id) orelse return;
     self.apply(shell, s, .{ .path = path }, true);
@@ -738,8 +743,9 @@ pub fn edit(self: *SettingsWindow, shell: *Shell, id: []const u8, v: Registry.Va
 pub fn browsed(id: []const u8, path: []const u8) !void {
     mailbox.lock.lock();
     defer mailbox.lock.unlock();
-    mailbox.id_len = @min(id.len, mailbox.id.len);
-    @memcpy(mailbox.id[0..mailbox.id_len], id[0..mailbox.id_len]);
+    const own = try picker_allocator.dupe(u8, id);
+    if (mailbox.id) |old| picker_allocator.free(old);
+    mailbox.id = own;
     if (mailbox.path) |old| picker_allocator.free(old);
     mailbox.path = try picker_allocator.dupe(u8, path);
     mailbox.ready = true;

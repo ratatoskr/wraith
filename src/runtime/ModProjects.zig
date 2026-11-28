@@ -1,6 +1,7 @@
 //! Installed project mods for this game. Not on the render thread, since it reads every one's files.
 
 const std = @import("std");
+const Files = @import("Files.zig");
 
 const core = @import("wraith_core");
 
@@ -17,15 +18,13 @@ const max_file = 1 << 20;
 
 /// In `arena`. Skips other games', non-projects and `revoked` copies.
 pub fn read(arena: std.mem.Allocator, io: std.Io, mods_dir: []const u8, here: core.manifest.Here, revoked: []const []const u8) ![]const Tweaks.ModProject {
-    var dir = std.Io.Dir.openDirAbsolute(io, mods_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return &.{},
+    const entries = Files.list(io, arena, mods_dir) catch |err| switch (err) {
+        error.NotFound => return &.{},
         else => return err,
     };
-    defer dir.close(io);
     var out: std.ArrayList(Tweaks.ModProject) = .empty;
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .directory) continue;
+    for (entries) |entry| {
+        if (!entry.directory) continue;
         const folder = try std.fs.path.join(arena, &.{ mods_dir, entry.name });
         const manifest = (Manifest.read(arena, io, folder) catch continue) orelse continue;
         const m = manifest.value;
@@ -70,16 +69,14 @@ pub fn read(arena: std.mem.Allocator, io: std.Io, mods_dir: []const u8, here: co
 
 fn tweakFiles(arena: std.mem.Allocator, io: std.Io, folder: []const u8) ![]const Tweaks.ModFile {
     const path = try std.fs.path.join(arena, &.{ folder, "tweaks" });
-    var dir = std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return &.{},
+    const entries = Files.list(io, arena, path) catch |err| switch (err) {
+        error.NotFound => return &.{},
         else => return err,
     };
-    defer dir.close(io);
     var out: std.ArrayList(Tweaks.ModFile) = .empty;
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.tweak)) continue;
-        const text = try dir.readFileAlloc(io, entry.name, arena, .limited(max_file));
+    for (entries) |entry| {
+        if (entry.directory or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.tweak)) continue;
+        const text = try Files.read(io, arena, try std.fs.path.join(arena, &.{ path, entry.name }), max_file);
         try out.append(arena, .{ .path = try std.fmt.allocPrint(arena, "tweaks/{s}", .{entry.name}), .text = text });
     }
     return out.items;
@@ -93,10 +90,8 @@ fn schemaFiles(arena: std.mem.Allocator, io: std.Io, folder: []const u8) ![]cons
 }
 
 fn readOptional(arena: std.mem.Allocator, io: std.Io, folder: []const u8, name: []const u8) !?[]const u8 {
-    var dir = try std.Io.Dir.openDirAbsolute(io, folder, .{});
-    defer dir.close(io);
-    return dir.readFileAlloc(io, name, arena, .limited(max_file)) catch |err| switch (err) {
-        error.FileNotFound => null,
+    return Files.read(io, arena, try std.fs.path.join(arena, &.{ folder, name }), max_file) catch |err| switch (err) {
+        error.NotFound => null,
         else => err,
     };
 }

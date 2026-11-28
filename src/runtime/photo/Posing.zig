@@ -24,6 +24,7 @@ const slots = @import("../host/slots.zig");
 const Target = slots.Target;
 const icons = @import("../ui/icons.zig");
 const poses = @import("pose.zig");
+const pose_file = @import("pose_file.zig");
 
 const W = api.wraith;
 const Mat4 = math.Mat4;
@@ -290,6 +291,7 @@ pub fn deinit(self: *Posing) void {
     // `posed` stays with the store, since game plugins may still ask
     self.drag_bases.deinit(gpa);
     self.screen.deinit(gpa);
+    pose_file.deinit();
     self.rows.deinit(gpa);
     self.depths.deinit(gpa);
     self.shown_bones.deinit(gpa);
@@ -404,6 +406,10 @@ fn draw(self: *Posing, open: bool) void {
     self.syncPicked();
     const store = &self.store;
     store.frame +%= 1;
+    if (pose_file.take()) |loaded| {
+        defer loaded.destroy();
+        self.putLoaded(loaded);
+    }
     self.wanted.store(open or store.anyEdits() or store.anyFrozen(), .monotonic);
     if (!open) return;
     // The game's plugin sets it each frame
@@ -578,6 +584,52 @@ fn actorTools(self: *Posing, key: Target) void {
     defer self.release();
     const a = self.store.byId(key.id) orelse return;
     if (Photo.toolButton(icons.snowflake ++ "##posing_freeze", a.frozen, "{s} the actor. {s}", .{ if (a.frozen) "Unfreeze" else "Freeze", self.keyName(.freeze) })) setFrozen(a, !a.frozen);
+    ui.sameLine();
+    if (Photo.toolButton(icons.save ++ "##posing_save", false, "Save the pose to a file", .{})) self.savePose(a);
+    ui.sameLine();
+    if (Photo.toolButton(icons.folder_open ++ "##posing_load", false, "Load a pose from a file onto it", .{})) ui.openPopup("##posing_load");
+    if (ui.popup("##posing_load")) |menu| {
+        defer menu.end();
+        const diff: ?pose_file.LoadAs = if (ui.menuItem("Apply diff", .{})) .diff else null;
+        ui.tooltip("Edits that take each bone from where it is now to where the file has it", .{});
+        const on_top: ?pose_file.LoadAs = if (ui.menuItem("Apply on top", .{})) .on_top else null;
+        ui.tooltip("The file's edits, as they were made, on this actor", .{});
+        if (diff orelse on_top) |how| {
+            if (!pose_file.load(a.id, how, &self.overlay.host.toasts)) _ = self.overlay.host.toasts.push(.{ .kind = .info, .title = "Pose", .text = "A pose file's already being picked.", .seconds = 2 });
+        }
+    }
+}
+
+/// A file `pose_file.load` read, onto the actor it was asked for. Under the lock.
+fn putLoaded(self: *Posing, loaded: *pose_file.Loaded) void {
+    const toasts = &self.overlay.host.toasts;
+    if (self.store.byId(loaded.actor) == null) {
+        _ = toasts.push(.{ .kind = .warning, .title = "Pose", .text = "That actor's gone." });
+        return;
+    }
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const got = pose_file.apply(&self.store, loaded.actor, loaded.file, loaded.as, arena.allocator()) catch {
+        _ = toasts.push(.{ .kind = .@"error", .title = "Pose", .text = "Not enough memory to load the pose." });
+        return;
+    };
+    var buf: [128]u8 = undefined;
+    const said = if (got.matched == got.total)
+        std.fmt.bufPrint(&buf, "{d} bones", .{got.total}) catch ""
+    else
+        std.fmt.bufPrint(&buf, "{d} of its {d} bones are on this one", .{ got.matched, got.total }) catch "";
+    _ = toasts.push(.{ .kind = if (got.matched == got.total) .success else .warning, .title = loaded.name, .text = said, .seconds = 3 });
+}
+
+/// Asks where, off the game's thread, and writes it there. Under the store's lock.
+fn savePose(self: *Posing, a: *const poses.Actor) void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const file = pose_file.capture(arena.allocator(), &self.store, a) catch {
+        _ = self.overlay.host.toasts.push(.{ .kind = .@"error", .title = "Pose", .text = "Not enough memory to save the pose." });
+        return;
+    };
+    if (!pose_file.save(file, &self.overlay.host.toasts)) _ = self.overlay.host.toasts.push(.{ .kind = .info, .title = "Pose", .text = "Still saving the last one.", .seconds = 2 });
 }
 
 fn bonesTab(self: *Posing, store: *poses.Store, a: *poses.Actor) void {

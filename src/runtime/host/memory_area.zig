@@ -2,6 +2,7 @@
 //! first. Value scans run on workers, see `scans.zig`.
 
 const std = @import("std");
+const Jobs = @import("../Jobs.zig");
 const core = @import("wraith_core");
 
 const api = @import("wraith_api");
@@ -285,13 +286,12 @@ const Job = struct {
             return error.Failed;
         };
         job.* = .{ .scan = s, .search = search, .value_type = s.value_type, .owner = tables.owner, .table = tables.memory_scan, .step = step, .done = done };
-        const thread = std.Thread.spawn(.{}, run, .{job}) catch {
+        Jobs.global.run(.{ .name = "memory scan" }, run, .{job}) catch {
             step.deinit();
             allocator.destroy(job);
             s.land(done == .first);
             return error.Failed;
         };
-        thread.detach();
     }
 
     fn run(job: *Job) void {

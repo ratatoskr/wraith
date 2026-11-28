@@ -1,6 +1,7 @@
 //! Project keys and file dialogs, and files going in and out of the project.
 
 const std = @import("std");
+const Files = @import("../../Files.zig");
 
 const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
@@ -91,7 +92,7 @@ pub fn exportText(self: *Workbench, file_type: FileType, file_name: []const u8, 
     const io = self.io orelse return;
     const path = pickFile(self, .save, file_type, file_name) orelse return;
     defer self.allocator.free(path);
-    core.files.write(io, path, text, .{ .make_dir = true }) catch |err| return failedTransfer(self, "export", err);
+    Files.write(io, path, text) catch |err| return failedTransfer(self, "export", err);
 }
 
 /// Copies a picked file into the project's `folder` under a free name. Returns where, caller frees; null if cancelled.
@@ -130,5 +131,5 @@ fn failedImport(self: *Workbench, err: anyerror) ?[]u8 {
 }
 
 fn readFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20));
+    return Files.read(io, gpa, path, 16 << 20);
 }

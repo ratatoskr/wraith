@@ -46,6 +46,8 @@ pub const Lists = W.Lists;
 pub const ItemList = W.ItemList;
 pub const SchemaArea = host.schemas.Area;
 pub const FrameSubscription = W.Threads.Subscription;
+pub const PluginThreadHandle = W.Threads.Thread;
+pub const RunningThread = W.Threads.Running;
 pub const Lease = W.Lease;
 pub const Leases = W.Leases;
 pub const Input = W.Input;
@@ -60,6 +62,7 @@ pub const MemoryScan = memory_area.MemoryScan;
 pub const Addresses = code_area.Addresses;
 pub const Code = code_area.Code;
 pub const Patch = code_area.Patch;
+pub const Files = files_area.Files;
 pub const Vfs = files_area.Vfs;
 pub const VfsWatch = files_area.VfsWatch;
 pub const Images = files_area.Images;
@@ -80,13 +83,18 @@ pub const Guest = W.Plugin.Guest;
 pub const Service = W.Plugin.Service;
 
 const allocator = core.heap.main;
+const Jobs = @import("../Jobs.zig");
+const SigCache = @import("../SigCache.zig");
+const memory = @import("tuft_mem");
 const log = core.log.scoped(.wraith_runtime);
 
 /// For work that waits on the system, like the clipboard. Null before the runtime's up.
 var io: ?std.Io = null;
 
+/// Starts the work pool with it, or stops it, waiting for what's running.
 pub fn setIo(i: ?std.Io) void {
     io = i;
+    if (i) |x| Jobs.global.start(allocator, x) else Jobs.global.stop();
 }
 
 pub fn ioOf() ?std.Io {
@@ -112,6 +120,8 @@ pub const Tables = struct {
     item_list: *const sal.Table(ItemList),
     schema: *const sal.Table(SchemaArea),
     frame_subscription: *const sal.Table(FrameSubscription),
+    plugin_thread: *const sal.Table(PluginThreadHandle),
+    running_thread: *const sal.Table(RunningThread),
     lease: *const sal.Table(Lease),
     leases: *const sal.Table(Leases),
     done: *const sal.Table(W.Threads.WindDown),
@@ -131,6 +141,7 @@ pub const Tables = struct {
     patch: *const sal.Table(Patch),
     /// For injects, which are hooks underneath.
     inject: *const sal.Table(Patch),
+    files: *const sal.Table(Files),
     vfs: *const sal.Table(Vfs),
     vfs_watch: *const sal.Table(VfsWatch),
     images: *const sal.Table(Images),
@@ -199,6 +210,8 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .item_list = h.adopt(ItemList, sal.implement(ItemList, ItemListImpl), o) catch return null,
         .schema = h.adopt(SchemaArea, sal.implement(SchemaArea, host.schemas.SchemaImpl), o) catch return null,
         .frame_subscription = h.adopt(FrameSubscription, sal.implement(FrameSubscription, SubscriptionImpl), o) catch return null,
+        .plugin_thread = h.adopt(PluginThreadHandle, sal.implement(PluginThreadHandle, PluginThreadImpl), o) catch return null,
+        .running_thread = h.adopt(RunningThread, sal.implement(RunningThread, RunningImpl), o) catch return null,
         .lease = h.adopt(Lease, sal.implement(Lease, LeaseImpl), o) catch return null,
         .leases = h.adopt(Leases, sal.implement(Leases, LeasesImpl), o) catch return null,
         .done = h.adopt(W.Threads.WindDown, sal.implement(W.Threads.WindDown, DoneImpl), o) catch return null,
@@ -216,6 +229,7 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .code = h.adopt(Code, sal.implement(Code, code_area.CodeImpl), o) catch return null,
         .patch = h.adopt(Patch, sal.implement(Patch, code_area.PatchImpl), o) catch return null,
         .inject = h.adopt(Patch, sal.implement(Patch, code_area.InjectImpl), o) catch return null,
+        .files = h.adopt(Files, sal.implement(Files, files_area.FilesImpl), o) catch return null,
         .vfs = h.adopt(Vfs, sal.implement(Vfs, files_area.VfsImpl), o) catch return null,
         .vfs_watch = h.adopt(VfsWatch, sal.implement(VfsWatch, files_area.WatchImpl), o) catch return null,
         .images = h.adopt(Images, sal.implement(Images, files_area.ImagesImpl), o) catch return null,
@@ -343,6 +357,10 @@ const Root = struct {
         return area(loaded, Tweaks, "tweaks");
     }
 
+    pub fn files(loaded: *Loaded) sal.Object(Files) {
+        return area(loaded, Files, "files");
+    }
+
     pub fn vfs(loaded: *Loaded) sal.Object(Vfs) {
         return area(loaded, Vfs, "vfs");
     }
@@ -423,8 +441,7 @@ const Job = struct {
     }
 
     fn start(job: *Job) bool {
-        const thread = std.Thread.spawn(.{}, run, .{job}) catch return false;
-        thread.detach();
+        Jobs.global.run(.{ .name = "clipboard" }, run, .{job}) catch return false;
         return true;
     }
 };
@@ -706,6 +723,52 @@ const ThreadsImpl = struct {
         frame.tickFrom(loaded);
     }
 
+    pub fn run(loaded: *Loaded, name: []const u8, job: W.Threads.Job) sal.Plain(Threads, "run") {
+        if (loaded.isScript()) {
+            job.release();
+            return notForScripts();
+        }
+        Jobs.global.run(.{ .name = name, .group = loaded.name }, runJob, .{job}) catch {
+            job.release();
+            return error.Failed;
+        };
+    }
+
+    pub fn startThread(loaded: *Loaded, name: []const u8, main: W.Threads.ThreadMain) sal.Plain(Threads, "startThread") {
+        if (loaded.isScript()) {
+            main.release();
+            return notForScripts();
+        }
+        const t = tablesOf(loaded) orelse {
+            main.release();
+            return error.Failed;
+        };
+        const p = allocator.create(PluginThread) catch {
+            main.release();
+            return error.Failed;
+        };
+        p.* = .{ .loaded = loaded, .main = main, .tables = t };
+        // Listed first, so an unload that's already begun doesn't miss it
+        plugin_threads.add(p) catch {
+            main.release();
+            allocator.destroy(p);
+            return error.Failed;
+        };
+        const thread = Jobs.global.thread(.{ .name = name, .group = loaded.name }, PluginThread.go, .{p}) catch {
+            // Freed with the plugin, like the rest
+            return error.Failed;
+        };
+        p.lock.lock();
+        defer p.lock.unlock();
+        // Stopped before it started
+        if (p.stopped) {
+            p.lock.unlock();
+            thread.stop();
+            p.lock.lock();
+        } else p.thread = thread;
+        return .init(p, t.running_thread);
+    }
+
     pub fn onGameThread(_: *Loaded) bool {
         return frame.onGameThread();
     }
@@ -849,6 +912,71 @@ pub fn runStopping(loaded: *Loaded) void {
     const t = tablesOf(loaded) orelse return;
     frame.runStopping(loaded, t.done);
 }
+
+fn notForScripts() error{NotForScripts} {
+    return sal.host().explain(error.NotForScripts, "scripts run one thread at a time, so await async calls instead, or use a native plugin for work of its own", .{});
+}
+
+fn runJob(job: W.Threads.Job) void {
+    job.invoke(.{});
+    job.release();
+}
+
+/// A plugin's thread of its own. Stopped as the plugin closes, freed once it's released.
+const PluginThread = struct {
+    loaded: *Loaded,
+    main: W.Threads.ThreadMain,
+    tables: *Tables,
+    lock: sync.Mutex = .{},
+    thread: ?*Jobs.Thread = null,
+    stopped: bool = false,
+
+    fn go(thread: *Jobs.Thread, p: *PluginThread) void {
+        p.main.invoke(.{PluginThreadHandle.init(thread, p.tables.plugin_thread)});
+    }
+
+    /// Asks and waits. Fine to call twice.
+    pub fn stop(p: *PluginThread) void {
+        const thread = blk: {
+            p.lock.lock();
+            defer p.lock.unlock();
+            p.stopped = true;
+            const t = p.thread;
+            p.thread = null;
+            break :blk t;
+        };
+        if (thread) |t| t.stop();
+    }
+
+    pub fn free(p: *PluginThread) void {
+        p.main.release();
+        allocator.destroy(p);
+    }
+};
+
+var plugin_threads: host.Owned(PluginThread) = .{};
+
+/// Asks `loaded`'s threads to stop and waits for them. Before its owner closes, which waits for calls
+/// in flight, and a thread's loop is one.
+pub fn stopThreads(loaded: *Loaded) void {
+    plugin_threads.stopAll(&loaded.owner);
+}
+
+const PluginThreadImpl = struct {
+    pub fn stopping(t: *Jobs.Thread) bool {
+        return t.shouldStop();
+    }
+
+    pub fn sleep(t: *Jobs.Thread, ms: u32) bool {
+        return t.sleep(ms);
+    }
+};
+
+const RunningImpl = struct {
+    pub fn stop(p: *PluginThread) void {
+        p.stop();
+    }
+};
 
 const SubscriptionImpl = struct {
     pub fn cancel(f: *frame.Frame) void {
@@ -1135,6 +1263,20 @@ const DiagnosticsImpl = struct {
         });
     }
 
+    pub fn cachedScan(_: *Loaded, start: usize, length: usize, pattern: []const u8, first_match: bool) W.Diagnostics.ScanHit {
+        const hit = SigCache.global.lookup(start, length, pattern, first_match) orelse return .{ .address = 0, .source = .live };
+        return .{ .address = hit.at, .source = switch (hit.source) {
+            .live => .live,
+            .snapshot => .snapshot,
+            .disk => .disk,
+        } };
+    }
+
+    pub fn cacheScan(_: *Loaded, start: usize, length: usize, pattern: []const u8, first_match: bool, hit: W.Diagnostics.ScanHit) void {
+        const kept: ?memory.scans.Hit = if (hit.address == 0) null else .{ .at = hit.address, .source = host.signatures.sourceOf(apiSource(hit.source)) };
+        SigCache.global.remember(start, length, pattern, first_match, kept);
+    }
+
     pub fn codeCopy(_: *Loaded, start: usize, length: usize, source: W.Addresses.Source) usize {
         return @intFromPtr(host.signatures.codeCopy(start, length, host.signatures.sourceOf(apiSource(source))));
     }
@@ -1247,6 +1389,67 @@ const tests = struct {
 
         fn fired(_: *Counts, _: W.Keybind.Phase) void {}
     };
+
+    const Looper = struct {
+        jobs: std.atomic.Value(u32) = .init(0),
+        loops: std.atomic.Value(u32) = .init(0),
+        stops: std.atomic.Value(u32) = .init(0),
+
+        fn job(self: *Looper) void {
+            _ = self.jobs.fetchAdd(1, .monotonic);
+        }
+
+        fn main(self: *Looper, thread: W.Threads.Thread) void {
+            while (thread.sleep(2)) _ = self.loops.fetchAdd(1, .monotonic);
+            _ = self.stops.fetchAdd(1, .monotonic);
+        }
+    };
+
+    test "a plugin's named jobs and threads, stopped by hand or as it unloads" {
+        const sdk = @import("wraith_sdk");
+        setIo(testing.io);
+        defer setIo(null);
+        var loaded: Loaded = undefined;
+        loaded.initForTest(testing.allocator, "kai");
+        sdk.Owner.attach(loaded.root());
+        defer sdk.Owner.detach();
+        const th = sdk.wraith.root().?.threads();
+
+        var looper: Looper = .{};
+        try th.run("count", W.Threads.Job.init(&looper, Looper.job));
+        const first = try th.startThread("loop", W.Threads.ThreadMain.init(&looper, Looper.main));
+        _ = try th.startThread("loop", W.Threads.ThreadMain.init(&looper, Looper.main));
+        while (looper.loops.load(.monotonic) < 4) @import("tuft_sys").thread.sleepMs(1);
+
+        // By hand, and twice is fine
+        first.stop();
+        first.stop();
+        try testing.expectEqual(1, looper.stops.load(.monotonic));
+        Jobs.global.drain();
+        try testing.expectEqual(1, looper.jobs.load(.monotonic));
+
+        // The other as it unloads, before its owner closes
+        stopThreads(&loaded);
+        try testing.expectEqual(2, looper.stops.load(.monotonic));
+        loaded.deinitForTest();
+        forget(&loaded);
+    }
+
+    test "scripts can't start jobs or threads" {
+        const sdk = @import("wraith_sdk");
+        var loaded: Loaded = undefined;
+        loaded.initForTest(testing.allocator, "kai");
+        loaded.session = true;
+        sdk.Owner.attach(loaded.root());
+        defer sdk.Owner.detach();
+        const th = sdk.wraith.root().?.threads();
+        var looper: Looper = .{};
+        try testing.expectError(error.NotForScripts, th.run("count", W.Threads.Job.init(&looper, Looper.job)));
+        try testing.expectError(error.NotForScripts, th.startThread("loop", W.Threads.ThreadMain.init(&looper, Looper.main)));
+        try testing.expectEqual(0, looper.jobs.load(.monotonic));
+        loaded.deinitForTest();
+        forget(&loaded);
+    }
 
     test "plain areas, through a plugin's Wraith" {
         const sdk = @import("wraith_sdk");

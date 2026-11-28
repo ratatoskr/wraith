@@ -1,0 +1,95 @@
+// The plugin's own files, whole at a time, like its saves and cache. Each call runs on a worker, so it
+// never stalls a game thread, and the game's I/O watchers don't see it. Any thread.
+//
+// A path is relative to a root, or absolute. Its own folders (`game_data`, `data`, `cache`) are free to
+// read and write, and its own files and the game's folder free to read. So is whatever the player picks
+// in `pickFile` or `pickFolder`. Anything else needs "files": true in "permissions" in its wraith.json.
+
+namespace Wraith;
+
+error FileError {
+    NotFound = 1,
+    // Something's already where `move` would put it
+    Exists,
+    // The system refused, like a read-only file or one another program has open
+    Denied,
+    // Outside its own folders, and its wraith.json doesn't list "files" in "permissions"
+    NotDeclared,
+    // A folder where a file should be, or the other way around
+    WrongKind,
+    // A folder with something in it, for `remove`
+    NotEmpty,
+    // Bigger than `read` was allowed
+    TooBig,
+    // Empty, or a relative path that leaves its root
+    InvalidPath,
+    Failed,
+}
+
+namespace Files {
+    enum Root : u8 {
+        // Its data for this game, kept across updates
+        game_data,
+        // Its data for every game, like its settings
+        data,
+        // Safe to delete, like downloads
+        cache,
+        // Its own files, as installed. Read only
+        plugin,
+        // The game's folder. Read only without "files"
+        game,
+    }
+
+    struct FileDialog {
+        // Where to write one, else one to open
+        bool save;
+        string title;
+        // Where it starts. Empty is the system's pick
+        string folder;
+        // Filled in to start with, for saving
+        string file_name;
+        // Like "Pose"
+        string kind;
+        // Like ".pose", added when a name's typed without it
+        string extension;
+    }
+
+    struct FolderDialog {
+        string title;
+        string folder;
+    }
+
+    struct Info {
+        string name;
+        bool directory;
+        u64 size;
+        // Milliseconds since 1970
+        i64 modified_ms;
+    }
+}
+
+trait Files {
+    // The full path, or `path` itself when it's absolute. For showing the player, not for opening yourself.
+    string!FileError resolve(Files.Root root, string path);
+    // Its whole contents, up to `max_bytes`, or 64 MiB when 0.
+    async blob!FileError read(Files.Root root, string path, u64 max_bytes);
+    // Replaces it whole, through a temporary file so it's never left half written. Makes its folders.
+    async void!FileError write(Files.Root root, string path, []u8 bytes);
+    // Onto the end, making it if it isn't there.
+    async void!FileError append(Files.Root root, string path, []u8 bytes);
+    // What's in a folder, not in any order.
+    async []Files.Info!FileError list(Files.Root root, string path);
+    async Files.Info!FileError stat(Files.Root root, string path);
+    // A file, or an empty folder.
+    async void!FileError remove(Files.Root root, string path);
+    // A file or folder, within one drive. Makes `to`'s folders.
+    async void!FileError move(Files.Root from_root, string from, Files.Root to_root, string to);
+    // And the folders it's in. Fine if it's there already.
+    async void!FileError makeDir(Files.Root root, string path);
+
+    // Windows' own dialogs. The full path, or null if cancelled. Till the plugin unloads it may read what
+    // the player picked to open, read and write what they picked to save, and use anything in a folder
+    // they picked, whatever its "permissions" say.
+    async ?string!FileError pickFile(Files.FileDialog options);
+    async ?string!FileError pickFolder(Files.FolderDialog options);
+}

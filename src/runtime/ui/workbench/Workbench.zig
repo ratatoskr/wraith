@@ -54,6 +54,7 @@ pub const Claims = @import("panels/Claims.zig");
 pub const FileIo = @import("panels/FileIo.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
+pub const JobsPanel = @import("panels/Jobs.zig");
 pub const Frames = @import("panels/Frames.zig");
 const Memory = @import("panels/Memory.zig");
 const Console = @import("panels/Console.zig");
@@ -128,6 +129,7 @@ pub const Panels = struct {
     file_io: FileIo,
     log: Log = .{},
     timings: Timings = .{},
+    jobs: JobsPanel = .{},
     frames: Frames,
     memory: Memory = .{},
     environment: Environment,
@@ -156,6 +158,7 @@ pub const Own = enum {
     registers,
     breakpoints,
     timings,
+    jobs,
     frames,
     memory_use,
     environment,
@@ -192,6 +195,7 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .registers = .{ .title = "Registers", .panel = "registers", .parent = .debug },
     .breakpoints = .{ .title = "Breakpoints", .panel = "breakpoints", .parent = .debug },
     .timings = .{ .title = "Timings", .panel = "timings", .parent = .diagnostics },
+    .jobs = .{ .title = "Jobs", .panel = "jobs", .parent = .diagnostics },
     .frames = .{ .title = "Frames", .panel = "frames", .parent = .diagnostics },
     .memory_use = .{ .title = "Memory", .panel = "memory", .parent = .diagnostics },
     .environment = .{ .title = "Environment", .panel = "environment", .parent = .diagnostics },
@@ -454,6 +458,7 @@ pub const Tag = enum {
     registers,
     breakpoints,
     timings,
+    jobs,
     frames,
     memory_use,
     environment,
@@ -1037,8 +1042,8 @@ pub fn fail(self: *Workbench, comptime fmt: []const u8, args: anytype) void {
     self.failures += 1;
     log.warn(fmt, args);
     const app = self.app orelse return;
-    var buf: [ui.Toasts.max_text]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, fmt, args) catch &buf;
+    const text = std.fmt.allocPrint(self.allocator, fmt, args) catch return;
+    defer self.allocator.free(text);
     _ = app.toasts.push(.{ .kind = .@"error", .text = text, .seconds = 8 });
 }
 

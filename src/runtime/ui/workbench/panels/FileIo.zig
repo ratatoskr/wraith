@@ -9,11 +9,11 @@ const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 
-const Files = @import("../../../Files.zig");
+const Vfs = @import("../../../Vfs.zig");
 const Clip = @import("wraith_ui").Clip;
-const Vfs = Files.Vfs;
-const Entry = Files.Entry;
-const Op = Files.Op;
+const tuft_vfs = @import("tuft_vfs");
+const Entry = Vfs.Entry;
+const Op = Vfs.Op;
 
 /// How often the open file list is copied again.
 const refresh_ns = 250 * std.time.ns_per_ms;
@@ -21,21 +21,21 @@ const refresh_ns = 250 * std.time.ns_per_ms;
 allocator: std.mem.Allocator,
 
 /// Render thread only, oldest at `head`.
-entries: [Files.capacity]Entry = undefined,
+entries: [Vfs.capacity]Entry = undefined,
 head: usize = 0,
 len: usize = 0,
 next_seq: u64 = 0,
-shown: [Files.capacity]u16 = undefined,
+shown: [Vfs.capacity]u16 = undefined,
 ops: std.EnumArray(Op, bool) = .initFill(true),
 filter: [128:0]u8 = @splat(0),
 follow: bool = true,
 picked: ui.Selection = .{},
 
-open: []Vfs.Snapshot = &.{},
+open: []tuft_vfs.Snapshot = &.{},
 open_at: u64 = 0,
 open_picked: ui.Selection = .{},
 
-virtual: []Vfs.Store.Info = &.{},
+virtual: []tuft_vfs.Store.Info = &.{},
 virtual_at: u64 = 0,
 virtual_picked: ui.Selection = .{},
 
@@ -43,14 +43,14 @@ pub fn deinit(self: *FileIo) void {
     self.picked.deinit();
     self.open_picked.deinit();
     self.virtual_picked.deinit();
-    Vfs.freeSnapshots(self.allocator, self.open);
-    Vfs.Store.freeInfos(self.allocator, self.virtual);
+    tuft_vfs.freeSnapshots(self.allocator, self.open);
+    tuft_vfs.Store.freeInfos(self.allocator, self.virtual);
     self.open = &.{};
     self.virtual = &.{};
 }
 
 pub fn draw(self: *FileIo) void {
-    const vfs = Files.global.vfs orelse {
+    const vfs = Vfs.global.vfs orelse {
         ui.textDisabled("The game's file I/O isn't being watched. Turn on file_io in the settings and restart.", .{});
         return;
     };
@@ -81,8 +81,8 @@ fn drawActivity(self: *FileIo, added: bool) void {
         ui.sameLine();
     }
     self.ops.set(.refused, self.ops.get(.write));
-    var recording = Files.global.recording.load(.monotonic);
-    if (ui.checkbox("Record", &recording)) Files.global.recording.store(recording, .monotonic);
+    var recording = Vfs.global.recording.load(.monotonic);
+    if (ui.checkbox("Record", &recording)) Vfs.global.recording.store(recording, .monotonic);
     ui.sameLine();
     _ = ui.checkbox("Follow", &self.follow);
     ui.setNextItemWidth(ui.fill);
@@ -178,7 +178,7 @@ fn pull(self: *FileIo) bool {
     var batch: [64]Entry = undefined;
     var from = if (self.len > 0) self.next_seq -| 1 else self.next_seq;
     while (true) {
-        const got = Files.global.readSince(from, &batch);
+        const got = Vfs.global.readSince(from, &batch);
         if (got.len == 0) return added;
         for (got) |e| {
             if (self.len > 0 and self.atMut(self.len - 1).seq == e.seq) {
@@ -227,16 +227,16 @@ fn select(self: *FileIo) usize {
 
 // Open files
 
-fn refresh(self: *FileIo, vfs: *Vfs) void {
+fn refresh(self: *FileIo, vfs: *tuft_vfs) void {
     const now = core.timing.now();
     if (now -| self.open_at < refresh_ns and self.open_at != 0) return;
     self.open_at = now;
     if (vfs.openFiles(self.allocator)) |files| {
-        Vfs.freeSnapshots(self.allocator, self.open);
+        tuft_vfs.freeSnapshots(self.allocator, self.open);
         self.open = files;
     } else |_| {}
     if (vfs.store.files(self.allocator)) |files| {
-        Vfs.Store.freeInfos(self.allocator, self.virtual);
+        tuft_vfs.Store.freeInfos(self.allocator, self.virtual);
         self.virtual = files;
     } else |_| {}
 }
@@ -256,9 +256,9 @@ fn drawOpen(self: *FileIo) void {
     }) orelse return;
     inline for (.{ "Path", "Access", "Kind", "Handles", "Reads", "Read", "Writes", "Written", "Thread", "Open for" }) |label| ui.tableColumn(label);
     ui.tableHeaders();
-    table.sort(OpenColumn, Vfs.Snapshot, self.open, {}, openOrder);
+    table.sort(OpenColumn, tuft_vfs.Snapshot, self.open, {}, openOrder);
 
-    var picking = self.open_picked.begin(self.open.len, ui.Selection.Rows(Vfs.Snapshot, openId){ .rows = self.open }, .{});
+    var picking = self.open_picked.begin(self.open.len, ui.Selection.Rows(tuft_vfs.Snapshot, openId){ .rows = self.open }, .{});
     var rows = ui.clip(self.open.len);
     rows.include(picking.keep());
     while (rows.next()) |i| {
@@ -309,11 +309,11 @@ const sys_clock = struct {
     }
 };
 
-fn openId(f: *const Vfs.Snapshot) u64 {
+fn openId(f: *const tuft_vfs.Snapshot) u64 {
     return f.id;
 }
 
-fn openOrder(_: void, column: ?OpenColumn, a: Vfs.Snapshot, b: Vfs.Snapshot) std.math.Order {
+fn openOrder(_: void, column: ?OpenColumn, a: tuft_vfs.Snapshot, b: tuft_vfs.Snapshot) std.math.Order {
     return switch (column orelse return std.math.order(a.id, b.id)) {
         .path => std.ascii.orderIgnoreCase(a.path, b.path),
         .access => std.math.order(@as(u8, @bitCast(a.access)), @as(u8, @bitCast(b.access))),
@@ -330,7 +330,7 @@ fn openOrder(_: void, column: ?OpenColumn, a: Vfs.Snapshot, b: Vfs.Snapshot) std
 
 // Virtual files
 
-fn drawVirtual(self: *FileIo, vfs: *Vfs) void {
+fn drawVirtual(self: *FileIo, vfs: *tuft_vfs) void {
     if (self.virtual.len == 0) {
         ui.textDisabled("None. Plugins and scripts serve them with vfs.put.", .{});
         return;
@@ -387,7 +387,7 @@ fn opName(op: Op) []const u8 {
     };
 }
 
-fn accessText(a: Vfs.Access) []const u8 {
+fn accessText(a: tuft_vfs.Access) []const u8 {
     if (a.write and a.read) return "read/write";
     if (a.write) return "write";
     if (a.append) return "append";

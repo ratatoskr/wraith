@@ -2,6 +2,7 @@
 //! registry like any kind.
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 
 const core = @import("wraith_core");
 const api = @import("wraith_api");
@@ -71,8 +72,7 @@ pub fn hasLibrary(loaded: *const Loaded, io: std.Io) bool {
     defer allocator.free(file);
     const path = std.fs.path.join(allocator, &.{ loaded.copy_dir, file }) catch return false;
     defer allocator.free(path);
-    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
-    return true;
+    return Files.exists(io, path);
 }
 
 /// Built-in kinds can trust the guest's root to be the runtime's, made for its loaded record.

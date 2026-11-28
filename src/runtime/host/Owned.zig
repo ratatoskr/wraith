@@ -171,6 +171,11 @@ pub fn Owned(comptime Record: type) type {
         }
 
         fn closing(self: *Self, owner: *Owner) void {
+            self.stopAll(owner);
+        }
+
+        /// Stops everything `owner` has now, for what has to stop before it closes. Closing does too.
+        pub fn stopAll(self: *Self, owner: *const Owner) void {
             // Unlocked, since stopping waits for a call in flight which may call back in
             while (self.next(owner, .stop)) |record| record.stop();
         }

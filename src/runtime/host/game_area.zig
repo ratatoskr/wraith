@@ -1,6 +1,7 @@
 //! The `game` area: game and build info, and speed. Reads no files, so it's cheap from any thread.
 
 const std = @import("std");
+const Jobs = @import("../Jobs.zig");
 const core = @import("wraith_core");
 
 const api = @import("wraith_api");
@@ -253,12 +254,11 @@ pub const Impl = struct {
                     return pair.promise;
                 };
                 job.* = .{ .owner = t.owner, .resolver = .of(pair.resolver, loaded) };
-                const thread = std.Thread.spawn(.{}, HashWait.run, .{job}) catch {
+                Jobs.global.run(.{ .name = "wait for the game's hash", .group = loaded.name }, HashWait.run, .{job}) catch {
                     allocator.destroy(job);
                     pair.resolver.fail(error.Failed);
                     return pair.promise;
                 };
-                thread.detach();
             },
         }
         return pair.promise;

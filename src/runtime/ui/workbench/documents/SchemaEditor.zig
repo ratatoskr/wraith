@@ -4,6 +4,7 @@
 const SchemaEditor = @This();
 
 const std = @import("std");
+const Files = @import("../../../Files.zig");
 
 const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
@@ -452,7 +453,7 @@ pub fn saveAs(self: *SchemaEditor, path: []const u8) !void {
 
 fn write(self: *SchemaEditor, path: []const u8) !void {
     const io = self.wb.io orelse return error.NoFiles;
-    try core.files.write(io, path, self.source(), .{ .make_dir = true });
+    try Files.write(io, path, self.source());
     self.saved = true;
     self.problem = null;
 }
@@ -486,23 +487,21 @@ const Loaded = struct {
 
 /// With the other `.sal` files next to it before it, since they're read together.
 fn load(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !Loaded {
-    const cwd = std.Io.Dir.cwd();
-    const text = try cwd.readFileAlloc(io, path, gpa, .limited(max_text));
+    const text = try Files.read(io, gpa, path, max_text);
     errdefer gpa.free(text);
     var context: std.ArrayList(u8) = .empty;
     errdefer context.deinit(gpa);
     context: {
         const dir_path = std.fs.path.dirname(path) orelse ".";
-        var dir = cwd.openDir(io, dir_path, .{ .iterate = true }) catch break :context;
-        defer dir.close(io);
+        const entries = Files.list(io, gpa, dir_path) catch break :context;
+        defer Files.freeList(gpa, entries);
         var names: std.ArrayList([]u8) = .empty;
         defer {
             for (names.items) |n| gpa.free(n);
             names.deinit(gpa);
         }
-        var it = dir.iterate();
-        while (it.next(io) catch break :context) |entry| {
-            if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.schema)) continue;
+        for (entries) |entry| {
+            if (entry.directory or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.schema)) continue;
             if (std.ascii.eqlIgnoreCase(entry.name, std.fs.path.basename(path))) continue;
             try names.append(gpa, try gpa.dupe(u8, entry.name));
         }
@@ -513,7 +512,9 @@ fn load(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !Loaded {
             }
         }.before);
         for (names.items) |file_name| {
-            const other = dir.readFileAlloc(io, file_name, gpa, .limited(max_text)) catch continue;
+            const other_path = try std.fs.path.join(gpa, &.{ dir_path, file_name });
+            defer gpa.free(other_path);
+            const other = Files.read(io, gpa, other_path, max_text) catch continue;
             defer gpa.free(other);
             try appendFile(gpa, &context, file_name, other);
         }
@@ -542,8 +543,7 @@ pub fn findPluginSchemas(wb: *Workbench, out: *std.ArrayList(Found)) void {
     }
     for (infos.items) |*info| {
         if (info.source_dir.get().len == 0) continue;
-        var listing = io.concurrent(listSchemas, .{ io, gpa, info.name.get(), info.source_dir.get(), out }) catch continue;
-        listing.await(io) catch continue;
+        listSchemas(io, gpa, info.name.get(), info.source_dir.get(), out) catch continue;
     }
 }
 
@@ -558,11 +558,10 @@ pub fn freeFound(gpa: std.mem.Allocator, list: *std.ArrayList(Found)) void {
 fn listSchemas(io: std.Io, gpa: std.mem.Allocator, plugin: []const u8, source_dir: []const u8, out: *std.ArrayList(Found)) !void {
     const dir_path = try std.fs.path.join(gpa, &.{ source_dir, "schemas" });
     defer gpa.free(dir_path);
-    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.schema)) continue;
+    const entries = Files.list(io, gpa, dir_path) catch return;
+    defer Files.freeList(gpa, entries);
+    for (entries) |entry| {
+        if (entry.directory or !std.ascii.endsWithIgnoreCase(entry.name, Project.ext.schema)) continue;
         const label = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ plugin, entry.name }, 0);
         errdefer gpa.free(label);
         const path = try std.fs.path.join(gpa, &.{ dir_path, entry.name });

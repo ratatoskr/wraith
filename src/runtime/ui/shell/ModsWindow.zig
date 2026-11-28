@@ -4,6 +4,7 @@
 const ModsWindow = @This();
 
 const std = @import("std");
+const Files = @import("../../Files.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const build_info = @import("build_info");
@@ -465,15 +466,13 @@ pub const Folder = struct {
 
 /// The mods folder's folders with their versions.
 fn readFolders(a: std.mem.Allocator, io: std.Io, mods_dir: []const u8) ![]const Folder {
-    var dir = std.Io.Dir.openDirAbsolute(io, mods_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return &.{},
+    const entries = Files.list(io, a, mods_dir) catch |err| switch (err) {
+        error.NotFound => return &.{},
         else => return err,
     };
-    defer dir.close(io);
     var out: std.ArrayList(Folder) = .empty;
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .directory) continue;
+    for (entries) |entry| {
+        if (!entry.directory) continue;
         const path = try std.fs.path.join(a, &.{ mods_dir, entry.name });
         const manifest = (Manifest.read(a, io, path) catch null) orelse continue;
         const from_hub = (registry.installed(a, io, mods_dir, entry.name) catch null) != null;

@@ -3,6 +3,7 @@
 const Overlay = @This();
 
 const std = @import("std");
+const Files = @import("../Files.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 const tuft_arch = @import("tuft_arch");
 
@@ -87,7 +88,7 @@ ini_path: ?[:0]u8,
 /// Read at `create`, handed to ImGui with the context.
 ini_text: ?[]u8 = null,
 /// Writes imgui.ini off the render thread.
-ini_saver: core.files.Saver,
+ini_saver: Files.Saver,
 /// Render thread, inside the overlay's ImGui frame.
 draw: DrawEvent,
 /// Render thread, once a frame after `draw`. In a headless frame when the overlay can't draw.
@@ -618,13 +619,7 @@ const font_size = 13;
 
 /// Null if there isn't one yet. Not on the render thread.
 fn readIni(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
-    // std's file calls want more stack than the caller may have
-    var reading = io.concurrent(readIniOnWorker, .{ allocator, io, path }) catch return null;
-    return reading.await(io) catch null;
-}
-
-fn readIniOnWorker(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 << 20));
+    return Files.read(io, allocator, path, 4 << 20) catch null;
 }
 
 /// Render thread, after a frame. ImGui asks every few seconds once the layout changed.
@@ -650,7 +645,7 @@ fn saveIniNow(self: *Overlay) void {
     self.ini_saver.save(path, @as([*]const u8, @ptrCast(text))[0..len]) catch {};
 }
 
-fn iniFailed(path: []const u8, err: anyerror) void {
+fn iniFailed(path: []const u8, err: Files.Error) void {
     log.warn("Couldn't save {s}: {t}", .{ path, err });
 }
 

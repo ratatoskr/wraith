@@ -3,7 +3,12 @@
 
 namespace Wraith;
 
-error ThreadsError { NoFrames = 1, Failed }
+error ThreadsError {
+    NoFrames = 1,
+    Failed,
+    // Scripts run one thread at a time. `await` async calls instead, or use a native plugin
+    NotForScripts,
+}
 
 namespace Threads {
     // Once a frame on the render thread, inside an ImGui frame (a headless one if the overlay can't draw).
@@ -28,6 +33,25 @@ namespace Threads {
 
     // As the plugin's about to stop, with everything still working.
     fn void Stopping(WindDown wind_down);
+
+    // Once, on a worker, for `run`.
+    fn void Job();
+
+    // Handed to a thread of its own, see `startThread`.
+    trait Thread {
+        // Asked to stop, by `Running.stop` or as the plugin unloads. Return soon after. Its thread.
+        bool stopping();
+        // Up to `ms`, waking early when asked to stop. False once asked. Its thread.
+        bool sleep(u32 ms);
+    }
+
+    // A thread's loop. Returns once `thread.stopping()` says so.
+    fn void ThreadMain(Thread thread);
+
+    trait Running {
+        // Asks it to stop and waits for it to return. Not from the thread itself. Fine to call twice.
+        void stop();
+    }
 }
 
 trait Threads {
@@ -65,4 +89,15 @@ trait Threads {
     async void!ThreadsError toWorker();
     // After `ms` milliseconds, back on the calling thread (its next draw or tick for those threads).
     async void!ThreadsError delay(u32 ms);
+
+    // Background work, listed by name in the workbench's Jobs panel. Name kinds of work, like
+    // "index files", not each one.
+
+    // Native plugins only, since scripts run one thread at a time.
+
+    // Once on a worker. Fine to block, like on a download.
+    void!ThreadsError run(string name, keep Job job);
+    // A thread of its own, for a loop that runs while the plugin does. Stopped and waited for as it
+    // unloads, after `onStopping`.
+    Running!ThreadsError startThread(string name, keep ThreadMain main);
 }

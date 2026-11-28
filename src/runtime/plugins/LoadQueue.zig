@@ -1,8 +1,9 @@
 //! Runs loads and unloads in order on a worker thread, off the render thread.
 
-const Jobs = @This();
+const LoadQueue = @This();
 
 const std = @import("std");
+const Jobs = @import("../Jobs.zig");
 
 const core = @import("wraith_core");
 const tuft_sys = @import("tuft_sys");
@@ -27,7 +28,7 @@ pub const Job = struct {
 
     /// Don't call on the render or window thread, unloading waits for their callbacks.
     pub fn wait(self: Job) !void {
-        return self.loader.jobs.wait(self.id);
+        return self.loader.load_queue.wait(self.id);
     }
 };
 
@@ -36,7 +37,7 @@ const Result = struct { id: u64 = 0, err: ?anyerror = null };
 
 lock: tuft_sys.sync.RwLock = .{},
 pending: std.ArrayList(Request) = .empty,
-worker: ?std.Thread = null,
+worker: ?*Jobs.Pending = null,
 running: bool = false,
 /// Set under `lock` with the queue, so `busy` is exact.
 active: bool = false,
@@ -45,11 +46,11 @@ next_id: u64 = 1,
 done_through: u64 = 0,
 results: [64]Result = @splat(.{}),
 
-fn loaderOf(self: *Jobs) *PluginLoader {
-    return @alignCast(@fieldParentPtr("jobs", self));
+fn loaderOf(self: *LoadQueue) *PluginLoader {
+    return @alignCast(@fieldParentPtr("load_queue", self));
 }
 
-pub fn add(self: *Jobs, op: Op, name: []const u8) !Job {
+pub fn add(self: *LoadQueue, op: Op, name: []const u8) !Job {
     const loader = self.loaderOf();
     const owned = try loader.allocator.dupe(u8, name);
     errdefer loader.allocator.free(owned);
@@ -62,22 +63,22 @@ pub fn add(self: *Jobs, op: Op, name: []const u8) !Job {
     errdefer _ = self.pending.pop();
 
     if (!self.running) {
-        if (self.worker) |w| w.join();
+        if (self.worker) |w| w.wait();
         self.worker = null;
-        self.worker = try std.Thread.spawn(.{}, work, .{self});
+        self.worker = try Jobs.global.spawn(.{ .name = "load and unload plugins" }, work, .{self});
         self.running = true;
     }
     self.next_id += 1;
     return .{ .loader = loader, .id = id };
 }
 
-pub fn busy(self: *Jobs) bool {
+pub fn busy(self: *LoadQueue) bool {
     self.lock.lockShared();
     defer self.lock.unlockShared();
     return self.active or self.pending.items.len != 0;
 }
 
-fn work(self: *Jobs) void {
+fn work(self: *LoadQueue) void {
     const loader = self.loaderOf();
     while (true) {
         const req = blk: {
@@ -101,7 +102,7 @@ fn work(self: *Jobs) void {
     }
 }
 
-fn finish(self: *Jobs, id: u64, err: ?anyerror) void {
+fn finish(self: *LoadQueue, id: u64, err: ?anyerror) void {
     self.lock.lock();
     defer self.lock.unlock();
     self.results[@intCast(id % self.results.len)] = .{ .id = id, .err = err };
@@ -109,7 +110,7 @@ fn finish(self: *Jobs, id: u64, err: ?anyerror) void {
     self.active = false;
 }
 
-fn wait(self: *Jobs, id: u64) !void {
+fn wait(self: *LoadQueue, id: u64) !void {
     while (true) {
         {
             self.lock.lockShared();
@@ -127,7 +128,7 @@ fn wait(self: *Jobs, id: u64) !void {
 }
 
 /// Lets the running job finish and cancels the rest.
-pub fn stop(self: *Jobs) void {
+pub fn stop(self: *LoadQueue) void {
     const allocator = self.loaderOf().allocator;
     const running = blk: {
         self.lock.lock();
@@ -136,7 +137,7 @@ pub fn stop(self: *Jobs) void {
         defer self.worker = null;
         break :blk self.worker;
     };
-    if (running) |w| w.join();
+    if (running) |w| w.wait();
 
     self.lock.lock();
     defer self.lock.unlock();

@@ -10,7 +10,7 @@ const platform = @import("wraith_platform");
 const tuft_sys = @import("tuft_sys");
 
 const LogHistory = @import("LogHistory.zig");
-const Files = @import("Files.zig");
+const Vfs = @import("Vfs.zig");
 
 pub const keep = 20;
 
@@ -29,7 +29,7 @@ path_len: usize = 0,
 
 pub var global: LogFile = .{};
 
-pub fn open(self: *LogFile, allocator: std.mem.Allocator, io: std.Io, dir: []const u8, exe: []const u8, pid: u32, history: ?*LogHistory) !void {
+pub fn open(self: *LogFile, allocator: std.mem.Allocator, io: std.Io, dir: []const u8, exe: []const u8, pid: u32, history: ?*LogHistory.Ring) !void {
     self.close();
     const exe_name = std.fs.path.basename(exe);
     const stem = if (std.ascii.endsWithIgnoreCase(exe_name, ".exe")) exe_name[0 .. exe_name.len - 4] else exe_name;
@@ -50,21 +50,18 @@ pub fn open(self: *LogFile, allocator: std.mem.Allocator, io: std.Io, dir: []con
     }
     self.accepting.store(true, .release);
     // Without it, lines still get written by `flush` and `close`
+    // Its own thread, not a job: logs keep going before jobs start and after they stop
     self.writer = std.Thread.spawn(.{}, writeOut, .{self}) catch null;
 
     const t = platform.time.localNow();
     var line_buf: [512]u8 = undefined;
     self.writeRaw(std.fmt.bufPrint(&line_buf, "--- {s} (pid {d}), {d}-{d:0>2}-{d:0>2} ---\r\n", .{ exe_name, pid, t.year, t.month, t.day }) catch return);
-    if (history) |h| {
-        var entries: [16]LogHistory.Entry = undefined;
-        var seq: u64 = 0;
-        while (true) {
-            const got = h.readSince(seq, &entries);
-            if (got.len == 0) break;
-            for (got) |*e| self.writeLine(e.level, @tagName(e.subsystem), e.message());
-            seq = got[got.len - 1].seq + 1;
+    if (history) |h| h.visit(0, self, struct {
+        fn write(log_file: *LogFile, e: *const LogHistory.Entry) bool {
+            log_file.writeLine(e.level, @tagName(e.subsystem), e.text);
+            return true;
         }
-    }
+    }.write);
 }
 
 /// Writes what's queued and closes it. Safe to call twice.
@@ -116,7 +113,7 @@ fn writeRaw(self: *LogFile, bytes: []const u8) void {
 
 fn writeOut(self: *LogFile) void {
     // Or every line written shows on the IO page
-    Files.ignoreThread();
+    Vfs.ignoreThread();
     while (!self.stopping.load(.acquire)) {
         if (!self.drain()) tuft_sys.thread.sleepMs(5);
     }

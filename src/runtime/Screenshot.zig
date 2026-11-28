@@ -4,6 +4,8 @@
 const Screenshot = @This();
 
 const std = @import("std");
+const Files = @import("Files.zig");
+const Jobs = @import("Jobs.zig");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
@@ -53,7 +55,7 @@ point: capture.Point = .before_overlay,
 asked_ns: u64 = 0,
 subscription: capture.Subscription = undefined,
 /// The last one saving. Joined before the next starts, and when it goes.
-saver: ?std.Thread = null,
+saver: ?*Jobs.Pending = null,
 
 /// Wraith's settings, carried over from the plugin.
 const ids = struct {
@@ -138,7 +140,7 @@ pub fn deinit(self: *Screenshot) void {
     self.registry.remove(self.key);
     self.subscription.unsubscribe();
     if (self.state.cmpxchgStrong(.waiting, .idle, .acq_rel, .acquire) == null) capture.unwant(self.point);
-    if (self.saver) |t| t.join();
+    if (self.saver) |p| p.wait();
     self.saver = null;
     inline for (.{ "folder", "clipboard", "exr", "overlay" }) |name| self.registry.remove(@field(self, name));
 }
@@ -214,9 +216,10 @@ fn startSaving(self: *Screenshot, image: *const api.Image) void {
         .pixels = pixels,
     };
     // It set idle as its very last step, so this is quick
-    if (self.saver) |t| t.join();
+    if (self.saver) |p| p.wait();
+    self.saver = null;
     self.state.store(.saving, .release);
-    self.saver = std.Thread.spawn(.{}, saveShot, .{ self, shot }) catch |err| {
+    self.saver = Jobs.global.spawn(.{ .name = "save screenshot" }, saveShot, .{ self, shot }) catch |err| {
         self.saver = null;
         self.allocator.free(pixels);
         self.state.store(.idle, .release);
@@ -264,7 +267,7 @@ fn save(allocator: std.mem.Allocator, io: std.Io, shot: Shot, options: Options) 
         break :blk try std.fs.path.join(allocator, &.{ pictures, default_folder });
     };
     defer allocator.free(folder);
-    try platform.fs.ensureDirectory(io, folder);
+    try Files.makeDir(io, folder);
     const stamp = std.Io.Clock.real.now(io).toMilliseconds();
 
     const rgba = try linear.sdr(allocator, .{});
@@ -288,7 +291,7 @@ fn write(allocator: std.mem.Allocator, io: std.Io, folder: []const u8, stamp: i6
     defer allocator.free(name);
     const path = try std.fs.path.join(allocator, &.{ folder, name });
     defer allocator.free(path);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
+    try Files.write(io, path, bytes);
     log.info("Saved {s}", .{path});
 }
 
@@ -313,7 +316,8 @@ test "a key press saves the next frame, with an EXR for HDR, and carries the plu
 
     const registry = try Registry.create(a, .{ .io = io, .global_path = global_path });
     defer registry.destroy();
-    var toasts: Toasts = .{};
+    var toasts: Toasts = .{ .allocator = a };
+    defer toasts.deinit();
     var shot: Screenshot = undefined;
     try shot.init(a, io, registry, &toasts);
     defer shot.deinit();
@@ -338,7 +342,7 @@ test "a key press saves the next frame, with an EXR for HDR, and carries the plu
     for ([_]f16{ 0.5, 0.25, 0.125, 1, 4, 2, 1, 1 }, 0..) |v, i| std.mem.writeInt(u16, pixels[i * 2 ..][0..2], @bitCast(v), .little);
     const image: api.Image = .{ .width = 2, .height = 1, .pitch = 16, .format = .rgba16f, .graphics_api = .d3d11, .color_space = .scrgb, .sdr_white_nits = 80, .pixels = &pixels };
     capture.deliver(.{ .done = .{ .point = .before_overlay, .image = &image } });
-    shot.saver.?.join();
+    shot.saver.?.wait();
     shot.saver = null;
     try testing.expectEqual(.idle, shot.state.load(.acquire));
 
@@ -372,5 +376,5 @@ test "a key press saves the next frame, with an EXR for HDR, and carries the plu
 
 fn lastToast(toasts: *const Toasts) []const u8 {
     const s = &toasts.slots[toasts.len - 1];
-    return s.text_buf[0..s.text_len];
+    return s.text_buf.items;
 }

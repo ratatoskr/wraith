@@ -9,6 +9,8 @@ namespace Wraith;
     Clipboard clipboard();
     Code code();
     Config config();
+    // The plugin's own files, like its saves and cache
+    Files files();
     // The Timings and Signatures windows, for native code
     Diagnostics diagnostics();
     // The game's view, captures and frame times
