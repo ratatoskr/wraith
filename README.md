@@ -22,10 +22,10 @@ Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, find
 
 For players:
 
-- Photo mode: a free camera, posing, pausing the world and screenshots without the overlay in them.
-- Game speed, and tweaks turned on and off with keys.
-- Installs mods from the Wraith Hub, signed and checked, in the app or in game.
-- Official Unity and Unreal plugins, so the camera, posing and game speed work in games on those engines.
+- Photo mode: fly the camera, pose characters and take the shot without the overlay in it. Pause or slow the world and fly around the frozen moment, or speed it up for the grind.
+- Tweaks: the changes people have found for a game, from a slider for one value to a whole new rule, in one window. Your own keys, and turning one off puts the game back.
+- Mods: whole new features with their own windows, menus and settings. Browse the Hub in game and install in one click. Signed, checked and updated together.
+- Unity and Unreal: official plugins bring photo mode and pausing to games on either engine, fetched when you hit Play.
 
 For makers:
 
