@@ -503,11 +503,21 @@ const PickJob = struct {
 
 /// Starts where it is now, or where its file is.
 fn browse(s: *const Setting, path: Registry.Path, now: []const u8) void {
+    const folder = if (path.file) std.fs.path.dirname(now) orelse "" else now;
+    startPick(s.def.id, path.file, s.def.name, folder, path.extension);
+}
+
+/// What the dev folder picker's pick is for in the mailbox, as no setting has it.
+const dev_folder_pick = "wraith.dev_folder";
+
+/// A dialog on a job, over the game, so the overlay keeps the cursor and input meanwhile. `for_id` says
+/// what the pick's for when `takePicked` gets it.
+fn startPick(for_id: []const u8, file: bool, title: []const u8, folder: []const u8, extension: []const u8) void {
     {
         mailbox.lock.lock();
         defer mailbox.lock.unlock();
         if (mailbox.busy) return;
-        const id = picker_allocator.dupe(u8, s.def.id) catch return;
+        const id = picker_allocator.dupe(u8, for_id) catch return;
         if (mailbox.id) |old| picker_allocator.free(old);
         mailbox.id = id;
         mailbox.busy = true;
@@ -515,12 +525,11 @@ fn browse(s: *const Setting, path: Registry.Path, now: []const u8) void {
     }
     const started = start: {
         const job = picker_allocator.create(PickJob) catch break :start false;
-        job.* = .{ .arena = .init(picker_allocator), .file = path.file, .title = "", .folder = "", .extension = "" };
+        job.* = .{ .arena = .init(picker_allocator), .file = file, .title = "", .folder = "", .extension = "" };
         const a = job.arena.allocator();
-        const folder = if (path.file) std.fs.path.dirname(now) orelse "" else now;
-        job.title = a.dupe(u8, s.def.name) catch "";
+        job.title = a.dupe(u8, title) catch "";
         job.folder = a.dupe(u8, folder) catch "";
-        job.extension = a.dupe(u8, path.extension) catch "";
+        job.extension = a.dupe(u8, extension) catch "";
         Jobs.global.run(.{ .name = "file dialog" }, pick, .{job}) catch {
             job.arena.deinit();
             picker_allocator.destroy(job);
@@ -574,6 +583,7 @@ fn takePicked(self: *SettingsWindow, shell: *Shell) void {
     };
     defer picker_allocator.free(id);
     defer picker_allocator.free(path);
+    if (std.mem.eql(u8, id, dev_folder_pick)) return shell.dev_plugins.add(shell, path);
     const s = shell.registry.find(id) orelse return;
     self.apply(shell, s, .{ .path = path }, true);
 }
@@ -696,22 +706,15 @@ fn drawDevPlugins(shell: *Shell) void {
     }
     if (remove) |folder| shell.dev_plugins.remove(shell, folder);
     {
-        const off = ui.disabled(shell.dev_plugins.isBusy());
+        const off = ui.disabled(shell.dev_plugins.isBusy() or pickerBusy());
         defer off.end();
         if (ui.button(icons.folder_plus ++ "  Add a folder")) addDevPlugin(shell);
     }
     helpText("Plugins you're building: a plugin's build folder, or any folder above some, which is searched for them. Each plugin loads its newest build here over its installed copy, unless you pick another in Mods. Changes take effect right away.", false, .global);
 }
 
-fn addDevPlugin(shell: *Shell) void {
-    const picked = tuft_window.pickFolder(shell.allocator, .{
-        .owner = Workbench.dialogOwner(shell.workbench),
-        .alive = Workbench.dialogAlive(shell.workbench),
-        .title = "Pick a plugin's folder, or one above some",
-    }) catch |err| return log.warn("Couldn't show the folder dialog: {t}", .{err});
-    const folder = picked orelse return;
-    defer shell.allocator.free(folder);
-    shell.dev_plugins.add(shell, folder);
+fn addDevPlugin(_: *Shell) void {
+    startPick(dev_folder_pick, false, "Pick a plugin's folder, or one above some", "", "");
 }
 
 fn helpText(help: []const u8, restart: bool, scope: Registry.Scope) void {

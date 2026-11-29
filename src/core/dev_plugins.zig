@@ -226,6 +226,13 @@ fn isSkipped(name: []const u8) bool {
     return false;
 }
 
+/// Whether a path below a dev folder goes through a folder searches skip, like a build cache.
+pub fn isSkippedPath(path: []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, path, "\\/");
+    while (parts.next()) |part| if (isSkipped(part)) return true;
+    return false;
+}
+
 /// Whether `child` is below `parent`.
 fn inside(child: []const u8, parent: []const u8) bool {
     const p = trim(parent);

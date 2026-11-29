@@ -644,6 +644,13 @@ const tests = struct {
         while ((!std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), installed) or install.info("fixture").?.state != .loaded) and waited < 5000) : (waited += 50) sleepMs(50);
         try testing.expect(std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), installed));
         try testing.expectEqual(.loaded, install.info("fixture").?.state);
+
+        // A plugin that appears in the dev folder is found, with no rescan asked for
+        try install.tmp.dir.createDirPath(testing.io, "work/newer");
+        try install.writeManifest("work/newer", "newer", "\"autoLoad\": false");
+        waited = 0;
+        while (install.info("newer") == null and waited < 5000) : (waited += 50) sleepMs(50);
+        try testing.expect(install.info("newer") != null);
     }
 
     test "a plugin for another game loads anyway when asked" {
