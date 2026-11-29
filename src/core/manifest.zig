@@ -61,14 +61,28 @@ pub const Here = struct {
     game_engine_variant: ?[]const u8 = null,
 };
 
+/// A game an engine plugin lists as made with its engine.
+pub const EngineGame = struct {
+    ids: ?[]const []const u8 = null,
+    exes: ?[]const []const u8 = null,
+
+    pub fn matches(self: EngineGame, here: Here) bool {
+        const game: Game = .{ .ids = self.ids orelse &.{}, .exes = self.exes orelse &.{} };
+        return game.matches(here);
+    }
+};
+
 /// Every game made with a game engine (not script or hook engines).
 pub const GameEngine = struct {
     /// Like `unity`, the way Wraith names them.
     id: []const u8 = "",
     /// Like `IL2CPP`. Empty means any.
     variants: []const []const u8 = &.{},
+    /// Games known to be made with it, for ones its files don't give away.
+    games: []const EngineGame = &.{},
 
     pub fn matches(self: GameEngine, here: Here) bool {
+        for (self.games) |g| if (g.matches(here)) return true;
         const have = here.game_engine orelse return false;
         if (!std.ascii.eqlIgnoreCase(self.id, have)) return false;
         if (self.variants.len == 0) return true;
@@ -158,6 +172,8 @@ pub const Manifest = struct {
     depends: []const []const u8 = &.{},
     /// Engine plugins this game plugin replaces in its game, like `unity`. See `supersedesHere`.
     supersedes: []const []const u8 = &.{},
+    /// Features from the hub's list it gives the games it's for, like `posing`.
+    provides: []const []const u8 = &.{},
     /// Local paths for `depends` entries you're working on. Stripped from packages.
     devDepends: std.json.ArrayHashMap([]const u8) = .{},
     /// Markdown file used as `description`; inlined when packaged.
@@ -216,6 +232,7 @@ pub const Manifest = struct {
             gameEngine: ?struct {
                 id: []const u8,
                 variants: ?[]const []const u8 = null,
+                games: ?[]const EngineGame = null,
             } = null,
             arches: ?[]const Arch = null,
             provider: ?[]const u8 = null,
@@ -224,6 +241,7 @@ pub const Manifest = struct {
             library: ?bool = null,
             depends: ?[]const []const u8 = null,
             supersedes: ?[]const []const u8 = null,
+            provides: ?[]const []const u8 = null,
             devDepends: ?std.json.ArrayHashMap([]const u8) = null,
             descriptionFile: ?[]const u8 = null,
         };
@@ -244,7 +262,7 @@ pub const Manifest = struct {
             .images = list(self.images),
             .wraith = text(self.wraith),
             .game = if (self.game) |g| .{ .ids = list(g.ids), .exes = list(g.exes), .builds = list(g.builds), .hashes = list(g.hashes) } else null,
-            .gameEngine = if (self.gameEngine) |e| .{ .id = e.id, .variants = list(e.variants) } else null,
+            .gameEngine = if (self.gameEngine) |e| .{ .id = e.id, .variants = list(e.variants), .games = if (e.games.len > 0) e.games else null } else null,
             .arches = self.arches,
             .provider = text(self.provider),
             .clrMode = if (self.clrMode == .load) null else self.clrMode,
@@ -252,6 +270,7 @@ pub const Manifest = struct {
             .library = if (self.library) true else null,
             .depends = list(self.depends),
             .supersedes = list(self.supersedes),
+            .provides = list(self.provides),
             .devDepends = if (self.devDepends.map.count() > 0) self.devDepends else null,
             .descriptionFile = text(self.descriptionFile),
         };
@@ -552,7 +571,9 @@ test "the manifest has every field the hub's schema has, and no others" {
     const properties = parsed.value.object.get("properties").?.object;
     try expectFieldsMatch(Manifest, properties, &.{"$schema"});
     try expectFieldsMatch(Game, properties.get("game").?.object.get("properties").?.object, &.{});
-    try expectFieldsMatch(GameEngine, properties.get("gameEngine").?.object.get("properties").?.object, &.{});
+    const engine = properties.get("gameEngine").?.object.get("properties").?.object;
+    try expectFieldsMatch(GameEngine, engine, &.{});
+    try expectFieldsMatch(EngineGame, engine.get("games").?.object.get("items").?.object.get("properties").?.object, &.{});
     try expectFieldsMatch(Permissions, properties.get("permissions").?.object.get("properties").?.object, &.{});
 }
 
@@ -613,6 +634,14 @@ test "for every game of a game engine" {
     // Any variant without a list
     const any: Manifest = .{ .gameEngine = .{ .id = "unity" } };
     try std.testing.expect(any.isFor(.{ .game_engine = "unity" }));
+    // Games it lists, where their files don't say
+    const listed = try parse(arena.allocator(),
+        \\{ "id": "fdk", "provider": "native", "kind": "plugin", "gameEngine": { "id": "fdk", "games": [{ "exes": ["kai.exe"] }, { "ids": ["steam-2"] }] } }
+    , null);
+    try std.testing.expect(listed.isFor(.{ .exe = "C:\\Games\\Kai.exe" }));
+    try std.testing.expect(listed.isFor(.{ .id = "steam-2" }));
+    try std.testing.expect(listed.isFor(.{ .game_engine = "fdk" }));
+    try std.testing.expect(!listed.isFor(.{ .exe = "other.exe" }));
 }
 
 test "tested builds go by store" {
