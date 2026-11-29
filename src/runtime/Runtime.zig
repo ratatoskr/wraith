@@ -164,7 +164,9 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     self.loader.game_engine_variant.set(GameInfo.global.engineVariant());
     if (self.game) |g| g.shell.setLoader(&self.loader);
     errdefer if (self.game) |g| g.shell.setLoader(null);
+    try self.loader.forceAtStart(self.game_settings.value.forced_plugins);
     try self.loader.start(self.game_settings.value.disabled_plugins);
+    self.loader.watchDev();
     // The game's essential mods, like its engine's own plugin, kept up to date off the hub, on a worker
     if (self.game) |g| g.shell.windows.mods.keepEssentials(g.shell);
 

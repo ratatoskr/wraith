@@ -29,8 +29,6 @@ const Op = union(enum) {
     load,
     add: []u8,
     remove: []u8,
-    on: []u8,
-    off: []u8,
 };
 
 /// Waits for a change in flight.
@@ -56,12 +54,6 @@ pub fn remove(self: *DevPlugins, shell: *Shell, folder: []const u8) void {
     self.start(shell, .{ .remove = copy });
 }
 
-/// Off keeps it listed so it can go back on.
-pub fn setOn(self: *DevPlugins, shell: *Shell, folder: []const u8, on: bool) void {
-    const copy = shell.allocator.dupe(u8, folder) catch return;
-    self.start(shell, if (on) .{ .on = copy } else .{ .off = copy });
-}
-
 pub fn isBusy(self: *const DevPlugins) bool {
     return self.busy.load(.acquire);
 }
@@ -79,7 +71,7 @@ fn start(self: *DevPlugins, shell: *Shell, op: Op) void {
 fn freeOp(shell: *Shell, op: Op) void {
     switch (op) {
         .load => {},
-        .add, .remove, .on, .off => |f| shell.allocator.free(f),
+        .add, .remove => |f| shell.allocator.free(f),
     }
 }
 
@@ -101,10 +93,6 @@ fn run(self: *DevPlugins, shell: *Shell, io: std.Io, op: Op) void {
         },
         .remove => |folder| changed = core.dev_plugins.remove(scratch.allocator(), io, loader.dev_file, folder) catch |err| blk: {
             problem.print("Couldn't remove {s}: {t}", .{ folder, err });
-            break :blk false;
-        },
-        .on, .off => |folder| changed = core.dev_plugins.setOn(scratch.allocator(), io, loader.dev_file, folder, op == .on) catch |err| blk: {
-            problem.print("Couldn't switch {s} {s}: {t}", .{ folder, if (op == .on) "on" else "off", err });
             break :blk false;
         },
     }

@@ -23,6 +23,9 @@ pub const State = Known.State;
 pub const Info = Known.Info;
 pub const About = Known.About;
 pub const Op = LoadQueue.Op;
+const DevWatch = @import("plugins/DevWatch.zig");
+pub const DevCopy = core.dev_plugins.Copy;
+pub const Use = core.dev_plugins.Use;
 pub const Job = LoadQueue.Job;
 
 allocator: std.mem.Allocator,
@@ -33,6 +36,17 @@ dev_file: []const u8,
 dev: std.ArrayList(discovery.Dev) = .empty,
 /// How many dev plugins the last scan found. Any thread.
 dev_count: Atomic(u32) = .init(0),
+/// Every dev build the last scan found and which copy each plugin uses, for picking another. Under `dev_lock`.
+dev_found: ?std.heap.ArenaAllocator = null,
+dev_copies: []const DevCopy = &.{},
+dev_choices: []const core.dev_plugins.Choice = &.{},
+/// A copy chosen, which the `switched` job keeps. Under `dev_lock`.
+pending_use: ?struct { id: []u8, use: []u8 } = null,
+/// Loaded here though they're for another game, by name. Under `dev_lock`.
+forced: std.ArrayList([]u8) = .empty,
+dev_lock: tuft_sys.sync.RwLock = .{},
+/// Reloads dev plugins when they're rebuilt, from `start` on.
+dev_watch: DevWatch = .{},
 copies_dir: []const u8,
 cache_dir: []const u8,
 config_dir: []const u8,
@@ -102,6 +116,7 @@ fn coreClrReady(ctx: *anyopaque) void {
 }
 
 pub fn deinit(self: *PluginLoader) void {
+    self.dev_watch.stop();
     Managed.global.listen(self, null);
     self.load_queue.stop();
     self.op_lock.lock();
@@ -115,12 +130,25 @@ pub fn deinit(self: *PluginLoader) void {
     self.known.items.deinit(self.allocator);
     discovery.clearDev(self);
     self.dev.deinit(self.allocator);
+    if (self.dev_found) |*a| a.deinit();
+    if (self.pending_use) |p| {
+        self.allocator.free(p.id);
+        self.allocator.free(p.use);
+    }
+    for (self.forced.items) |f| self.allocator.free(f);
+    self.forced.deinit(self.allocator);
     self.allocator.free(self.dev_file);
     self.allocator.free(self.plugins_dir);
     self.allocator.free(self.copies_dir);
     self.allocator.free(self.cache_dir);
     self.allocator.free(self.config_dir);
     self.allocator.free(self.game_config_dir);
+}
+
+/// Reloads dev plugins when they're rebuilt, and rescans when the dev folders or copy choices change
+/// outside the game. After `start`.
+pub fn watchDev(self: *PluginLoader) void {
+    self.dev_watch.start(self);
 }
 
 /// Finds and loads plugins, before anything else uses the loader.
@@ -178,6 +206,91 @@ pub fn reload(self: *PluginLoader, name: []const u8) !Job {
 
 pub fn devCount(self: *const PluginLoader) u32 {
     return self.dev_count.load(.acquire);
+}
+
+/// Each dev build of `id` the last scan found, or every one for an empty id, under the lock.
+pub fn visitDevCopies(self: *PluginLoader, id: []const u8, context: anytype, comptime f: fn (@TypeOf(context), *const DevCopy) void) void {
+    self.dev_lock.lockShared();
+    defer self.dev_lock.unlockShared();
+    for (self.dev_copies) |*c| if (id.len == 0 or std.mem.eql(u8, c.id, id)) f(context, c);
+}
+
+/// Which copy `id` uses, with a chosen folder copied into `buf`.
+pub fn devUse(self: *PluginLoader, id: []const u8, buf: []u8) Use {
+    self.dev_lock.lockShared();
+    defer self.dev_lock.unlockShared();
+    return switch (core.dev_plugins.useOf(self.dev_choices, id)) {
+        .folder => |f| blk: {
+            const n = @min(f.len, buf.len);
+            @memcpy(buf[0..n], f[0..n]);
+            break :blk .{ .folder = buf[0..n] };
+        },
+        else => |u| u,
+    };
+}
+
+/// Has `id` use another copy, saved, then reloaded from it if it's on.
+pub fn useCopy(self: *PluginLoader, id: []const u8, use: Use) !Job {
+    const owned_id = try self.allocator.dupe(u8, id);
+    errdefer self.allocator.free(owned_id);
+    const owned_use = try self.allocator.dupe(u8, use.text());
+    {
+        self.dev_lock.lock();
+        defer self.dev_lock.unlock();
+        if (self.pending_use) |p| {
+            self.allocator.free(p.id);
+            self.allocator.free(p.use);
+        }
+        self.pending_use = .{ .id = owned_id, .use = owned_use };
+    }
+    return self.job(.switched, id);
+}
+
+/// The copy chosen for `id`, taken. Null if there's none for it.
+pub fn takePendingUse(self: *PluginLoader, id: []const u8) ?struct { id: []u8, use: []u8 } {
+    self.dev_lock.lock();
+    defer self.dev_lock.unlock();
+    const p = self.pending_use orelse return null;
+    if (!std.mem.eql(u8, p.id, id)) return null;
+    self.pending_use = null;
+    return .{ .id = p.id, .use = p.use };
+}
+
+/// Loads `name` in this game anyway, though it's for another, or stops doing so. Then rescans and loads or unloads it.
+pub fn setForced(self: *PluginLoader, name: []const u8, on: bool) !Job {
+    {
+        self.dev_lock.lock();
+        defer self.dev_lock.unlock();
+        const at = for (self.forced.items, 0..) |f, i| {
+            if (std.mem.eql(u8, f, name)) break i;
+        } else null;
+        if (on and at == null) {
+            const copy = try self.allocator.dupe(u8, name);
+            errdefer self.allocator.free(copy);
+            try self.forced.append(self.allocator, copy);
+        } else if (!on) if (at) |i| self.allocator.free(self.forced.orderedRemove(i));
+    }
+    if (!on) _ = try self.job(.unload, name);
+    const rescanned = try self.job(.rescan, "");
+    return if (on) self.job(.load, name) else rescanned;
+}
+
+/// What a game's settings say loads there anyway, before `start`.
+pub fn forceAtStart(self: *PluginLoader, names: []const []const u8) !void {
+    self.dev_lock.lock();
+    defer self.dev_lock.unlock();
+    for (names) |n| {
+        const copy = try self.allocator.dupe(u8, n);
+        errdefer self.allocator.free(copy);
+        try self.forced.append(self.allocator, copy);
+    }
+}
+
+pub fn isForced(self: *PluginLoader, name: []const u8) bool {
+    self.dev_lock.lockShared();
+    defer self.dev_lock.unlockShared();
+    for (self.forced.items) |f| if (std.mem.eql(u8, f, name)) return true;
+    return false;
 }
 
 pub fn rescan(self: *PluginLoader) !Job {

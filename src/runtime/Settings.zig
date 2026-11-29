@@ -9,6 +9,7 @@ const memory = @import("tuft_mem");
 pub const Registry = @import("settings/Registry.zig");
 const Console = @import("Console.zig");
 const Names = @import("Names.zig");
+const DevWatch = @import("plugins/DevWatch.zig");
 
 /// What Wraith's own settings are listed under.
 pub const group = "Wraith";
@@ -60,6 +61,7 @@ pub const Own = struct {
     ime: *Registry.Setting,
     sounds: *Registry.Setting,
     sources: *Registry.Setting,
+    reload_dev: *Registry.Setting,
 
     /// For `wraith.address_sources`, in the order of `sources_options`.
     const sources_options = [_][]const u8{ "Live, then snapshot, then disk", "Live, then snapshot", "Live only" };
@@ -126,7 +128,17 @@ pub const Own = struct {
             .scope = .game,
             .kind = .{ .choice = .{ .default = sources_options[0], .options = &sources_options } },
         }, .{ .changed = .{ .ctx = registry, .call = sourcesChanged } });
-        const own: Own = .{ .registry = registry, .log_level = log_level, .console = console, .file_io = file_io, .ime = ime, .sounds = sounds, .sources = sources };
+        errdefer registry.remove(sources);
+        const reload_dev = try registry.add(.{
+            .id = "wraith.reload_dev",
+            .name = "Reload dev plugins when rebuilt",
+            .help = "Reloads a plugin you're building as soon as a new build of it lands, so building is enough.",
+            .group = group,
+            .section = "Developer",
+            .kind = .{ .toggle = true },
+        }, .{ .changed = .{ .ctx = registry, .call = reloadDevChanged } });
+        const own: Own = .{ .registry = registry, .log_level = log_level, .console = console, .file_io = file_io, .ime = ime, .sounds = sounds, .sources = sources, .reload_dev = reload_dev };
+        DevWatch.reload_on_rebuild.store(registry.get(reload_dev).toggle, .release);
         Names.setDefaultSources(own.addressSources());
         return own;
     }
@@ -138,6 +150,7 @@ pub const Own = struct {
         self.registry.remove(self.ime);
         self.registry.remove(self.sounds);
         self.registry.remove(self.sources);
+        self.registry.remove(self.reload_dev);
     }
 
     pub fn addressSources(self: Own) memory.Sources {
@@ -172,6 +185,11 @@ pub const Own = struct {
 
     pub fn playsSounds(self: Own) bool {
         return self.registry.get(self.sounds).toggle;
+    }
+
+    fn reloadDevChanged(ctx: *anyopaque, s: *Registry.Setting) void {
+        const registry: *Registry = @ptrCast(@alignCast(ctx));
+        DevWatch.reload_on_rebuild.store(registry.get(s).toggle, .release);
     }
 
     fn soundsChanged(ctx: *anyopaque, s: *Registry.Setting) void {

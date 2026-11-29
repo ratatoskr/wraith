@@ -9,6 +9,8 @@ name: []const u8 = "",
 
 /// Plugins not loaded in this game.
 disabled_plugins: []const []const u8 = &.{},
+/// Plugins for another game loaded in this one anyway.
+forced_plugins: []const []const u8 = &.{},
 
 /// The `.rwp` older versions saved the project to. Moved into `workbench/` and emptied.
 project_file: []const u8 = "",

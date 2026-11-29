@@ -418,6 +418,19 @@ pub fn rememberProjectFolder(self: *Shell, path: []const u8) void {
     game.save() catch |err| log.warn("Couldn't save where the project dialogs start: {t}", .{err});
 }
 
+/// Whether `id`, for another game, loads in this one anyway. Kept with the game's settings. Any thread.
+pub fn setPluginForced(self: *Shell, id: []const u8, on: bool) void {
+    const game = self.options.game orelse return;
+    self.settings_lock.lock();
+    defer self.settings_lock.unlock();
+    const a = game.arena.allocator();
+    var names: std.ArrayList([]const u8) = .empty;
+    for (game.value.forced_plugins) |n| if (!std.mem.eql(u8, n, id)) names.append(a, n) catch return;
+    if (on) names.append(a, a.dupe(u8, id) catch return) catch return;
+    game.value.forced_plugins = names.items;
+    game.save() catch |err| log.warn("Couldn't save which plugins load here anyway: {t}", .{err});
+}
+
 /// Done with the `.rwp` older versions saved to, now it's in the project's folder.
 fn forgetOldProjectFile(self: *Shell) void {
     const game = self.options.game orelse return;
@@ -1288,15 +1301,15 @@ const tests = struct {
         }
         try testing.expectEqual(2, install.loader.devCount());
 
-        // Off stays listed but doesn't load
-        shell.dev_plugins.setOn(shell, other, false);
+        // Using its installed copy, it stays listed but doesn't load from there
+        try (try install.loader.useCopy("other", .installed)).wait();
+        shell.dev_plugins.refresh(shell);
         try shell.dev_plugins.group.await(io);
-        try (try install.loader.rescan()).wait();
         {
             const v = shell.dev_plugins.view(io);
             defer v.end();
             try testing.expectEqual(2, v.entries().len);
-            try testing.expect(!v.entries()[1].on);
+            try testing.expect(!v.entries()[1].copies[0].picked);
         }
         try testing.expectEqual(1, install.loader.devCount());
 
@@ -1335,6 +1348,9 @@ const tests = struct {
         const listed = [_]registry.mods.Listed{
             .{ .id = "fixture", .kind = .plugin, .title = "Fixture", .summary = "Draws things", .author = "Us", .any_game = true, .games = &.{}, .featured = false, .why = null, .latest = "1.1.0", .needs_wraith = null, .installed = "1.0.0", .revoked = false },
             .{ .id = "other", .kind = .project, .title = "Other", .summary = "Tables", .author = "Them", .any_game = true, .games = &.{}, .featured = true, .why = null, .latest = "2.0.0", .needs_wraith = null, .installed = null, .revoked = false },
+            // For other games, one installed and one not
+            .{ .id = "elsewhere", .kind = .plugin, .title = "Elsewhere", .summary = "", .author = "Them", .any_game = false, .games = &.{}, .featured = false, .why = null, .latest = "1.0.0", .needs_wraith = null, .installed = "1.0.0", .revoked = false },
+            .{ .id = "far", .kind = .plugin, .title = "Far", .summary = "", .author = "Them", .any_game = false, .games = &.{}, .featured = false, .why = null, .latest = "1.0.0", .needs_wraith = null, .installed = null, .revoked = false },
         };
         page.work.listing = .{ .generated = "", .mods = &listed };
         page.work.fetched.store(true, .release);
@@ -1358,6 +1374,11 @@ const tests = struct {
             try testing.expectEqualStrings("fixture", page.collect(.updates, "")[0].id);
             try testing.expectEqual(1, page.collect(.updates, "").len);
             try testing.expectEqualStrings("other", page.collect(.browse, "")[0].id);
+            try testing.expectEqual(1, page.collect(.browse, "").len);
+            // Kept out of the rest, in a section of their own
+            const other = page.collect(.other, "");
+            try testing.expectEqual(1, other.len);
+            try testing.expectEqualStrings("elsewhere", other[0].id);
             try testing.expectEqual(0, page.collect(.installed, "nothing like it").len);
             try testing.expectEqual(1, page.collect(.installed, "draws").len);
         }

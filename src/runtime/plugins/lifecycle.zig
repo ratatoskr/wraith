@@ -34,7 +34,23 @@ pub fn run(loader: *PluginLoader, op: Op, name: []const u8) !void {
         .reload => reloadNow(loader, name),
         .rescan => discovery.scan(loader),
         .wake => loadWaiting(loader),
+        .switched => switchedNow(loader, name),
     };
+}
+
+/// Another copy of `name` was chosen: keeps that, then reloads it from there if it's on.
+fn switchedNow(loader: *PluginLoader, name: []const u8) !void {
+    if (loader.takePendingUse(name)) |p| {
+        defer {
+            loader.allocator.free(p.id);
+            loader.allocator.free(p.use);
+        }
+        var arena: std.heap.ArenaAllocator = .init(loader.allocator);
+        defer arena.deinit();
+        try core.dev_plugins.setUse(arena.allocator(), loader.io, loader.dev_file, name, .parse(p.use));
+    }
+    try discovery.scan(loader);
+    if (loader.find(name) != null) try reloadNow(loader, name);
 }
 
 /// Loads the plugins that were waiting for .NET, now that it's running.

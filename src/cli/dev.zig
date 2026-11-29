@@ -9,17 +9,15 @@ const ops = @import("ops.zig");
 const log = core.log.scoped(.wraith_cli);
 
 pub const usage =
-    \\  dev list                             plugins you're building: the folders Wraith loads them
-    \\                                       from, besides the installed ones, and the builds of what
-    \\                                       their devDepends name, which load from there too
-    \\  dev add <folder>                     load the plugin in <folder>, a build's output with its
-    \\                                       wraith.json (zig-out\plugins\kai, dist)
-    \\  dev off <folder>                     stop loading it for now, but keep it listed
-    \\  dev on <folder>                      load it again
-    \\  dev remove <folder>                  stop loading it from there
+    \\  dev list                             plugins you're building: each dev folder and the builds
+    \\                                       found in it, and those of what their devDepends name
+    \\  dev add <folder>                     load plugins from <folder>: a build's output with its
+    \\                                       wraith.json (zig-out\plugins\kai, dist), or any folder
+    \\                                       above some, which is searched for them
+    \\  dev remove <folder>                  stop loading plugins from there
 ;
 
-const Sub = enum { list, add, off, on, remove };
+const Sub = enum { list, add, remove };
 
 pub fn run(ctx: ops.Context, args: anytype) !u8 {
     var arena_state: std.heap.ArenaAllocator = .init(ctx.allocator);
@@ -31,15 +29,17 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
     const sub = std.meta.stringToEnum(Sub, args.next() orelse "list") orelse return usageError();
     if (sub == .list) {
         const listed = core.dev_plugins.list(arena, io, path) catch return 1;
-        if (listed.len == 0) log.printLn("No dev plugins. Add one with: wraith dev add <folder>", .{});
+        if (listed.len == 0) log.printLn("No dev folders. Add one with: wraith dev add <folder>", .{});
+        var dirs: std.ArrayList([]const u8) = .empty;
         for (listed) |l| {
-            const off = if (l.on) "" else "  (off)";
-            if (l.name) |name| {
-                log.printLn("{s}  {s}{s}", .{ name, l.folder, off });
-            } else log.printLn("?  {s}  ({s}){s}", .{ l.folder, core.dev_plugins.describe(l.problem.?), off });
+            if (l.problem) |err| log.printLn("{s}  ({s})", .{ l.folder, core.dev_plugins.describe(err) }) else log.printLn("{s}", .{l.folder});
+            for (l.copies) |c| {
+                log.printLn("  {s}  {s}{s}", .{ c.id, c.dir, if (c.picked) "" else "  (not the one it loads)" });
+                if (c.picked) try dirs.append(arena, c.dir);
+            }
+            for (l.problems) |p| log.printLn("  ?  {s}  ({s})", .{ p.dir, core.dev_plugins.describe(p.err) });
         }
-        const folders = core.dev_plugins.load(arena, io, path) catch &.{};
-        const followed = core.dev_plugins.followed(arena, io, folders) catch &.{};
+        const followed = core.dev_plugins.followed(arena, io, dirs.items) catch &.{};
         for (followed) |f| log.printLn("{s}  {s}  (devDepends of {s})", .{ f.name, f.dir, f.by });
         return 0;
     }
@@ -58,33 +58,24 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
             log.printLn("Removed {s}", .{folder});
             return 0;
         },
-        .on, .off => {
-            if (!(core.dev_plugins.setOn(arena, io, path, folder, sub == .on) catch return 1)) {
-                log.err("{s} isn't a dev plugin that's {s} (see wraith dev list)", .{ folder, if (sub == .on) "off" else "on" });
-                return 1;
-            }
-            log.printLn("{s} is {t}. Rescan in a running game's Plugins window to catch up", .{ folder, sub });
-            return 0;
-        },
         .add => {},
     }
 
-    // Fine before it's built, as long as it's a folder
-    const name = core.dev_plugins.nameOf(arena, io, folder) catch |err| switch (err) {
-        error.FileNotFound, error.NotDir => {
+    // Fine before anything's built in it, as long as it's a folder
+    const found = core.dev_plugins.find(arena, io, &.{folder}) catch |err| switch (err) {
+        error.FileNotFound => {
             log.err("{s} isn't a folder", .{folder});
             return 1;
         },
-        else => blk: {
-            log.warn("{s}: {s}. It's added, and loads once it has one", .{ folder, core.dev_plugins.describe(err) });
-            break :blk null;
-        },
+        else => return err,
     };
     if (!(core.dev_plugins.add(arena, io, path, folder) catch return 1)) {
-        log.printLn("{s} is already a dev plugin", .{folder});
+        log.printLn("{s} is already a dev folder", .{folder});
         return 0;
     }
-    log.printLn("Added {s}{s}{s}. Rescan in a running game's Plugins window to load it", .{ folder, if (name != null) " as " else "", name orelse "" });
+    log.printLn("Added {s}", .{folder});
+    if (found.copies.len == 0) log.printLn("  Nothing built in it yet. Its plugins load once they are", .{});
+    for (found.copies) |c| log.printLn("  {s}  {s}", .{ c.id, c.dir });
     return 0;
 }
 

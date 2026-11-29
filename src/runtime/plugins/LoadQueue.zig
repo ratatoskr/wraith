@@ -20,6 +20,8 @@ pub const Op = enum {
     rescan,
     /// Loads the plugins waiting for .NET
     wake,
+    /// Keeps the copy chosen for it, rescans, and reloads it from that copy if it's on
+    switched,
 };
 
 pub const Job = struct {

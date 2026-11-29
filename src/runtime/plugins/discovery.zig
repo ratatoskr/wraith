@@ -47,27 +47,39 @@ fn findDev(loader: *PluginLoader) !void {
     defer loader.dev_count.store(@intCast(loader.dev.items.len), .release);
     var arena: std.heap.ArenaAllocator = .init(loader.allocator);
     defer arena.deinit();
-    const folders = core.dev_plugins.load(arena.allocator(), loader.io, loader.dev_file) catch |err| {
+    const a = arena.allocator();
+    const dp = core.dev_plugins;
+    _ = dp.migrate(a, loader.io, loader.dev_file) catch |err| log.warn("Couldn't move the switched off dev plugins over: {t}", .{err});
+    const folders = dp.load(a, loader.io, loader.dev_file) catch |err| {
         log.err("Couldn't read the dev plugins in {s}: {t}", .{ loader.dev_file, err });
         return;
     };
+    const choices = dp.loadChoices(a, loader.io, loader.dev_file) catch |err| blk: {
+        log.err("Couldn't read which copies plugins use: {t}", .{err});
+        break :blk &.{};
+    };
+    // Every build in them, searched for
+    var copies: std.ArrayList(dp.Copy) = .empty;
     for (folders) |folder| {
-        const name = core.dev_plugins.nameOf(loader.allocator, loader.io, folder) catch |err| {
-            log.warn("Dev plugin {s} skipped: {t}", .{ folder, err });
+        const found = dp.find(a, loader.io, &.{folder}) catch |err| {
+            log.warn("Dev folder {s} skipped: {t}", .{ folder, err });
             continue;
         };
-        defer loader.allocator.free(name);
-        if (devDir(loader, name)) |dir| {
-            log.warn("Dev plugin {s} skipped: {s} is already in {s}", .{ folder, name, dir });
-            continue;
-        }
+        for (found.problems) |p| log.warn("{s} skipped: {s}", .{ p.dir, dp.describe(p.err) });
+        try copies.appendSlice(a, found.copies);
+    }
+    keepCopies(loader, copies.items, choices);
+    const chosen = try dp.chosen(a, .{ .copies = copies.items }, choices);
+    var dirs: std.ArrayList([]const u8) = .empty;
+    for (chosen) |c| {
         try loader.dev.ensureUnusedCapacity(loader.allocator, 1);
-        const owned_name = try loader.allocator.dupe(u8, name);
+        const owned_name = try loader.allocator.dupe(u8, c.id);
         errdefer loader.allocator.free(owned_name);
-        loader.dev.appendAssumeCapacity(.{ .name = owned_name, .dir = try loader.allocator.dupe(u8, folder) });
+        loader.dev.appendAssumeCapacity(.{ .name = owned_name, .dir = try loader.allocator.dupe(u8, c.dir) });
+        try dirs.append(a, c.dir);
     }
     // What they're built against with devDepends, so those don't need adding too
-    const extra = core.dev_plugins.followed(arena.allocator(), loader.io, folders) catch |err| {
+    const extra = dp.followed(a, loader.io, dirs.items) catch |err| {
         log.warn("Couldn't follow the dev plugins' devDepends: {t}", .{err});
         return;
     };
@@ -79,6 +91,28 @@ fn findDev(loader: *PluginLoader) !void {
         errdefer loader.allocator.free(owned_name);
         loader.dev.appendAssumeCapacity(.{ .name = owned_name, .dir = try loader.allocator.dupe(u8, f.dir) });
     }
+}
+
+/// For picking another copy, a copy of what was found, with which each plugin uses.
+fn keepCopies(loader: *PluginLoader, copies: []const core.dev_plugins.Copy, choices: []const core.dev_plugins.Choice) void {
+    var arena: std.heap.ArenaAllocator = .init(loader.allocator);
+    const a = arena.allocator();
+    const kept = a.alloc(core.dev_plugins.Copy, copies.len) catch return arena.deinit();
+    for (copies, kept) |c, *k| k.* = .{
+        .id = a.dupe(u8, c.id) catch return arena.deinit(),
+        .dir = a.dupe(u8, c.dir) catch return arena.deinit(),
+        .built_ms = c.built_ms,
+        .folder = a.dupe(u8, c.folder) catch return arena.deinit(),
+    };
+    core.dev_plugins.markPicked(kept, choices);
+    const kept_choices = a.alloc(core.dev_plugins.Choice, choices.len) catch return arena.deinit();
+    for (choices, kept_choices) |c, *k| k.* = .{ .id = a.dupe(u8, c.id) catch return arena.deinit(), .use = a.dupe(u8, c.use) catch return arena.deinit() };
+    loader.dev_lock.lock();
+    defer loader.dev_lock.unlock();
+    if (loader.dev_found) |*old| old.deinit();
+    loader.dev_found = arena;
+    loader.dev_copies = kept;
+    loader.dev_choices = kept_choices;
 }
 
 fn devDir(loader: *const PluginLoader, name: []const u8) ?[]const u8 {
@@ -250,7 +284,7 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     if (known.dir) |old| loader.allocator.free(old);
     known.dir = source_dir;
     keep_dir = true;
-    if (!manifest.value.isFor(loader.here())) return .other_game;
+    if (!manifest.value.isFor(loader.here()) and !loader.isForced(known.name)) return .other_game;
     if (!manifest.value.builtFor(Manifest.native_arch)) return .other_arch;
     if (!manifest.value.runsOn(build_info.version)) return .newer_wraith;
     switch (manifest.value.apiFit()) {
@@ -545,6 +579,89 @@ const tests = struct {
             if (std.mem.eql(u8, i.name.get(), "fixture")) fixtures += 1;
         }
         try testing.expectEqual(1, fixtures);
+    }
+
+    test "a folder above builds is searched, and a plugin switches between its dev and installed copies" {
+        const options = @import("test_options");
+        var install: Install = undefined;
+        try install.init(.{ .plugins = &.{.{ "fixture", options.fixture_plugin }}, .dev_plugins = &.{"work"} });
+        defer install.deinit();
+        // A source folder with its build inside it, somewhere under the dev folder
+        try install.addDll("work/src", "fixture", options.fixture_plugin);
+        try install.writeManifest("work/src", "fixture", "");
+        const loader = &install.loader;
+        const dev_build = "work" ++ std.fs.path.sep_str ++ "src" ++ std.fs.path.sep_str ++ "fixture";
+        const installed = "plugins" ++ std.fs.path.sep_str ++ "fixture";
+
+        try loader.start(&.{});
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+        try testing.expect(std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), dev_build));
+        var n: usize = 0;
+        loader.visitDevCopies("fixture", &n, struct {
+            fn count(c: *usize, copy: *const PluginLoader.DevCopy) void {
+                c.* += 1;
+                std.debug.assert(copy.picked);
+            }
+        }.count);
+        try testing.expectEqual(1, n);
+
+        // Switched while on, it comes back from the installed copy, and that's kept
+        try (try loader.useCopy("fixture", .installed)).wait();
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+        try testing.expect(std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), installed));
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        try testing.expectEqual(PluginLoader.Use.installed, loader.devUse("fixture", &buf));
+        try (try loader.useCopy("fixture", .newest)).wait();
+        try testing.expect(std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), dev_build));
+    }
+
+    test "a rebuilt dev plugin reloads, and a copy picked outside the game takes over" {
+        const options = @import("test_options");
+        const sleepMs = @import("tuft_sys").thread.sleepMs;
+        var install: Install = undefined;
+        try install.init(.{ .plugins = &.{.{ "fixture", options.fixture_plugin }}, .dev_plugins = &.{"work"} });
+        defer install.deinit();
+        try install.addDll("work", "fixture", options.fixture_plugin);
+        const loader = &install.loader;
+        try loader.start(&.{});
+        loader.watchDev();
+        const started = install.info("fixture").?.start_ns;
+
+        // A new build lands
+        sleepMs(30);
+        try install.writeManifest("work/fixture", "fixture", "\"version\": \"1.0.1\"");
+        var waited: u32 = 0;
+        while ((install.info("fixture").?.start_ns == started or install.info("fixture").?.state != .loaded) and waited < 5000) : (waited += 50) sleepMs(50);
+        try testing.expect(install.info("fixture").?.start_ns != started);
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+
+        // Picked from outside, like the launcher does
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        try core.dev_plugins.setUse(arena.allocator(), testing.io, loader.dev_file, "fixture", .installed);
+        const installed = "plugins" ++ std.fs.path.sep_str ++ "fixture";
+        waited = 0;
+        while ((!std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), installed) or install.info("fixture").?.state != .loaded) and waited < 5000) : (waited += 50) sleepMs(50);
+        try testing.expect(std.mem.endsWith(u8, install.info("fixture").?.source_dir.get(), installed));
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+    }
+
+    test "a plugin for another game loads anyway when asked" {
+        const options = @import("test_options");
+        var install: Install = undefined;
+        try install.init(.{ .plugins = &.{.{ "fixture", options.fixture_plugin }} });
+        defer install.deinit();
+        const loader = &install.loader;
+        loader.executable.set("game.exe");
+        try install.pluginManifest("fixture", "\"game\": { \"exes\": [\"other.exe\"] }");
+        try loader.start(&.{});
+        try testing.expectEqual(.unsupported, install.info("fixture").?.state);
+
+        try (try loader.setForced("fixture", true)).wait();
+        try testing.expect(loader.isForced("fixture"));
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+        try (try loader.setForced("fixture", false)).wait();
+        try testing.expectEqual(.unsupported, install.info("fixture").?.state);
     }
 
     test "missing directories fail cleanly" {

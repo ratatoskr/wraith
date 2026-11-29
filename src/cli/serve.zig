@@ -18,9 +18,9 @@ const game_engine = games.game_engine;
 const log = core.log.scoped(.wraith_cli);
 
 /// Bump when a message change would break an older launcher.
-pub const protocol = 4;
+pub const protocol = 5;
 
-pub const Method = enum { processes, anticheat, inspect, identify, games, game_add, game_remove, executables, mods, mod_install, mod_remove, mod_update, mod_essentials, install, uninstall, inject, launch, watch, play, dev_list, dev_add, dev_set, dev_remove, cancel };
+pub const Method = enum { processes, anticheat, inspect, identify, games, game_add, game_remove, executables, mods, mod_install, mod_remove, mod_update, mod_essentials, install, uninstall, inject, launch, watch, play, dev_list, dev_add, dev_remove, mod_use, cancel };
 
 pub fn run(ctx: ops.Context) !void {
     var out_buf: [4096]u8 = undefined;
@@ -282,7 +282,7 @@ const Call = struct {
                 const p = try self.params(mods.KeepOptions);
                 self.reply(.{ .kept = try mods.keepEssentials(ctx, self.arena.allocator(), p) });
             },
-            .dev_list, .dev_add, .dev_set, .dev_remove => self.reply(try self.dev()),
+            .dev_list, .dev_add, .dev_remove, .mod_use => self.reply(try self.dev()),
             // Handled on receive
             .cancel => unreachable,
         }
@@ -292,8 +292,12 @@ const Call = struct {
         self.server.send(.{ .id = self.id, .result = result });
     }
 
-    const DevPlugin = struct { folder: []const u8, name: ?[]const u8, problem: ?[]const u8, on: bool };
-    const DevPlugins = struct { plugins: []const DevPlugin, followed: []const core.dev_plugins.Followed };
+    /// A build found in a dev folder.
+    const DevCopy = struct { id: []const u8, dir: []const u8, built_ms: i64, picked: bool };
+    const DevProblem = struct { dir: []const u8, problem: []const u8 };
+    /// A dev folder and what's found in it.
+    const DevPlugin = struct { folder: []const u8, name: ?[]const u8, problem: ?[]const u8, copies: []const DevCopy, problems: []const DevProblem };
+    const DevPlugins = struct { plugins: []const DevPlugin, followed: []const core.dev_plugins.Followed, choices: []const core.dev_plugins.Choice };
 
     /// Makes the change, then lists them. Folders that are gone come off the lists.
     fn dev(self: *Call) !DevPlugins {
@@ -311,26 +315,37 @@ const Call = struct {
                 };
                 _ = try dp.add(arena, io, path, p.folder);
             },
-            .dev_set => {
-                const p = try self.params(struct { folder: []const u8, on: bool });
-                _ = try dp.setOn(arena, io, path, p.folder, p.on);
-            },
             .dev_remove => {
                 const p = try self.params(struct { folder: []const u8 });
                 _ = try dp.remove(arena, io, path, p.folder);
+            },
+            .mod_use => {
+                const p = try self.params(struct { id: []const u8, use: []const u8 });
+                try dp.setUse(arena, io, path, p.id, .parse(p.use));
             },
             else => {},
         }
         _ = try dp.prune(arena, io, path);
         const listed = try dp.list(arena, io, path);
         const plugins = try arena.alloc(DevPlugin, listed.len);
-        for (plugins, listed) |*out, l| out.* = .{
-            .folder = l.folder,
-            .name = l.name,
-            .problem = if (l.problem) |err| dp.describe(err) else null,
-            .on = l.on,
-        };
-        return .{ .plugins = plugins, .followed = try dp.followed(arena, io, try dp.load(arena, io, path)) };
+        var picked: std.ArrayList([]const u8) = .empty;
+        for (plugins, listed) |*out, l| {
+            const copies = try arena.alloc(DevCopy, l.copies.len);
+            for (copies, l.copies) |*c, from| {
+                c.* = .{ .id = from.id, .dir = from.dir, .built_ms = from.built_ms, .picked = from.picked };
+                if (from.picked) try picked.append(arena, from.dir);
+            }
+            const problems = try arena.alloc(DevProblem, l.problems.len);
+            for (problems, l.problems) |*p, from| p.* = .{ .dir = from.dir, .problem = dp.describe(from.err) };
+            out.* = .{
+                .folder = l.folder,
+                .name = l.name,
+                .problem = if (l.problem) |err| dp.describe(err) else null,
+                .copies = copies,
+                .problems = problems,
+            };
+        }
+        return .{ .plugins = plugins, .followed = try dp.followed(arena, io, picked.items), .choices = try dp.loadChoices(arena, io, path) };
     }
 
     fn watchOptions(self: *Call) ops.WatchOptions {

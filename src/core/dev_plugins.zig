@@ -1,13 +1,17 @@
-//! Plugins you're building, in `settings\dev_plugins.zon`. Disabled ones go in `dev_plugins_off.zon`.
+//! Plugins you're building. `settings\dev_plugins.zon` lists dev folders: a plugin's build, or any folder
+//! above some, which is searched for them. Which copy each plugin uses, a dev build or the installed one,
+//! is in `plugin_copies.zon` beside it. An older Wraith's `dev_plugins_off.zon` becomes "use installed".
 
 const std = @import("std");
 
 const Locations = @import("Locations.zig");
+const core_files = @import("files.zig");
 const manifest = @import("manifest.zig");
 const deps = @import("deps.zig");
 
 pub const file_name = "dev_plugins.zon";
 pub const off_file_name = "dev_plugins_off.zon";
+pub const copies_file_name = "plugin_copies.zon";
 
 pub fn pathAlloc(allocator: std.mem.Allocator, locations: Locations) ![]u8 {
     return std.fs.path.join(allocator, &.{ locations.root, "settings", file_name });
@@ -62,12 +66,28 @@ pub fn remove(arena: std.mem.Allocator, io: std.Io, path: []const u8, folder: []
     return try dropFrom(arena, io, path, folder) or was_off;
 }
 
-/// Moves it between the lists. False if it's on neither, or already that way.
+/// Has every plugin found in `folder` use its installed copy, or its newest dev build. False if it has none.
 pub fn setOn(arena: std.mem.Allocator, io: std.Io, path: []const u8, folder: []const u8, on: bool) !bool {
+    const found = try find(arena, io, &.{folder});
+    var any = false;
+    for (found.copies) |c| {
+        try setUse(arena, io, path, c.id, if (on) .newest else .installed);
+        any = true;
+    }
+    return any;
+}
+
+/// An older Wraith's switched off folders back on the list, their plugins using their installed copies.
+/// True if there were any.
+pub fn migrate(arena: std.mem.Allocator, io: std.Io, path: []const u8) !bool {
     const off_path = try offPathAlloc(arena, path);
-    const from, const to = if (on) .{ off_path, path } else .{ path, off_path };
-    if (!try dropFrom(arena, io, from, folder)) return false;
-    _ = try addTo(arena, io, to, folder);
+    const off = try load(arena, io, off_path);
+    if (off.len == 0) return false;
+    for (off) |folder| {
+        _ = try addTo(arena, io, path, folder);
+        _ = try setOn(arena, io, path, folder, false);
+    }
+    std.Io.Dir.cwd().deleteFile(io, off_path) catch {};
     return true;
 }
 
@@ -105,32 +125,234 @@ fn dropFrom(arena: std.mem.Allocator, io: std.Io, path: []const u8, folder: []co
     return true;
 }
 
-/// One on either list, as the CLI, the launcher and Settings show it.
+/// A dev folder as the CLI, the launcher and Settings show it.
 pub const Listed = struct {
     folder: []const u8,
-    /// Its plugin's id. Null if its wraith.json can't be read.
+    /// Its own plugin's id, when it's a plugin's folder rather than one above some. Null otherwise.
     name: ?[]const u8,
-    /// Why there's no name.
+    /// Why nothing was found in it, when that's so.
     problem: ?anyerror,
-    on: bool,
+    /// The builds found in it, `picked` saying which each plugin uses.
+    copies: []const Copy = &.{},
+    /// wraith.json files in it that couldn't be read.
+    problems: []const Problem = &.{},
 };
 
-/// The on ones first, in order, then the off ones.
+/// Each dev folder in order, with what's found in it.
 pub fn list(arena: std.mem.Allocator, io: std.Io, path: []const u8) ![]const Listed {
-    const on = try load(arena, io, path);
-    const off = try loadOff(arena, io, path);
+    _ = try migrate(arena, io, path);
+    const choices = try loadChoices(arena, io, path);
     var out: std.ArrayList(Listed) = .empty;
-    for ([_][]const []const u8{ on, off }, [_]bool{ true, false }) |folders, is_on| {
-        for (folders) |folder| {
-            // Back on with an older Wraith's `dev add`, so it's on
-            if (!is_on and indexOf(on, folder) != null) continue;
-            var l: Listed = .{ .folder = folder, .name = null, .problem = null, .on = is_on };
-            l.name = nameOf(arena, io, folder) catch |err| blk: {
-                l.problem = err;
-                break :blk null;
-            };
-            try out.append(arena, l);
-        }
+    for (try load(arena, io, path)) |folder| {
+        var l: Listed = .{ .folder = folder, .name = null, .problem = null };
+        l.name = nameOf(arena, io, folder) catch null;
+        const found = find(arena, io, &.{folder}) catch |err| blk: {
+            l.problem = err;
+            break :blk Found{};
+        };
+        const copies = try arena.dupe(Copy, found.copies);
+        markPicked(copies, choices);
+        l.copies = copies;
+        l.problems = found.problems;
+        if (l.problem == null and copies.len == 0) l.problem = if (isDir(io, folder)) error.NoManifest else error.FileNotFound;
+        try out.append(arena, l);
+    }
+    return out.items;
+}
+
+/// A build of a plugin found in the dev folders.
+pub const Copy = struct {
+    id: []const u8,
+    dir: []const u8,
+    /// When the newest file in it changed, in milliseconds since 1970, so the newest build can win.
+    built_ms: i64,
+    /// The dev folder it was found in.
+    folder: []const u8,
+    /// The one its plugin uses, once `markPicked` says.
+    picked: bool = false,
+};
+
+pub const Problem = struct { dir: []const u8, err: anyerror };
+
+pub const Found = struct {
+    copies: []const Copy = &.{},
+    problems: []const Problem = &.{},
+};
+
+/// Folders a search doesn't go into, being packages, caches or a version control's.
+const skipped = [_][]const u8{ ".git", ".hg", ".svn", "node_modules", ".zig-cache", "zig-pkg", "target", "obj", ".wraith", ".vs", ".vscode", ".idea" };
+
+/// How far below a dev folder a search goes.
+const max_depth = 8;
+
+/// Every plugin build in `folders` and below. A plugin's source folder gives way to a build of it inside
+/// it, like its `zig-out` or `dist`, since only a build loads. Projects aren't plugins, so they're left out.
+pub fn find(arena: std.mem.Allocator, io: std.Io, folders: []const []const u8) !Found {
+    if (core_files.around) |a| a.begin();
+    defer if (core_files.around) |a| a.end();
+    var copies: std.ArrayList(Copy) = .empty;
+    var problems: std.ArrayList(Problem) = .empty;
+    for (folders) |folder| {
+        if (!isDir(io, folder)) return error.FileNotFound;
+        try search(arena, io, folder, folder, 0, &copies, &problems);
+    }
+    // Inside a copy of the same plugin means it's that one's build
+    var kept: std.ArrayList(Copy) = .empty;
+    for (copies.items) |c| {
+        const outer = for (copies.items) |other| {
+            if (other.dir.ptr != c.dir.ptr and std.mem.eql(u8, other.id, c.id) and inside(other.dir, c.dir)) break true;
+        } else false;
+        if (!outer) try kept.append(arena, c);
+    }
+    return .{ .copies = kept.items, .problems = problems.items };
+}
+
+fn search(arena: std.mem.Allocator, io: std.Io, folder: []const u8, path: []const u8, depth: usize, copies: *std.ArrayList(Copy), problems: *std.ArrayList(Problem)) !void {
+    if (readManifest(arena, io, path)) |m| {
+        if (m.kind != .project) try copies.append(arena, .{ .id = m.id, .dir = path, .built_ms = builtAt(io, path), .folder = folder });
+    } else |err| if (err != error.NoManifest) try problems.append(arena, .{ .dir = path, .err = err });
+    if (depth == max_depth) return;
+    var dir = std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .directory or isSkipped(e.name)) continue;
+        try search(arena, io, folder, try std.fs.path.join(arena, &.{ path, e.name }), depth + 1, copies, problems);
+    }
+}
+
+fn isSkipped(name: []const u8) bool {
+    for (skipped) |s| if (std.ascii.eqlIgnoreCase(name, s)) return true;
+    return false;
+}
+
+/// Whether `child` is below `parent`.
+fn inside(child: []const u8, parent: []const u8) bool {
+    const p = trim(parent);
+    return child.len > p.len and std.ascii.eqlIgnoreCase(child[0..p.len], p) and (child[p.len] == '\\' or child[p.len] == '/');
+}
+
+/// When the newest file in `path` changed, in milliseconds since 1970, like a build finishing. 0 if it can't be read.
+pub fn builtAt(io: std.Io, path: []const u8) i64 {
+    var dir = std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var newest: i64 = 0;
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file) continue;
+        const st = dir.statFile(io, e.name, .{}) catch continue;
+        newest = @max(newest, st.mtime.toMilliseconds());
+    }
+    return newest;
+}
+
+const Read = struct { id: []const u8, kind: @FieldType(manifest.Manifest, "kind") };
+
+fn readManifest(arena: std.mem.Allocator, io: std.Io, folder: []const u8) !Read {
+    const path = try std.fs.path.join(arena, &.{ folder, manifest.file_name });
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 10)) catch |err| switch (err) {
+        error.FileNotFound => return error.NoManifest,
+        else => return err,
+    };
+    const m = manifest.parse(arena, text, null) catch return error.BadManifest;
+    return .{ .id = m.id, .kind = m.kind };
+}
+
+// Which copy each plugin uses
+
+/// Which of a plugin's copies loads.
+pub const Use = union(enum) {
+    installed,
+    /// Its newest dev build, or the installed one without any. What's used when nothing's chosen.
+    newest,
+    /// That dev build, or its newest if that one's gone.
+    folder: []const u8,
+
+    pub fn parse(t: []const u8) Use {
+        if (std.mem.eql(u8, t, "installed")) return .installed;
+        if (t.len == 0 or std.mem.eql(u8, t, "dev")) return .newest;
+        return .{ .folder = t };
+    }
+
+    pub fn text(u: Use) []const u8 {
+        return switch (u) {
+            .installed => "installed",
+            .newest => "dev",
+            .folder => |f| f,
+        };
+    }
+};
+
+pub const Choice = struct { id: []const u8, use: []const u8 };
+
+pub fn choicesPathAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    const dir = std.fs.path.dirname(path) orelse return allocator.dupe(u8, copies_file_name);
+    return std.fs.path.join(allocator, &.{ dir, copies_file_name });
+}
+
+pub fn loadChoices(arena: std.mem.Allocator, io: std.Io, path: []const u8) ![]const Choice {
+    const choices_path = try choicesPathAlloc(arena, path);
+    const source = std.Io.Dir.cwd().readFileAllocOptions(io, choices_path, arena, .limited(1 << 20), .of(u8), 0) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice([]const Choice, .{ .gpa = arena, .arena = arena, .source = source, .diagnostics = &diagnostics }) catch {
+        @import("log.zig").scoped(.wraith_core).err("{f}", .{diagnostics.fmt(choices_path)});
+        return error.InvalidDevPlugins;
+    };
+}
+
+pub fn useOf(choices: []const Choice, id: []const u8) Use {
+    for (choices) |c| if (std.mem.eql(u8, c.id, id)) return .parse(c.use);
+    return .newest;
+}
+
+/// Which copy `id` uses. `.newest` is the default, so it isn't kept.
+pub fn setUse(arena: std.mem.Allocator, io: std.Io, path: []const u8, id: []const u8, use: Use) !void {
+    const old = try loadChoices(arena, io, path);
+    var out: std.ArrayList(Choice) = .empty;
+    for (old) |c| if (!std.mem.eql(u8, c.id, id)) try out.append(arena, c);
+    if (use != .newest) try out.append(arena, .{ .id = id, .use = use.text() });
+    var text: std.Io.Writer.Allocating = .init(arena);
+    try std.zon.stringify.serialize(out.items, .{}, &text.writer);
+    try text.writer.writeByte('\n');
+    const choices_path = try choicesPathAlloc(arena, path);
+    if (std.fs.path.dirname(choices_path)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = choices_path, .data = text.written() });
+}
+
+/// The dev build of `id` that `use` loads, or null for the installed one.
+pub fn pick(copies: []const Copy, id: []const u8, use: Use) ?*const Copy {
+    if (use == .installed) return null;
+    var newest: ?*const Copy = null;
+    for (copies) |*c| {
+        if (!std.mem.eql(u8, c.id, id)) continue;
+        if (use == .folder and std.ascii.eqlIgnoreCase(trim(c.dir), trim(use.folder))) return c;
+        if (newest == null or c.built_ms > newest.?.built_ms) newest = c;
+    }
+    return newest;
+}
+
+/// Sets `picked` on each plugin's copy that loads.
+pub fn markPicked(copies: []Copy, choices: []const Choice) void {
+    for (copies) |*c| {
+        const used = pick(copies, c.id, useOf(choices, c.id)) orelse continue;
+        c.picked = used == c;
+    }
+}
+
+/// Every plugin found in `folders` once, with the dev build it loads, leaving out those using their
+/// installed copy. What the loader loads from.
+pub fn chosen(arena: std.mem.Allocator, found: Found, choices: []const Choice) ![]const Copy {
+    var out: std.ArrayList(Copy) = .empty;
+    for (found.copies) |c| {
+        const already = for (out.items) |o| {
+            if (std.mem.eql(u8, o.id, c.id)) break true;
+        } else false;
+        if (already) continue;
+        const copy = pick(found.copies, c.id, useOf(choices, c.id)) orelse continue;
+        try out.append(arena, copy.*);
     }
     return out.items;
 }
@@ -316,16 +538,24 @@ const tests = struct {
         try testing.expectEqualStrings("D:\\other", left[0]);
     }
 
-    test "switched off, back on and gone" {
+    fn writePlugin(dir: std.Io.Dir, sub: []const u8, id: []const u8) !void {
+        const io = testing.io;
+        try dir.createDirPath(io, sub);
+        var buf: [256]u8 = undefined;
+        const at = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ sub, manifest.file_name });
+        var text: [128]u8 = undefined;
+        try dir.writeFile(io, .{ .sub_path = at, .data = try std.fmt.bufPrint(&text, "{{ \"id\": \"{s}\", \"provider\": \"native\" }}", .{id}) });
+    }
+
+    test "a folder's plugins switched to their installed copies and back, and an older Wraith's off list" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const io = testing.io;
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
-        try tmp.dir.createDirPath(io, "kai");
+        try writePlugin(tmp.dir, "kai", "kai");
         try tmp.dir.createDirPath(io, "other");
-        try tmp.dir.writeFile(io, .{ .sub_path = "kai/" ++ manifest.file_name, .data = "{ \"id\": \"kai\", \"provider\": \"native\" }" });
         const root = try tmp.dir.realPathFileAlloc(io, ".", a);
         const path = try std.fs.path.join(a, &.{ root, "settings", file_name });
         const kai = try std.fs.path.join(a, &.{ root, "kai" });
@@ -333,29 +563,72 @@ const tests = struct {
         const gone = try std.fs.path.join(a, &.{ root, "gone" });
         for ([_][]const u8{ kai, other, gone }) |f| _ = try add(a, io, path, f);
 
-        // Off leaves the loaded list but stays listed
+        // Off has its plugin use the installed copy, but the folder stays
         try testing.expect(try setOn(a, io, path, kai, false));
-        try testing.expect(!try setOn(a, io, path, kai, false));
-        try testing.expectEqual(2, (try load(a, io, path)).len);
+        try testing.expectEqual(Use.installed, useOf(try loadChoices(a, io, path), "kai"));
+        try testing.expect(!try setOn(a, io, path, other, false));
         const listed = try list(a, io, path);
         try testing.expectEqual(3, listed.len);
-        try testing.expectEqualStrings(kai, listed[2].folder);
-        try testing.expectEqualStrings("kai", listed[2].name.?);
-        try testing.expect(!listed[2].on);
-        try testing.expectEqual(error.NoManifest, listed[0].problem.?);
+        try testing.expectEqualStrings("kai", listed[0].name.?);
+        try testing.expect(!listed[0].copies[0].picked);
+        try testing.expectEqual(error.NoManifest, listed[1].problem.?);
+        try testing.expectEqual(error.FileNotFound, listed[2].problem.?);
+        try testing.expect(try setOn(a, io, path, kai, true));
+        try testing.expect(useOf(try loadChoices(a, io, path), "kai") == .newest);
 
-        // Adding it again turns it back on
-        try testing.expect(try add(a, io, path, kai));
+        // An older Wraith's switched off folder comes back on, using the installed copy
+        _ = try remove(a, io, path, kai);
+        try save(a, io, try offPathAlloc(a, path), &.{kai});
+        try testing.expect(try migrate(a, io, path));
+        try testing.expect(indexOf(try load(a, io, path), kai) != null);
         try testing.expectEqual(0, (try loadOff(a, io, path)).len);
+        try testing.expectEqual(Use.installed, useOf(try loadChoices(a, io, path), "kai"));
 
-        try testing.expect(try setOn(a, io, path, other, false));
         try testing.expect(try prune(a, io, path));
-        try testing.expect(!try prune(a, io, path));
         try testing.expectEqual(2, (try list(a, io, path)).len);
+    }
 
-        try testing.expect(try remove(a, io, path, other));
-        try testing.expect(!try remove(a, io, path, other));
-        try testing.expectEqual(1, (try list(a, io, path)).len);
+    test "searched for builds: a source folder gives way to its build, and the newest or chosen one loads" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const io = testing.io;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        // A source folder with two builds, another plugin, and one in what's skipped
+        try writePlugin(tmp.dir, "kai", "kai");
+        try writePlugin(tmp.dir, "kai/zig-out/plugins/kai", "kai");
+        try writePlugin(tmp.dir, "kai/dist", "kai");
+        try writePlugin(tmp.dir, "games/mira", "mira");
+        try writePlugin(tmp.dir, "games/mira/node_modules/dep", "dep");
+        try tmp.dir.createDirPath(io, "broken");
+        try tmp.dir.writeFile(io, .{ .sub_path = "broken/" ++ manifest.file_name, .data = "{ not json" });
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        const path = try std.fs.path.join(a, &.{ root, "settings", file_name });
+
+        const found = try find(a, io, &.{root});
+        try testing.expectEqual(3, found.copies.len);
+        try testing.expectEqual(1, found.problems.len);
+        for (found.copies) |c| try testing.expect(!std.mem.endsWith(u8, c.dir, "kai") or std.mem.indexOf(u8, c.dir, "zig-out") != null);
+
+        // Newest by default, unless one's chosen, and none for the installed copy
+        const copies = try a.dupe(Copy, found.copies);
+        for (copies) |*c| if (std.mem.indexOf(u8, c.dir, "dist") != null) {
+            c.built_ms = 2;
+        } else {
+            c.built_ms = 1;
+        };
+        try testing.expect(std.mem.indexOf(u8, pick(copies, "kai", .newest).?.dir, "dist") != null);
+        const zig_out = try std.fs.path.join(a, &.{ root, "kai", "zig-out", "plugins", "kai" });
+        try setUse(a, io, path, "kai", .{ .folder = zig_out });
+        const choices = try loadChoices(a, io, path);
+        try testing.expectEqualStrings(zig_out, pick(copies, "kai", useOf(choices, "kai")).?.dir);
+        try testing.expectEqual(null, pick(copies, "kai", .installed));
+        markPicked(copies, choices);
+        var picked: usize = 0;
+        for (copies) |c| picked += @intFromBool(c.picked);
+        try testing.expectEqual(2, picked);
+        try testing.expectEqual(2, (try chosen(a, .{ .copies = copies }, choices)).len);
     }
 
     test "folder plugin name" {

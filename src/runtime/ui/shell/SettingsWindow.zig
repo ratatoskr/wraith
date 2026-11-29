@@ -646,17 +646,16 @@ fn keyRow(self: *SettingsWindow, shell: *Shell, s: *Setting, current: ?Keys) voi
 /// Folders Wraith loads plugins from while you build them. Changes take effect right away.
 fn drawDevPlugins(shell: *Shell) void {
     const io = shell.options.io orelse return;
+    const amber: ui.Color = .{ 1, 0.75, 0.3, 1 };
     ui.spacing();
     {
         const bold = ui.bold();
         defer bold.end();
         ui.alignTextToFramePadding();
-        ui.text("Dev plugins", .{});
+        ui.text("Dev folders", .{});
     }
-    var remove_buf: [512]u8 = undefined;
+    const a = shell.frame.allocator();
     var remove: ?[]const u8 = null;
-    var switch_buf: [512]u8 = undefined;
-    var switched: ?struct { folder: []const u8, on: bool } = null;
     {
         const v = shell.dev_plugins.view(io);
         defer v.end();
@@ -668,55 +667,50 @@ fn drawDevPlugins(shell: *Shell) void {
         for (v.entries(), 0..) |e, i| {
             const scope = ui.id(i);
             defer scope.end();
-            if (ui.iconButton(icons.x ++ "##remove", "Stop loading it from here")) {
-                const n = @min(e.folder.len, remove_buf.len);
-                @memcpy(remove_buf[0..n], e.folder[0..n]);
-                remove = remove_buf[0..n];
-            }
-            ui.sameLine();
-            var on = e.on;
-            if (ui.checkbox("##on", &on)) {
-                const n = @min(e.folder.len, switch_buf.len);
-                @memcpy(switch_buf[0..n], e.folder[0..n]);
-                switched = .{ .folder = switch_buf[0..n], .on = on };
-            }
-            if (e.on) ui.tooltip("Loaded. Untick to skip it for now", .{}) else ui.tooltip("Skipped for now. Tick to load it again", .{});
+            if (ui.iconButton(icons.x ++ "##remove", "Stop loading plugins from here")) remove = a.dupe(u8, e.folder) catch null;
             ui.sameLine();
             ui.alignTextToFramePadding();
-            if (e.name) |id| {
-                if (e.on) ui.text("{s}", .{id}) else ui.textDisabled("{s}", .{id});
-                ui.sameLine();
-                ui.textDisabled("{s}", .{e.folder});
-            } else {
-                ui.textColored(.{ 1, 0.75, 0.3, 1 }, "{s}  {s}", .{ icons.triangle_alert, e.folder });
-                ui.tooltip("No usable wraith.json: {s}", .{core.dev_plugins.describe(e.problem orelse error.NoManifest)});
+            if (e.problem) |err| {
+                ui.textColored(amber, "{s}  {s}", .{ icons.triangle_alert, e.folder });
+                ui.tooltip("{s}", .{core.dev_plugins.describe(err)});
+            } else ui.text("{s}", .{e.folder});
+            ui.indent(ui.scaled(28));
+            defer ui.unindent(ui.scaled(28));
+            for (e.copies) |copy| {
+                const under = if (copy.dir.len > e.folder.len and std.ascii.startsWithIgnoreCase(copy.dir, e.folder)) std.mem.trimStart(u8, copy.dir[e.folder.len..], "\\/") else copy.dir;
+                if (copy.picked) {
+                    ui.text("{s}", .{copy.id});
+                    ui.sameLine();
+                    ui.textDisabled("{s}", .{if (under.len > 0) under else "here"});
+                } else {
+                    ui.textDisabled("{s}  {s}  (not the one it loads)", .{ copy.id, if (under.len > 0) under else "here" });
+                    ui.tooltip("Another build, or it loads its installed copy. Pick which in Mods", .{});
+                }
+            }
+            for (e.problems) |problem| {
+                ui.textColored(amber, "{s}  {s}", .{ icons.triangle_alert, problem.dir });
+                ui.tooltip("Its wraith.json can't be read: {s}", .{core.dev_plugins.describe(problem.err)});
             }
         }
         if (v.problem().len > 0) ui.textColored(.{ 1, 0.5, 0.5, 1 }, "{s}", .{v.problem()});
     }
     if (remove) |folder| shell.dev_plugins.remove(shell, folder);
-    if (switched) |s| shell.dev_plugins.setOn(shell, s.folder, s.on);
     {
         const off = ui.disabled(shell.dev_plugins.isBusy());
         defer off.end();
-        if (ui.button(icons.folder_plus ++ "  Add plugin folder")) addDevPlugin(shell);
+        if (ui.button(icons.folder_plus ++ "  Add a folder")) addDevPlugin(shell);
     }
-    helpText("Plugins you're building. Wraith loads them from these folders instead of installed copies. Pick a plugin's wraith.json. Changes take effect right away.", false, .global);
+    helpText("Plugins you're building: a plugin's build folder, or any folder above some, which is searched for them. Each plugin loads its newest build here over its installed copy, unless you pick another in Mods. Changes take effect right away.", false, .global);
 }
 
 fn addDevPlugin(shell: *Shell) void {
-    const picked = tuft_window.pickFile(shell.allocator, .{
-        .mode = .open,
+    const picked = tuft_window.pickFolder(shell.allocator, .{
         .owner = Workbench.dialogOwner(shell.workbench),
         .alive = Workbench.dialogAlive(shell.workbench),
-        .title = "Pick a plugin's wraith.json",
-        .kind = "Plugin manifest",
-        .extension = ".json",
-        .file_name = core.manifest.file_name,
-    }) catch |err| return log.warn("Couldn't show the file dialog: {t}", .{err});
-    const path = picked orelse return;
-    defer shell.allocator.free(path);
-    const folder = std.fs.path.dirname(path) orelse return;
+        .title = "Pick a plugin's folder, or one above some",
+    }) catch |err| return log.warn("Couldn't show the folder dialog: {t}", .{err});
+    const folder = picked orelse return;
+    defer shell.allocator.free(folder);
     shell.dev_plugins.add(shell, folder);
 }
 

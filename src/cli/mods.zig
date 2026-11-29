@@ -22,6 +22,8 @@ pub const usage =
     \\                                       and take out any the hub pulled; only those that
     \\                                       load in the game, if given
     \\  mods remove <id>                     take one out (only one installed from the hub)
+    \\  mods use <id> installed|dev|<folder> which copy it loads: the installed one, its newest dev
+    \\                                       build, or that build
 ;
 
 pub const Setup = struct {
@@ -159,7 +161,7 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
     const arena = arena_state.allocator();
 
     const first = args.next();
-    const Sub = enum { install, update, remove };
+    const Sub = enum { install, update, remove, use };
     const sub = (if (first) |f| std.meta.stringToEnum(Sub, f) else null) orelse return list(ctx, arena, first);
     switch (sub) {
         .install => {
@@ -187,8 +189,45 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
             };
             remove(ctx, arena, id) catch return 2;
         },
+        .use => {
+            const id = args.next() orelse {
+                log.err("Which mod? Usage: wraith mods use <id> installed|dev|<folder>", .{});
+                return 1;
+            };
+            const which = args.next() orelse {
+                log.err("Which copy? Usage: wraith mods use <id> installed|dev|<folder>", .{});
+                return 1;
+            };
+            useCopy(ctx, arena, id, which) catch return 2;
+        },
     }
     return 0;
+}
+
+/// Which copy `id` loads. A folder has to be one of its builds in the dev folders.
+pub fn useCopy(ctx: ops.Context, arena: std.mem.Allocator, id: []const u8, which: []const u8) !void {
+    const dp = core.dev_plugins;
+    const path = try dp.pathAlloc(arena, try ops.locations(arena));
+    var use = dp.Use.parse(which);
+    if (use == .folder) {
+        const cwd = try std.Io.Dir.cwd().realPathFileAlloc(ctx.io, ".", arena);
+        const folder = try std.fs.path.resolve(arena, &.{ cwd, which });
+        const found = try dp.find(arena, ctx.io, try dp.load(arena, ctx.io, path));
+        const known = for (found.copies) |c| {
+            if (std.mem.eql(u8, c.id, id) and std.ascii.eqlIgnoreCase(c.dir, folder)) break true;
+        } else false;
+        if (!known) {
+            log.err("{s} isn't a build of {s} in the dev folders (see wraith dev list)", .{ folder, id });
+            return error.NotABuild;
+        }
+        use = .{ .folder = folder };
+    }
+    try dp.setUse(arena, ctx.io, path, id, use);
+    log.printLn("{s} loads {s}", .{ id, switch (use) {
+        .installed => "its installed copy",
+        .newest => "its newest dev build",
+        .folder => |f| f,
+    } });
 }
 
 fn list(ctx: ops.Context, arena: std.mem.Allocator, game_arg: ?[]const u8) !u8 {

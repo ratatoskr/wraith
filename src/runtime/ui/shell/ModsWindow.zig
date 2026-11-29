@@ -35,9 +35,12 @@ plugins: std.ArrayList(Info) = .empty,
 mods_dir: Text(260) = .{},
 /// What `collect` gives, kept so it doesn't allocate every frame.
 rows: std.ArrayList(Row) = .empty,
+/// Beside `plugins`, which load here anyway though they're for another game.
+forced: std.ArrayList(bool) = .empty,
 work: Work = .{},
 
-pub const Section = enum { installed, dev, browse, updates };
+/// Plugins for other games are kept out of the rest, in a section of their own.
+pub const Section = enum { installed, dev, browse, updates, other };
 
 const sidebar_width = 170;
 const footer_height = 36;
@@ -56,6 +59,8 @@ const Row = struct {
     dev: bool = false,
     /// Its copy in the mods folder. A dev plugin is loaded over it.
     folder: ?*const Folder = null,
+    /// Loaded here anyway, though it's for another game.
+    forced: bool = false,
 
     fn title(self: Row) []const u8 {
         if (self.plugin) |p| if (p.about.title.len() > 0) return p.about.title.get();
@@ -109,6 +114,18 @@ const Row = struct {
         return if (self.listed) |l| l.essential else false;
     }
 
+    /// Made for other games, so it doesn't load here unless asked to.
+    fn forOtherGame(self: Row) bool {
+        if (self.forced) return false;
+        if (self.plugin) |p| {
+            if (p.state != .unsupported) return false;
+            const err = p.last_error orelse return false;
+            return err == error.UnsupportedGame;
+        }
+        const l = self.listed orelse return false;
+        return !l.any_game and l.games.len == 0;
+    }
+
     fn matches(self: Row, query: []const u8) bool {
         if (query.len == 0) return true;
         for ([_][]const u8{ self.id, self.title(), self.summary(), self.author() }) |s| {
@@ -134,6 +151,7 @@ pub fn deinit(self: *ModsWindow, io: ?std.Io) void {
     self.work = .{};
     self.plugins.deinit(self.shell.allocator);
     self.rows.deinit(self.shell.allocator);
+    self.forced.deinit(self.shell.allocator);
 }
 
 pub fn draw(self: *ModsWindow) void {
@@ -158,8 +176,10 @@ pub fn draw(self: *ModsWindow) void {
     const updates_n = updates.len;
     const dev_n = self.collect(.dev, "").len;
     const browse_n = self.collect(.browse, "").len;
+    const other_n = self.collect(.other, "").len;
     if (self.section == .updates and updates_n == 0) self.section = .installed;
     if (self.section == .dev and dev_n == 0) self.section = .installed;
+    if (self.section == .other and other_n == 0) self.section = .installed;
 
     const body_height = -ui.scaled(footer_height);
     if (ui.child("##sections", .{ ui.scaled(sidebar_width), body_height }, .{ .border = true })) |side| {
@@ -169,6 +189,11 @@ pub fn draw(self: *ModsWindow) void {
         if (dev_n > 0 and ui.selectable(label(&buf, "Dev ({d})", .{dev_n}), self.section == .dev)) self.section = .dev;
         if (ui.selectable(label(&buf, "Browse ({d})", .{browse_n}), self.section == .browse)) self.section = .browse;
         if (updates_n > 0 and ui.selectable(label(&buf, "Updates ({d})", .{updates_n}), self.section == .updates)) self.section = .updates;
+        if (other_n > 0) {
+            ui.separator();
+            if (ui.selectable(label(&buf, "Other games ({d})", .{other_n}), self.section == .other)) self.section = .other;
+            ui.tooltip("Made for other games, so they don't load here. Each can be loaded anyway", .{});
+        }
     }
     ui.sameLine();
     if (ui.child("##mods", .{ 0, body_height }, .{})) |list| {
@@ -191,6 +216,8 @@ pub fn snapshot(self: *ModsWindow, shell: *Shell) void {
     defer shell.releaseLoader();
     loader.listInto(shell.allocator, &self.plugins);
     self.mods_dir.set(loader.plugins_dir);
+    self.forced.resize(shell.allocator, self.plugins.items.len) catch return self.forced.clearRetainingCapacity();
+    for (self.plugins.items, self.forced.items) |*p, *f| f.* = loader.isForced(p.name.get());
 }
 
 fn findPlugin(self: *ModsWindow, id: []const u8) ?*const Info {
@@ -203,15 +230,17 @@ pub fn collect(self: *ModsWindow, section: Section, query: []const u8) []const R
     self.rows.clearRetainingCapacity();
     const listing = self.work.listing;
     switch (section) {
-        .installed, .updates, .dev => {
-            for (self.plugins.items) |*p| {
+        .installed, .updates, .dev, .other => {
+            for (self.plugins.items, 0..) |*p, i| {
                 var row: Row = .{
                     .id = p.name.get(),
                     .plugin = p,
                     .listed = if (listing) |l| l.find(p.name.get()) else null,
                     .dev = !std.mem.startsWith(u8, p.source_dir.get(), self.mods_dir.get()),
+                    .forced = i < self.forced.items.len and self.forced.items[i],
                 };
-                if (row.dev != (section == .dev)) continue;
+                if (row.forOtherGame() != (section == .other)) continue;
+                if (section != .other and row.dev != (section == .dev)) continue;
                 row.folder = self.work.folder(row.id);
                 if (section == .updates and !row.hasUpdate()) continue;
                 if (row.matches(query)) {
@@ -222,6 +251,7 @@ pub fn collect(self: *ModsWindow, section: Section, query: []const u8) []const R
             if (section != .dev) if (listing) |l| for (l.mods) |*m| {
                 if (m.installed == null or self.findPlugin(m.id) != null) continue;
                 const row: Row = .{ .id = m.id, .listed = m };
+                if (row.forOtherGame() != (section == .other)) continue;
                 if (section == .updates and !row.hasUpdate()) continue;
                 if (row.matches(query)) {
                     self.rows.append(self.shell.allocator, row) catch break;
@@ -232,6 +262,7 @@ pub fn collect(self: *ModsWindow, section: Section, query: []const u8) []const R
             // They come with the mods that need them
             if (m.library or m.installed != null or self.findPlugin(m.id) != null) continue;
             const row: Row = .{ .id = m.id, .listed = m };
+            if (row.forOtherGame()) continue;
             if (row.matches(query)) {
                 self.rows.append(self.shell.allocator, row) catch break;
             }
@@ -262,6 +293,7 @@ fn drawRows(self: *ModsWindow, shell: *Shell, query: []const u8) void {
             .dev => ui.textDisabled("No dev plugins. Add their folders in Settings, under Developer.", .{}),
             .browse => ui.textDisabled("Nothing more on the hub for this game yet.", .{}),
             .updates => ui.textDisabled("Everything's up to date.", .{}),
+            .other => ui.textDisabled("Nothing installed is made for another game.", .{}),
         }
         if (self.work.hub_problem.message().len > 0) ui.textColored(red, "{s}", .{self.work.hub_problem.message()});
         return;
@@ -306,6 +338,7 @@ fn drawTags(row: Row) void {
     if (row.isNative()) tag(blue, "Native");
     if (row.isProject()) tag(blue, "Project");
     if (row.dev) tag(blue, "Dev");
+    if (row.forced) tag(amber, "Loaded anyway");
     if (row.over()) |o| {
         var buf: [64]u8 = undefined;
         tag(amber, std.fmt.bufPrint(&buf, "Over installed {s}", .{if (o.version.len > 0) o.version else "copy"}) catch "Over installed copy");
@@ -340,7 +373,8 @@ fn drawDetails(self: *ModsWindow, shell: *Shell, row: Row) void {
     ui.textDisabled("{s}", .{row.id});
     if (row.plugin) |p| {
         if (row.dev) ui.textDisabled("Dev plugin, from {s}", .{p.source_dir.get()});
-        if (row.over()) |o| ui.textColored(amber, "Loaded instead of the installed copy{s}{s}. Stop loading from here to go back to it.", .{ if (o.version.len > 0) ", " else "", o.version });
+        if (row.over()) |o| ui.textColored(amber, "Loaded instead of the installed copy{s}{s}", .{ if (o.version.len > 0) ", " else "", o.version });
+        if (row.forced) ui.textColored(amber, "Made for {s}, but loaded here anyway", .{p.about.games.get()});
         if (p.about.games.len() > 0) ui.textDisabled("For {s}", .{p.about.games.get()});
         if (p.about.permissions.len() > 0) ui.textWrapped("Can use {s}", .{p.about.permissions.get()});
         if (p.last_error) |err| {
@@ -362,6 +396,16 @@ fn drawDetails(self: *ModsWindow, shell: *Shell, row: Row) void {
     defer off.end();
     const id = row.id;
     var buf: [96]u8 = undefined;
+    self.drawCopies(shell, row);
+    if (row.plugin != null and row.forOtherGame()) {
+        if (ui.button(icons.power ++ "  Load anyway")) self.startOn(shell, .force, id);
+        ui.tooltip("It's made for another game, so it may not work here. Kept for this game till you stop it", .{});
+        ui.sameLine();
+    }
+    if (row.forced) {
+        if (ui.button(icons.x ++ "  Stop loading it here")) self.startOn(shell, .unforce, id);
+        ui.sameLine();
+    }
     // A dev one's hub buttons would go to the installed copy under it
     if (!row.dev) if (row.listed) |l| {
         if (l.installed == null and l.latest != null) {
@@ -389,8 +433,6 @@ fn drawDetails(self: *ModsWindow, shell: *Shell, row: Row) void {
         else => {},
     };
     if (row.dev) {
-        if (row.plugin) |p| if (ui.button(icons.x ++ "  Stop loading from here")) shell.dev_plugins.remove(shell, p.source_dir.get());
-        ui.sameLine();
         if (row.fromHub()) {
             if (ui.button(icons.trash_2 ++ "  Uninstall the installed copy")) self.startOn(shell, .remove, id);
             ui.sameLine();
@@ -400,6 +442,57 @@ fn drawDetails(self: *ModsWindow, shell: *Shell, row: Row) void {
         ui.sameLine();
     }
     ui.newLine();
+}
+
+/// Which copy it loads from: installed, its newest dev build, or one of them.
+fn drawCopies(self: *ModsWindow, shell: *Shell, row: Row) void {
+    const loader = shell.acquireLoader() orelse return;
+    defer shell.releaseLoader();
+    const a = shell.frame.allocator();
+    const Gather = struct {
+        a: std.mem.Allocator,
+        dirs: std.ArrayList([]const u8) = .empty,
+        built: std.ArrayList(i64) = .empty,
+
+        fn add(g: *@This(), c: *const PluginLoader.DevCopy) void {
+            g.dirs.append(g.a, g.a.dupe(u8, c.dir) catch return) catch return;
+            g.built.append(g.a, c.built_ms) catch return;
+        }
+    };
+    var gather: Gather = .{ .a = a };
+    loader.visitDevCopies(row.id, &gather, Gather.add);
+    if (gather.dirs.items.len == 0) return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const use = loader.devUse(row.id, &buf);
+
+    var labels: std.ArrayList([:0]const u8) = .empty;
+    labels.append(a, if (row.folder != null) "The installed copy" else "The installed copy (there isn't one)") catch return;
+    labels.append(a, "Its newest dev build") catch return;
+    const now_ms = std.Io.Clock.real.now(shell.options.io orelse return).toMilliseconds();
+    for (gather.dirs.items, gather.built.items) |dir, built| {
+        const ago = @divTrunc(@max(now_ms - built, 0), std.time.ms_per_min);
+        labels.append(a, std.fmt.allocPrintSentinel(a, "{s}  (built {d} min ago)", .{ dir, ago }, 0) catch return) catch return;
+    }
+    var current: usize = switch (use) {
+        .installed => 0,
+        .newest => 1,
+        .folder => |f| for (gather.dirs.items, 0..) |dir, i| {
+            if (std.ascii.eqlIgnoreCase(dir, f)) break i + 2;
+        } else 1,
+    };
+    const before = current;
+    ui.alignTextToFramePadding();
+    ui.text("Loads", .{});
+    ui.sameLine();
+    ui.setNextItemWidth(ui.fill);
+    if (ui.combo("##copy", &current, labels.items) and current != before) {
+        const chosen: PluginLoader.Use = switch (current) {
+            0 => .installed,
+            1 => .newest,
+            else => .{ .folder = gather.dirs.items[current - 2] },
+        };
+        self.startCopy(shell, row.id, chosen);
+    }
 }
 
 fn drawFooter(self: *ModsWindow, shell: *Shell, updates: usize) void {
@@ -481,11 +574,13 @@ fn readFolders(a: std.mem.Allocator, io: std.Io, mods_dir: []const u8) ![]const 
     return out.items;
 }
 
-const Kind = enum { refresh, install, remove, update, update_all, load, unload, reload, essentials };
+const Kind = enum { refresh, install, remove, update, update_all, load, unload, reload, essentials, use_copy, force, unforce };
 
 const Op = struct {
     kind: Kind,
     id: Text(64) = .{},
+    /// For `use_copy`, `Use.text`. Owned, freed by the worker.
+    use: []u8 = &.{},
 };
 
 fn start(self: *ModsWindow, shell: *Shell, kind: Kind) void {
@@ -503,12 +598,21 @@ pub fn startOn(self: *ModsWindow, shell: *Shell, kind: Kind, id: []const u8) voi
     self.begin(shell, op);
 }
 
+/// Has `id` load from another copy.
+fn startCopy(self: *ModsWindow, shell: *Shell, id: []const u8, use: PluginLoader.Use) void {
+    var op: Op = .{ .kind = .use_copy };
+    op.id.set(id);
+    op.use = shell.allocator.dupe(u8, use.text()) catch return;
+    self.begin(shell, op);
+}
+
 /// One at a time. Another while one's going is dropped.
 fn begin(self: *ModsWindow, shell: *Shell, op: Op) void {
-    const io = shell.options.io orelse return;
-    if (self.work.busy.swap(true, .acq_rel)) return;
+    const io = shell.options.io orelse return shell.allocator.free(op.use);
+    if (self.work.busy.swap(true, .acq_rel)) return shell.allocator.free(op.use);
     self.work.group.concurrent(io, run, .{ self, shell, io, op }) catch {
         self.work.busy.store(false, .release);
+        shell.allocator.free(op.use);
     };
 }
 
@@ -527,6 +631,7 @@ fn failed(self: *ModsWindow, io: std.Io, comptime fmt: []const u8, args: anytype
 
 fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
     defer self.work.busy.store(false, .release);
+    defer shell.allocator.free(op.use);
     const loader = shell.acquireLoader() orelse return;
     defer shell.releaseLoader();
     defer self.doneDoing(io);
@@ -552,6 +657,18 @@ fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
         .refresh => {
             self.setDoing(io, "Checking the hub...", .{});
             rescan(loader);
+        },
+        .use_copy => {
+            self.setDoing(io, "Switching {s} to another copy...", .{id});
+            const job = loader.useCopy(id, .parse(op.use)) catch |err| return self.failed(io, "Couldn't switch {s}: {t}", .{ id, err });
+            return job.wait() catch |err| self.failed(io, "Couldn't switch {s}: {t}", .{ id, err });
+        },
+        .force, .unforce => {
+            const on = op.kind == .force;
+            self.setDoing(io, "{s} {s}...", .{ if (on) "Loading" else "Unloading", id });
+            shell.setPluginForced(id, on);
+            const job = loader.setForced(id, on) catch |err| return self.failed(io, "Couldn't change {s}: {t}", .{ id, err });
+            return job.wait() catch |err| self.failed(io, "Couldn't load {s} here: {t}", .{ id, err });
         },
         .remove => {
             self.setDoing(io, "Uninstalling {s}...", .{id});
