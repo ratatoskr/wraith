@@ -8,6 +8,7 @@
 const std = @import("std");
 
 const api = @import("wraith_api");
+const core = @import("wraith_core");
 const Owner = @import("Owner.zig");
 
 const sal = api.salamander;
@@ -45,7 +46,7 @@ pub const Fake = struct {
     debug_enabled: bool = true,
 
     logs: u32 = 0,
-    last_level: std.log.Level = .info,
+    last_level: core.log.Level = .info,
     last_scope_buf: [64]u8 = undefined,
     last_scope_len: usize = 0,
     last_message_buf: [2048]u8 = undefined,
@@ -386,7 +387,8 @@ pub const Fake = struct {
                 .err => .err,
                 .warn => .warn,
                 .info => .info,
-                else => .debug,
+                .debug => .debug,
+                else => .trace,
             };
             self.last_scope_len = @min(scope.len, self.last_scope_buf.len);
             @memcpy(self.last_scope_buf[0..self.last_scope_len], scope[0..self.last_scope_len]);

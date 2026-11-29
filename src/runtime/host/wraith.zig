@@ -1169,9 +1169,9 @@ const LibrariesImpl = struct {
 
 // Log
 
-fn levelOf(level: W.Log.Level) ?std.log.Level {
+fn levelOf(level: W.Log.Level) ?core.log.Level {
     return switch (level) {
-        inline .err, .warn, .info, .debug => |l| @field(std.log.Level, @tagName(l)),
+        inline .err, .warn, .info, .debug, .trace => |l| @field(core.log.Level, @tagName(l)),
         else => null,
     };
 }

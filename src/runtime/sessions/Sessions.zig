@@ -742,13 +742,13 @@ fn thrownLater(ctx: ?*anyopaque, message: []const u8) void {
 }
 
 /// What it logs, from any thread.
-fn echoed(ctx: *anyopaque, level: std.log.Level, text: []const u8) void {
+fn echoed(ctx: *anyopaque, level: core.log.Level, text: []const u8) void {
     const session: *Session = @ptrCast(@alignCast(ctx));
     const kind: protocol.Kind = switch (level) {
         .err => .err,
         .warn => .warn,
         .info => .info,
-        .debug => .debug,
+        .debug, .trace => .debug,
     };
     session.owner.sendPart(session.id, session.speaking, kind, "{s}", .{text});
 }

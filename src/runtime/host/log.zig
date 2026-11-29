@@ -6,7 +6,7 @@ const core = @import("wraith_core");
 
 const Loaded = @import("../PluginLoader.zig").Loaded;
 
-pub fn write(loaded: *Loaded, level: std.log.Level, scope: []const u8, message: []const u8) void {
+pub fn write(loaded: *Loaded, level: core.log.Level, scope: []const u8, message: []const u8) void {
     if (loaded.echo) |e| e.write(e.ctx, level, message);
     var buffer: [core.log.max_message_len]u8 = undefined;
     const text = if (std.mem.eql(u8, scope, @tagName(std.log.default_log_scope)))
@@ -16,7 +16,7 @@ pub fn write(loaded: *Loaded, level: std.log.Level, scope: []const u8, message: 
     core.log.write(.{ .level = level, .subsystem = .plugin, .scope = "wraith_plugin", .message = text });
 }
 
-pub fn enabled(_: *Loaded, level: std.log.Level) bool {
+pub fn enabled(_: *Loaded, level: core.log.Level) bool {
     return core.log.enabledAt(level, .plugin);
 }
 

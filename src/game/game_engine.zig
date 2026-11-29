@@ -21,6 +21,8 @@ pub const GameEngine = enum {
     love,
     nwjs,
     electron,
+    /// Falcom's, for Trails and Ys
+    fdk,
 
     pub fn label(e: GameEngine) []const u8 {
         return switch (e) {
@@ -40,6 +42,7 @@ pub const GameEngine = enum {
             .love => "LÖVE",
             .nwjs => "NW.js",
             .electron => "Electron",
+            .fdk => "Falcom FDK",
         };
     }
 
@@ -125,6 +128,8 @@ const Seen = struct {
     love: bool = false,
     nwjs: bool = false,
     electron: bool = false,
+    /// Falcom's archives: `misc.p3a` beside the exe, or `pac\<store>\misc.pac` for its own ports
+    fdk: ?[]const u8 = null,
 };
 
 fn ofFolder(arena: std.mem.Allocator, io: std.Io, path: []const u8) !?Found {
@@ -157,6 +162,8 @@ fn ofFolder(arena: std.mem.Allocator, io: std.Io, path: []const u8) !?Found {
                 seen.renpy = true;
             } else if (std.ascii.eqlIgnoreCase(name, "resources")) {
                 seen.electron = exists(io, dir, "resources\\app.asar");
+            } else if (std.ascii.eqlIgnoreCase(name, "pac")) {
+                if (seen.fdk == null) seen.fdk = try falcomPac(arena, io, dir);
             }
             continue;
         }
@@ -174,6 +181,8 @@ fn ofFolder(arena: std.mem.Allocator, io: std.Io, path: []const u8) !?Found {
             seen.fna = true;
         } else if (std.ascii.eqlIgnoreCase(name, "MonoGame.Framework.dll")) {
             seen.monogame = true;
+        } else if (std.ascii.eqlIgnoreCase(name, "misc.p3a")) {
+            seen.fdk = "misc.p3a";
         } else if (std.ascii.eqlIgnoreCase(name, "love.dll")) {
             seen.love = true;
         } else if (std.ascii.eqlIgnoreCase(name, "nw.dll")) {
@@ -201,6 +210,7 @@ fn ofFolder(arena: std.mem.Allocator, io: std.Io, path: []const u8) !?Found {
 fn pick(arena: std.mem.Allocator, path: []const u8, seen: Seen) !?Found {
     if (seen.unity_player or seen.data_dir != null) return try unity(arena, path, seen);
     if (seen.unreal_engine) return .{ .game_engine = .unreal, .file = "Engine\\Binaries" };
+    if (seen.fdk) |file| return .{ .game_engine = .fdk, .file = file };
     if (seen.engine2) return .{ .game_engine = .source2, .file = "engine2.dll" };
     if (seen.source_bin) return .{ .game_engine = .source, .file = "bin\\engine.dll" };
     if (seen.pck) |pck| return .{ .game_engine = .godot, .file = pck };
@@ -264,6 +274,21 @@ fn rgssVariant(dll: []const u8) ?[]const u8 {
 fn exists(io: std.Io, dir: std.Io.Dir, sub_path: []const u8) bool {
     dir.access(io, sub_path, .{}) catch return false;
     return true;
+}
+
+/// `pac\<store>\misc.pac`, Falcom's own ports' archives, like the Trails in the Sky remakes'.
+fn falcomPac(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !?[]const u8 {
+    var pac = dir.openDir(io, "pac", .{ .iterate = true }) catch return null;
+    defer pac.close(io);
+    var it = pac.iterate();
+    var n: usize = 0;
+    while (it.next(io) catch return null) |entry| : (n += 1) {
+        if (n == 64) return null;
+        if (entry.kind != .directory) continue;
+        const misc = try std.fs.path.join(arena, &.{ "pac", entry.name, "misc.pac" });
+        if (exists(io, dir, misc)) return misc;
+    }
+    return null;
 }
 
 fn isRedist(name: []const u8) bool {
@@ -360,6 +385,8 @@ const tests = struct {
             .{ &.{ "re4.exe", "re_chunk_000.pak" }, .re_engine, null },
             .{ &.{ "Kai.exe", "FNA.dll" }, .fna, null },
             .{ &.{ "Kai.exe", "resources\\app.asar" }, .electron, null },
+            .{ &.{ "kai.exe", "misc.p3a", "p3a_tool.exe" }, .fdk, null },
+            .{ &.{ "sora_1st.exe", "pac\\steam\\misc.pac" }, .fdk, null },
         };
         for (cases) |case| {
             var tree: Tree = try .init(case[0]);

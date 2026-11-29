@@ -3,8 +3,33 @@
 const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
 const builtin = @import("builtin");
+const trace_line = @import("tuft_arch").log;
 
-pub const Level = std.log.Level;
+/// std.log's, and trace below debug, for chatter only worth seeing while chasing something.
+pub const Level = enum {
+    err,
+    warn,
+    info,
+    debug,
+    trace,
+
+    pub fn asText(comptime l: Level) []const u8 {
+        return switch (l) {
+            .err => "error",
+            .warn => "warning",
+            .info, .debug, .trace => @tagName(l),
+        };
+    }
+
+    fn ofStd(comptime l: std.log.Level) Level {
+        return @field(Level, @tagName(l));
+    }
+
+    /// What std.log can show it as, for its own handler.
+    fn toStd(comptime l: Level) std.log.Level {
+        return if (l == .trace) .debug else @field(std.log.Level, @tagName(l));
+    }
+};
 
 pub const Subsystem = enum {
     core,
@@ -40,7 +65,8 @@ pub const Filter = struct {
     }
 };
 
-pub const default_levels: Levels = if (builtin.mode == .debug) .full else Filter.atLeast(.info);
+/// Trace is only ever asked for.
+pub const default_levels: Levels = if (builtin.mode == .debug) Filter.atLeast(.debug) else Filter.atLeast(.info);
 
 pub fn filter() Filter {
     const bits = mask.load(.monotonic);
@@ -148,8 +174,10 @@ pub fn formatInto(buffer: []u8, comptime format: []const u8, args: anytype) []co
     return writer.buffered();
 }
 
-pub fn stdLogFn(comptime level: Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
-    if (enabled(level, scope)) emit(level, scope, format, args);
+/// std.log's handler. A line tuft's `log.scoped(...).trace` sent is trace.
+pub fn stdLogFn(comptime std_level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
+    const level: Level = comptime if (trace_line.isTrace(format)) .trace else Level.ofStd(std_level);
+    if (enabled(level, scope)) emit(level, scope, comptime trace_line.withoutMarker(format), args);
 }
 
 pub fn writeStderr(record: *const Record) void {
@@ -168,6 +196,7 @@ fn writeTerminal(record: *const Record, t: std.Io.Terminal) std.Io.Writer.Error!
         .warn => .yellow,
         .info => .green,
         .debug => .magenta,
+        .trace => .dim,
     }) catch {};
     t.setColor(.bold) catch {};
     switch (record.level) {
@@ -189,7 +218,7 @@ fn writeDefault(record: *const Record) void {
     }
     // The test runner fails the test on errors
     switch (record.level) {
-        inline else => |level| std.options.logFn(level, .wraith, "({s}) {s}", .{ record.scope, record.message }),
+        inline else => |level| std.options.logFn(level.toStd(), .wraith, "({s}) {s}", .{ record.scope, record.message }),
     }
 }
 
@@ -211,6 +240,10 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
 
         pub fn debug(comptime format: []const u8, args: anytype) void {
             if (enabled(.debug, scope)) emit(.debug, scope, format, args);
+        }
+
+        pub fn trace(comptime format: []const u8, args: anytype) void {
+            if (enabled(.trace, scope)) emit(.trace, scope, format, args);
         }
 
         pub fn print(comptime format: []const u8, args: anytype) void {
@@ -295,6 +328,26 @@ const tests = struct {
         resetFilter();
         try std.testing.expect(enabled(.info, .wraith_runtime));
         try std.testing.expectEqual(builtin.mode == .debug, enabled(.debug, .wraith_core));
+        try std.testing.expect(!enabled(.trace, .wraith_core));
+    }
+
+    test "tuft's trace lines are trace" {
+        const saved = filter();
+        defer setFilter(saved);
+        const previous = setSink(&Capture.as_sink);
+        defer _ = setSink(previous);
+        Capture.count = 0;
+        Capture.allow_debug = true;
+
+        setFilter(.{ .levels = .full });
+        stdLogFn(.debug, .tuft_hook, trace_line.marker ++ "stole {d}", .{5});
+        try std.testing.expectEqual(.trace, Capture.level);
+        try std.testing.expectEqualStrings("stole 5", Capture.message_buf[0..Capture.message_len]);
+
+        // Off unless asked for
+        resetFilter();
+        stdLogFn(.debug, .tuft_hook, trace_line.marker ++ "hidden", .{});
+        try std.testing.expectEqual(1, Capture.count);
     }
 
     const Capture = struct {

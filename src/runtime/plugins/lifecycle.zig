@@ -711,7 +711,7 @@ const tests = struct {
         const previous = core.log.setSink(&LogHistory.sink);
         defer _ = core.log.setSink(previous);
         core.log.setFilter(.{ .subsystems = .initMany(&.{ .runtime, .plugin }) });
-        for ([_]std.log.Level{ .debug, .info, .debug }) |level| {
+        for ([_]core.log.Level{ .debug, .info, .debug }) |level| {
             Settings.applyLogLevel(level);
             const seq = LogHistory.global.count();
 

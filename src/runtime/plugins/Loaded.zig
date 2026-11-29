@@ -52,7 +52,7 @@ address_sources: Atomic(u8) = .init(0),
 
 pub const Echo = struct {
     ctx: *anyopaque,
-    write: *const fn (ctx: *anyopaque, level: std.log.Level, text: []const u8) void,
+    write: *const fn (ctx: *anyopaque, level: core.log.Level, text: []const u8) void,
 };
 
 /// The `PluginKind` the runtime provides that runs it.

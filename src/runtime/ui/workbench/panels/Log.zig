@@ -4,6 +4,7 @@ const Log = @This();
 
 const std = @import("std");
 
+const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 
@@ -19,7 +20,7 @@ next_seq: u64 = 0,
 first_seq: u64 = 0,
 /// `ring` seqs.
 shown: [LogHistory.Ring.entries]u64 = undefined,
-levels: std.EnumArray(std.log.Level, bool) = .initFill(true),
+levels: std.EnumArray(core.log.Level, bool) = .initFill(true),
 filter: [64:0]u8 = @splat(0),
 follow: bool = true,
 picked: ui.Selection = .{},
@@ -31,7 +32,7 @@ pub fn deinit(self: *Log) void {
 pub fn draw(self: *Log) void {
     const added = self.pull();
 
-    inline for (.{ .{ .err, "Errors" }, .{ .warn, "Warnings" }, .{ .info, "Info" }, .{ .debug, "Debug" } }) |pair| {
+    inline for (.{ .{ .err, "Errors" }, .{ .warn, "Warnings" }, .{ .info, "Info" }, .{ .debug, "Debug" }, .{ .trace, "Trace" } }) |pair| {
         _ = ui.checkbox(pair[1], self.levels.getPtr(pair[0]));
         ui.sameLine();
     }
@@ -130,7 +131,7 @@ fn line(_: *Log, picking: anytype, row: usize, e: *const Entry) void {
         .err => 0xFF6666FF,
         .warn => 0xFF4DCCFF,
         .info => null,
-        .debug => ui.getColorU32(.text_disabled),
+        .debug, .trace => ui.getColorU32(.text_disabled),
     };
     const coloured = ui.withColor(.text, colour);
     defer coloured.end();

@@ -25,7 +25,7 @@ For players:
 - Photo mode: fly the camera, pose characters and take the shot without the overlay in it. Pause or slow the world and fly around the frozen moment, or speed it up for the grind.
 - Tweaks: the changes people have found for a game, from a slider for one value to a whole new rule, in one window. Your own keys, and turning one off puts the game back.
 - Mods: whole new features with their own windows, menus and settings. Browse the Hub in game and install in one click. Signed, checked and updated together.
-- Unity and Unreal: official plugins bring photo mode and pausing to games on either engine, fetched when you hit Play.
+- Engine support: official plugins for whole engines, starting with Unity and Unreal, bring photo mode and pausing to every game made with them, fetched when you hit Play.
 
 For makers:
 

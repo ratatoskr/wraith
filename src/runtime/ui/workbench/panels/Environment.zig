@@ -168,10 +168,10 @@ fn themeRow(shell: *Shell, themes: *const Themes) void {
     ui.tooltip("Dark, Light, or your own: .zon files in the themes folder beside the settings", .{});
 }
 
-fn logLevel() std.log.Level {
+fn logLevel() core.log.Level {
     const levels = core.log.filter().levels;
-    var most: std.log.Level = .err;
-    for (std.enums.values(std.log.Level)) |level| {
+    var most: core.log.Level = .err;
+    for (std.enums.values(core.log.Level)) |level| {
         if (levels.contains(level)) most = level;
     }
     return most;

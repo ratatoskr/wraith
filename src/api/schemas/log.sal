@@ -3,7 +3,7 @@
 namespace Wraith;
 
 namespace Log {
-    enum Level : u8 { err, warn, info, debug }
+    enum Level : u8 { err, warn, info, debug, trace }
 }
 
 trait Log {

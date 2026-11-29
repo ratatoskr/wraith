@@ -21,7 +21,7 @@ pub const FrameStats = struct {
     hitch_factor: f32 = 2,
 };
 
-pub fn applyLogLevel(level: std.log.Level) void {
+pub fn applyLogLevel(level: core.log.Level) void {
     var filter = core.log.filter();
     filter.levels = core.log.Filter.atLeast(level);
     core.log.setFilter(filter);
@@ -45,9 +45,9 @@ pub fn gameValuesPathAlloc(allocator: std.mem.Allocator, game_dir: []const u8) !
     return std.fs.path.join(allocator, &.{ game_dir, "values.zon" });
 }
 
-const level_names = [_][]const u8{ "Errors", "Warnings", "Info", "Debug" };
+const level_names = [_][]const u8{ "Errors", "Warnings", "Info", "Debug", "Trace" };
 
-fn levelOf(name: []const u8) std.log.Level {
+fn levelOf(name: []const u8) core.log.Level {
     for (level_names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return @fromBackingInt(@intCast(i));
     return .info;
 }
@@ -68,7 +68,7 @@ pub const Own = struct {
     const sources_values = [_]memory.Sources{ .all, .{ .disk = false }, .live_only };
 
     pub fn add(registry: *Registry) !Own {
-        const level: std.log.Level = if (builtin.mode == .debug) .debug else .info;
+        const level: core.log.Level = if (builtin.mode == .debug) .debug else .info;
         const default_level = level_names[@backingInt(level)];
         const log_level = try registry.add(.{
             .id = "wraith.log_level",
@@ -167,7 +167,7 @@ pub const Own = struct {
         Names.setDefaultSources(sourcesOf(registry.get(s).choice));
     }
 
-    pub fn logLevel(self: Own) std.log.Level {
+    pub fn logLevel(self: Own) core.log.Level {
         return levelOf(self.registry.get(self.log_level).choice);
     }
 

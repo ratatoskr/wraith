@@ -95,7 +95,7 @@ pub fn write(self: *LogFile, record: *const core.log.Record) void {
     self.writeLine(record.level, record.scope, record.message);
 }
 
-fn writeLine(self: *LogFile, level: std.log.Level, scope: []const u8, message: []const u8) void {
+fn writeLine(self: *LogFile, level: core.log.Level, scope: []const u8, message: []const u8) void {
     const t = platform.time.localNow();
     var buf: [core.log.max_message_len + 160]u8 = undefined;
     var w: std.Io.Writer = .fixed(buf[0 .. buf.len - 5]);

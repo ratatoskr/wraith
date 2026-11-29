@@ -9,7 +9,7 @@ const timing = @import("timing.zig");
 
 /// A log message's details, besides its text.
 pub const LogMeta = struct {
-    level: std.log.Level,
+    level: log.Level,
     subsystem: log.Subsystem,
     /// Scopes are comptime names, so they last.
     scope: []const u8,
@@ -157,7 +157,7 @@ pub fn TextRing(comptime Meta: type, comptime capacity: usize, comptime text_cap
 const tests = struct {
     const Small = LogRing(16, 64);
 
-    fn meta(level: std.log.Level) LogMeta {
+    fn meta(level: log.Level) LogMeta {
         return .{ .level = level, .subsystem = .ui, .scope = "a" };
     }
 
