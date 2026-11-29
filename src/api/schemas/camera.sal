@@ -1,5 +1,5 @@
-// The free camera. A game or engine plugin puts the game's camera in the scene, with its transform,
-// camera and space, and steers it through here each frame, and Wraith does the rest. Any thread.
+// The free camera. A plugin puts the game's camera in the scene and steers it through here each
+// frame. Any thread.
 
 namespace Wraith;
 
@@ -28,14 +28,12 @@ trait FreeCamera {
     // A lease on the game's camera, see `Lease`. Only the holder's `steer` counts.
     Lease!LeaseError claim(keep ?Lease.Changed changed);
     // Every frame from where the game sets its camera; Wraith overrides it while the free camera's on.
-    // `entity` is the key of the camera on screen, in the scene, with its space; it's what Wraith
-    // views the game through. Another one carries on from that camera. Set its transform and camera in the scene once
-    // it's applied. Lease holder only.
+    // `entity` is the key of the camera on screen, which Wraith views the game through. Set its
+    // transform and camera in the scene once it's applied. Lease holder only.
     void steer(u64 entity, inout State camera);
     // Turns the free camera on and orbits it round `point`.
     void focus(Vec3 point);
     bool active();
 
-    // For games with several cameras: put each in the scene with a name and a camera, and handle
-    // `Scene.Show` for cameras to put the one the player wants on screen, and the game's own back for 0.
+    // With several cameras, put each in the scene and handle `Scene.Show` to switch, 0 for the game's.
 }

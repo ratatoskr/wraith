@@ -232,8 +232,7 @@ want_toggle: Atomic(bool) = .init(false),
 /// The placement it last followed, so it only moves when that changes, like on undo.
 followed: ?struct { e: SceneStore.Entity, generation: u64 } = null,
 
-/// A camera as the editor placed it, a component of its entity: as `transform` gives, and the field
-/// of view in radians, or 0 for the game's.
+/// A camera as the editor placed it, and its field of view in radians, 0 for the game's.
 pub const Placement = struct {
     world: math.Mat4,
     fov: f32,
@@ -320,8 +319,7 @@ pub fn placementNow(self: *Camera) ?Placement {
     return .{ .world = m, .fov = fov };
 }
 
-/// Goes where the camera on screen's been placed, once something else has, like the editor or
-/// undo. Otherwise keeps its placement where it is, quietly, so an edit's undone back to there.
+/// Goes where the editor or undo placed the camera, else keeps its placement current, quietly.
 fn followPlacement(self: *Camera) void {
     const s = self.in_scene orelse return;
     const e = frame.viewedEntity() orelse return;

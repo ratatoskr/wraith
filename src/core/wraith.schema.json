@@ -132,7 +132,7 @@
       "properties": {
         "id": {
           "description": "The game engine, as Wraith names it.",
-          "enum": ["unity", "unreal", "godot", "gamemaker", "rpg_maker", "renpy", "source", "source2", "cryengine", "re_engine", "fna", "monogame", "xna", "love", "nwjs", "electron"]
+          "enum": ["unity", "unreal", "godot", "gamemaker", "rpg_maker", "renpy", "source", "source2", "cryengine", "re_engine", "fna", "monogame", "xna", "love", "nwjs", "electron", "fdk"]
         },
         "variants": {
           "description": "Just these kinds of it, like IL2CPP or Mono for Unity, or MV for RPG Maker. Left out means any.",

@@ -1,5 +1,4 @@
-//! The free camera for plugins, `Camera`, which game and engine plugins hand the game's camera to.
-//! Any thread.
+//! The free camera for plugins, which they hand the game's camera to. Any thread.
 
 const std = @import("std");
 
@@ -48,8 +47,7 @@ pub const CameraImpl = struct {
         return claimFor(loaded, .camera, changed);
     }
 
-    /// The game's camera, its entity's space for the free camera, and the entity the game's viewed
-    /// through from now.
+    /// The game's camera, viewed through from now.
     pub fn steer(loaded: *Loaded, entity: u64, state: *W.FreeCamera.State) void {
         if (!leases.holds(loaded, .camera)) return;
         const e: Entity = .{ .owner = @intFromPtr(&loaded.owner), .kind = .camera, .id = entity };

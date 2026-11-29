@@ -1,6 +1,5 @@
-//! The scene editor over the game: characters' skeletons, as posed, to hover and click on, and a
-//! gizmo on the active bone that edits every bone picked like the boxes do, one undo step a drag. Drawn while the
-//! scene window's open. Render thread. See docs/scene.md.
+//! Over the game while the scene window's open: posed skeletons to pick, and a gizmo on the active
+//! bone, one undo step a drag. Render thread.
 
 const SceneView = @This();
 
@@ -53,8 +52,7 @@ gizmo: ?*Gizmos.Gizmo = null,
 shown: bool = true,
 tool: Tool = .rotate,
 world_axes: bool = false,
-/// Each picked bone turns and scales round itself, the active one where the gizmo goes, or
-/// everything picked round their middle
+/// What picked bones turn and scale round
 pivot: enum { each, middle } = .each,
 /// A drag's going on, from where the gizmo was as it started
 drag_from: ?Mat4 = null,
@@ -111,8 +109,7 @@ pub fn drawTools(self: *SceneView) void {
     }
 }
 
-/// Once a frame while the window's open: skeletons, hovering, clicks and the gizmo on the active
-/// bone. A bone clicked on, if any, good till the next call.
+/// Once a frame while the window's open. A bone clicked on, if any, good till the next call.
 pub fn update(self: *SceneView, s: *Scene, sel: *const Selection) ?Clicked {
     const gizmo = self.gizmo orelse return null;
     const p = host.posing.posing orelse return self.hide(gizmo);
@@ -252,8 +249,7 @@ fn middle(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection) ?Vec3 
     return if (n > 0) sum.scale(1 / n) else null;
 }
 
-/// What moves, as it starts: round the middle, every bone picked that a picked one above doesn't
-/// carry; each on its own, just the active one, whose change goes on the rest.
+/// What a drag moves, as it starts.
 fn startDrag(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8) void {
     const gpa = std.heap.smp_allocator;
     self.drag_from = self.placed;
@@ -309,8 +305,7 @@ fn held(start: Mat4, from: Mat4, to: Mat4) Mat4 {
     return start.mul(undo.mul(to));
 }
 
-/// Something's own value, like a bone's change from its animation, as the gizmo on it is dragged from
-/// `from` to `to`: the same change, in its own axes.
+/// A bone's edit as the gizmo on it goes from `from` to `to`, in its own axes.
 fn changedOwn(own: Mat4, from: Mat4, to: Mat4) Mat4 {
     const undo = from.inverse() orelse return own;
     // Row vectors: what the gizmo's on goes from `from` to `change * from`

@@ -1,8 +1,6 @@
-//! Posing, a scene system: the player's edits to characters' bones and blend shapes, put on them as
-//! the game hands them over each frame, and characters frozen in place. Edits are components, so
-//! they're undone like any edit and go with their character. This frame's bones and weights as
-//! posed are live components, for the editor and later what's drawn over the game. Any thread, but
-//! the editing, which is the render thread's. See docs/scene.md.
+//! Posing: the player's edits to bones and blend shapes, put on each character as the game hands it
+//! over, and freezing. Edits are undoable components; this frame's posed bones are live ones. Any
+//! thread, but editing's on the render thread.
 
 const Posing = @This();
 
@@ -219,8 +217,8 @@ pub fn boneIndex(bones: []const C.Bone, name: []const u8) ?u32 {
 
 // Pose files
 
-/// Poses `e` like `bones`, each relative to its parent, and `shapes`, from its next frame on: edits
-/// for just what differs from it then, so the rest stays animated. Replaces its edits. Copied.
+/// Poses `e` like `bones`, each on its parent, and `shapes`, from its next frame, as edits for what
+/// differs. Replaces its edits.
 pub fn loadPose(self: *Posing, e: Entity, bones: []const PoseBone, shapes_: []const PoseShape) error{OutOfMemory}!void {
     const arena = try self.allocator.create(std.heap.ArenaAllocator);
     arena.* = .init(self.allocator);
@@ -262,9 +260,8 @@ fn finish(self: *Posing, p: *Pending) void {
     self.dropPending(p.entity);
 }
 
-/// `e`'s pending pose as edits against `world`, its skeleton before any. Parent first, each bone's
-/// edit takes it from where its parent's left it to where it was saved, so applying them gives the
-/// saved pose, and bones not in it keep their place on their parent. Under the lock.
+/// `e`'s pending pose as edits against `world`, parents first, so applying them gives the saved
+/// pose. Under the lock.
 fn settle(self: *Posing, e: Entity, bones: []const C.Bone, world: []const Mat4) void {
     const p = self.pendingFor(e) orelse return;
     if (p.bones_done) return;
@@ -321,8 +318,7 @@ fn settleShapes(self: *Posing, e: Entity, list: []const C.Shape, weights: []cons
     self.scene.undo.snapshot(self.scene);
 }
 
-// Editing, from the render thread. Each change is an edit in the scene, kept for undo; whatever
-// made it calls the scene's `snapshot` once the action's done.
+// Editing, render thread. The caller snapshots once the action's done.
 
 /// Each frame the editor shows characters. Stopping for long enough, like it being closed, stops it.
 pub fn watch(self: *Posing) void {
@@ -395,8 +391,7 @@ pub fn shapeEditFor(self: *Posing, e: Entity, mesh: []const u8, shape: []const u
     return got.value.weightFor(mesh, shape);
 }
 
-/// Sets a shape, by mesh, empty for every mesh, and shape, or takes it off for null. Every mesh's
-/// one takes each mesh's own off too, so it isn't hidden by them.
+/// Sets a shape by mesh, empty for all, or takes it off for null. All meshes' replaces each one's.
 pub fn setShape(self: *Posing, e: Entity, mesh: []const u8, shape: []const u8, weight: ?f32) void {
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();

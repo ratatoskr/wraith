@@ -1,5 +1,4 @@
-//! The scene, for diagnostics: the epoch and the views holding it back, what each component's table
-//! keeps for them, every entity with its components, and the scene's undo. Workbench thread.
+//! The scene, for diagnostics: epochs and views, tables, entities and undo. Workbench thread.
 
 const ScenePanel = @This();
 
@@ -184,8 +183,7 @@ const Gather = struct {
     }
 };
 
-/// The scene's undo: what's changed since the last snapshot, then what undo and redo would do, the
-/// next first.
+/// The scene's undo: pending changes, then the undo and redo steps.
 fn drawUndo(self: *ScenePanel, s: *Scene) void {
     if (!ui.collapsingHeader("Undo", true)) return;
     const a = self.arena.allocator();

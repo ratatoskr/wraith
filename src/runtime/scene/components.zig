@@ -1,12 +1,9 @@
-//! The components several systems and plugins share. Systems keep their own types to themselves.
-//! A type with heap data says how to `copy`, `free` and compare it (`eql`); the rest are plain
-//! values. See docs/scene.md.
+//! The shared components. Types with heap data have `copy`, `free` and `eql`.
 
 const std = @import("std");
 const Mat4 = @import("tuft_math").Mat4;
 
-/// A value in a few words, for diagnostics: its type's own `summary`, else as Zig prints it, cut
-/// to `buf`.
+/// A value in a few words, for diagnostics.
 pub fn summarize(comptime T: type, v: *const T, buf: []u8) []const u8 {
     if (comptime @hasDecl(T, "summary")) return v.summary(buf);
     return std.fmt.bufPrint(buf, "{any}", .{v.*}) catch buf;

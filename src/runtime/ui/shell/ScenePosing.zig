@@ -1,7 +1,5 @@
-//! The scene window's posing, for a character, an entity with a skeleton: freezing, resetting and
-//! pose files, its bones as a tree with the active one's edit, and its blend shapes. Freezing and
-//! resetting go for every character picked, and a bone's change for every bone picked. Each change
-//! is an edit in the scene, one undo step once it's done. Render thread. See docs/scene.md.
+//! The scene window's posing: freezing, resetting, pose files, the bone tree with the active bone's
+//! edit, and blend shapes, for everything picked. Render thread.
 
 const ScenePosing = @This();
 
@@ -42,8 +40,7 @@ pub fn deinit(self: *ScenePosing) void {
     self.order.deinit(std.heap.smp_allocator);
 }
 
-/// Where `bone` of `e` is in the world, as posed, or for no bone, where `e` is: a character's
-/// root bone, else its transform. Null for a camera, which can't orbit itself, or one that's nowhere.
+/// Where `bone` of `e` is as posed, else `e`'s root bone or transform. Null for a camera.
 pub fn positionOf(s: *Scene, e: Entity, bone_name: ?[]const u8) ?math.Vec3 {
     if (e.kind == .camera) return null;
     const v = s.view();
@@ -317,9 +314,7 @@ fn drawEdit(self: *ScenePosing, s: *Scene, p: *Posing, e: Entity, name: []const 
     ui.textDisabled("The change from its animation, in the bone's own axes. Double-click a box to type.", .{});
 }
 
-/// How the active bone's edit changed, from `before` to `after`, put on every other bone picked: the
-/// same turn in each's own axes and the same scale, and the same move for those a picked bone above
-/// doesn't carry. The boxes and the gizmo both, so they agree.
+/// The active bone's change, `before` to `after`, put on every other bone picked, in its own axes.
 pub fn changePicked(s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8, before: Posing.Local, after: Posing.Local) void {
     if (sel.picks.items.len < 2) return;
     const change: transform_.Change = .between(before, after);

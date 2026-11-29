@@ -1,6 +1,5 @@
-//! The scene window's keys: opening it, undo and redo, and posing's freeze and focus. Bindings rather than
-//! ImGui's keys, so they still work while the free camera's taken Ctrl or Z. Render thread, but for
-//! the bindings.
+//! The scene window's keys. Bindings, not ImGui's keys, so they work while the free camera has Ctrl
+//! or Z.
 
 const SceneKeys = @This();
 

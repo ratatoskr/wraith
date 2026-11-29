@@ -1,7 +1,5 @@
-//! One component type's values, by entity. Each value is immutable once in: a change makes a new
-//! one, swapped in with a new generation, and the old one's retired till no view could still hold
-//! it, then reused. So readers never wait on writers, and a component that changes every frame
-//! doesn't allocate every frame. The table's lock is only taken alone to add or take out an entity.
+//! One component type's values, by entity. Values are immutable: a change swaps in a new one, and
+//! the old one's reused once no view could hold it. Readers never wait on writers.
 
 const std = @import("std");
 const sync = @import("tuft_sys").sync;
@@ -171,8 +169,7 @@ pub fn Table(comptime T: type) type {
             while (it.next()) |k| out.appendAssumeCapacity(k.*);
         }
 
-        /// Values in it, and what's waiting on views: the oldest and newest epochs retired values
-        /// were replaced in, kept till no view that old is open.
+        /// Values in it, and the epochs of retired ones waiting on views.
         pub fn stats(self: *Self) Stats {
             var s: Stats = .{ .entities = self.count(), .changes = self.generation.load(.acquire) };
             self.boxes_lock.lock();

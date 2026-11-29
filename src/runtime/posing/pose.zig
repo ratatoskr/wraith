@@ -1,5 +1,4 @@
-//! Putting edits on a skeleton: each bone's change, in its own axes, carried down to the bones under
-//! it. Plain functions, so they're easy to test.
+//! Putting edits on a skeleton: each bone's change, in its own axes, carried down to its children.
 
 const std = @import("std");
 const math = @import("tuft_math");
@@ -17,8 +16,7 @@ pub const Placed = struct {
     }
 };
 
-/// Puts each edit on its bone and everything under it. `parents` must come before their children.
-/// `inside` is room for a flag a bone.
+/// Puts each edit on its bone and everything under it, parents first. `inside` is a flag a bone.
 pub fn apply(parents: []const i32, world: []Mat4, edits: []Placed, inside: []bool) void {
     std.mem.sort(Placed, edits, {}, Placed.lessThan);
     const n = @min(parents.len, world.len, inside.len);

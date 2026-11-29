@@ -1,5 +1,4 @@
-//! A popup for renaming something: `start` it with the name, then `draw` it each frame, in the same ID
-//! scope, till it gives the new one.
+//! A rename popup: `start` it, then `draw` it each frame till it gives the new name.
 
 const Rename = @This();
 

@@ -1,7 +1,5 @@
-//! The scene editor: what plugins have put in the scene, as a tree by plugin and parent, and what
-//! the active pick has, with what its plugin does when asked, per component. Entities and bones are
-//! picked together, Ctrl-click for more. Render thread. See
-//! docs/scene.md.
+//! The scene editor: the scene as a tree by plugin and parent, and the active pick's components.
+//! Render thread.
 
 const SceneWindow = @This();
 
@@ -229,8 +227,7 @@ fn drawUndo(self: *SceneWindow, s: *Scene) void {
     if (buttons.toolButton(icons.redo_2 ++ "##scene_redo", false, "Redo. {s}", .{redo_name}) or redo_pressed) s.undo.redo(s);
 }
 
-/// Posing, each frame the window's open: characters are handed over while it shows them, those
-/// picked animate in full, and its keys and loaded pose files go on them.
+/// Posing, each frame the window's open.
 fn updatePosing(self: *SceneWindow, s: *Scene) void {
     const p = host.posing.posing orelse return;
     p.watch();
@@ -564,8 +561,7 @@ fn pluginMenu(owner: usize) void {
     ui.tooltip("Where the view is.", .{});
 }
 
-/// Turn, position and scale. The camera on screen moves through the free camera; the rest only
-/// show, till their systems can move them.
+/// Turn, position and scale. Only the camera on screen can be moved, through the free camera.
 fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: bool) void {
     ui.separatorText("Transform");
     const free = self.movable(e, is_camera);

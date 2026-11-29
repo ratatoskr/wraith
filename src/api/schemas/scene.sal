@@ -1,8 +1,6 @@
-// What's in the game, for game and engine plugins to describe: entities, each a kind and a key the
-// plugin keeps stable, like an address, with the components that apply to it. Setting one makes the entity. It
-// goes when it's removed, with the plugin, or once the plugin's gone a couple of seconds of its own
-// frames without setting it, so a loading screen or a pause takes nothing. Wraith never moves the
-// game: what it wants changed goes back to the plugin. Any thread. See docs/scene.md.
+// What's in the game: entities, each a kind and a stable key, with their components. Setting one
+// makes the entity. It goes when removed, with the plugin, or after a couple of seconds of the
+// plugin's frames without being set. Wraith never moves the game itself. Any thread.
 
 namespace Wraith;
 
@@ -80,13 +78,11 @@ namespace Scene {
         []Shape shapes;
     }
 
-    // The player asked for a new one with the component, like a camera where the view is. Set it in
-    // the scene. Render thread.
+    // The player asked for a new one, like a camera where the view is. Render thread.
     fn void Add();
     // The player renamed `entity`. Set its new name. Render thread.
     fn void Rename(Id entity, string name);
-    // The player wants `entity` in use, like a camera on screen, or key 0 to leave it to the game.
-    // Render thread.
+    // The player wants `entity` in use, or key 0 for the game's own. Render thread.
     fn void Show(Id entity);
 }
 
@@ -96,7 +92,7 @@ trait Scene {
     void clear(Scene.Id entity, Scene.ComponentKind kind);
     // It and every component it has.
     void remove(Scene.Id entity);
-    // What the plugin does when the player asks, for its entities with a `kind` component. Each
-    // callback passed adds its button; a later call replaces them. Gone with the plugin.
+    // What the plugin does when asked, for its entities with a `kind` component. Each callback adds a
+    // button; a later call replaces them.
     void handle(Scene.ComponentKind kind, keep ?Scene.Add add, keep ?Scene.Rename rename, keep ?Scene.Show show);
 }

@@ -1,5 +1,4 @@
-//! Putting the game's things in Wraith's scene, from `scene.sal`. An entity is a kind and a key the
-//! plugin keeps stable, like an address, so different kinds' keys never clash. See docs/scene.md.
+//! Putting the game's things in Wraith's scene. An entity is a kind and a stable key.
 
 const api = @import("wraith_api");
 const Owner = @import("Owner.zig");
@@ -44,9 +43,7 @@ pub const Lens = struct {
     far: f32 = 0,
 };
 
-/// The game's camera as drawn, each frame once it's applied: `view` and `projection` Direct3D's way
-/// round, row vectors, +z forward, depth 0 to 1. What Wraith draws over the world goes by them.
-/// `key` is the camera's, as `steer` gets it.
+/// The game's camera as drawn, each frame: Direct3D's way round, row vectors, +z forward, depth 0 to 1.
 pub fn setCamera(key: u64, view: Mat4, projection: Mat4, lens: Lens) void {
     const world = view.inverse() orelse return;
     set(camera(key), .{ .transform = world });
@@ -63,9 +60,8 @@ pub const Add = W.Scene.Add;
 pub const Rename = W.Scene.Rename;
 pub const Show = W.Scene.Show;
 
-/// What the plugin does when the player asks, for its entities with a `kind` component, like adding
-/// or switching cameras. Each one passed adds its button. They're called under a lock, so they
-/// mustn't call this.
+/// What the plugin does when asked, for its entities with a `kind` component. Called under a lock, so
+/// not from them.
 pub fn handle(kind: ComponentKind, add: ?Add, rename: ?Rename, show: ?Show) void {
     const owner = Owner.current() orelse {
         if (add) |f| f.release();
@@ -79,9 +75,7 @@ pub fn handle(kind: ComponentKind, add: ?Add, rename: ?Rename, show: ?Show) void
 pub const Bone = W.Scene.Bone;
 pub const Shape = W.Scene.Shape;
 
-/// A character for posing: its name, its transform, which takes its bones' space to the world's, and
-/// its skeleton. Each frame's fine; what hasn't changed is kept as it is. Then hand its bones to
-/// `Posing.pose` as `character(key)`.
+/// A character for posing, then hand its bones to `Posing.pose` as `character(key)`. Each frame's fine.
 pub fn setCharacter(key: u64, name: []const u8, to_world: Mat4, bones: []const Bone) void {
     setSkeleton(character(key), name, to_world, bones);
 }

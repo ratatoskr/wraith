@@ -1,9 +1,6 @@
-//! The scene's undo: changes to undoable tables, the ones Wraith's systems own, like the free
-//! camera's placement. What plugins set is the game's, so never here. Each write is journaled as it
-//! happens, keeping what the component was before its first change since the last `snapshot`, and
-//! whatever ends an action, like a drag, calls `snapshot` to make that one step. Quiet writes, like
-//! a system keeping its own component current or undo putting things back, aren't journaled. Only
-//! `keep` steps are kept. Any thread. See docs/scene.md.
+//! The scene's undo, for Wraith's own undoable tables. Writes are journaled with what was there
+//! before, and `snapshot`, at the end of an action like a drag, makes that one step. Quiet writes
+//! aren't journaled. Keeps `keep` steps. Any thread.
 
 const Undo = @This();
 
@@ -121,8 +118,7 @@ fn freeAll(a: std.mem.Allocator, steps: *std.ArrayList(Step)) void {
     steps.clearRetainingCapacity();
 }
 
-/// Before `e`'s value in `table` changes: keeps what it was, if it's the first change since the
-/// last snapshot. From the scene's journaled writes.
+/// Before `e`'s value in `table` changes: keeps what it was, the first time since the last snapshot.
 pub fn record(self: *Undo, scene: *Scene, comptime T: type, table: *Table(T), e: Entity) void {
     self.lock.lock();
     defer self.lock.unlock();
@@ -177,8 +173,7 @@ pub fn canRedo(self: *Undo) bool {
     return self.redos.items.len > 0;
 }
 
-/// Puts the last step's befores back, finishing what's under way first. Entities that have gone
-/// are left be.
+/// Puts the last step back, finishing what's under way first.
 pub fn undo(self: *Undo, scene: *Scene) void {
     self.lock.lock();
     defer self.lock.unlock();
@@ -242,8 +237,7 @@ pub const Described = struct {
     after: ?[]const u8,
 };
 
-/// Calls `f` with every change: the pending ones, then each step to undo and to redo, the next
-/// first.
+/// Calls `f` with every change: pending, then the steps to undo and redo, next first.
 pub fn inspect(self: *Undo, ctx: anytype, comptime f: fn (@TypeOf(ctx), Described) void) void {
     self.lock.lock();
     defer self.lock.unlock();

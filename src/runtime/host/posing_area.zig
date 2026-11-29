@@ -1,6 +1,4 @@
-//! The `Posing` area: game and engine plugins handing posing their characters' bones and weights
-//! each frame, posed by the scene's posing system. Only the plugin holding the posing lease counts.
-//! Any thread.
+//! The `Posing` area: plugins handing over bones and weights each frame. Posing lease holder only.
 
 const std = @import("std");
 

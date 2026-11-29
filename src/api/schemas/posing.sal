@@ -1,6 +1,5 @@
-// Posing characters' bones and blend shapes. A game or engine plugin puts each character in the scene
-// with its skeleton, its transform and any shapes, and hands Wraith its animated bones and weights
-// each frame, which Wraith changes in place to the player's pose. Any thread. See docs/scene.md.
+// Posing. A plugin puts each character in the scene with its skeleton, and hands its bones and
+// weights here each frame, which Wraith changes in place. Any thread.
 
 namespace Wraith;
 
@@ -44,13 +43,10 @@ trait Posing {
     Lease!LeaseError claim(keep ?Lease.Changed changed);
     // It holds the lease and posing's in use. When false the game can skip handing bones over.
     bool active();
-    // Every frame per entity with a skeleton, like a character or what's attached to one, after
-    // animation, IK and physics and before anything follows it. `entity` has its skeleton and
-    // transform in the scene. `matrices` has one per bone of its skeleton, in the bones' space, which
-    // its transform takes to the world's, row-vector style, changed in place.
+    // Each frame per entity with a skeleton, after animation and physics, before anything follows it.
+    // `matrices` has one per bone, in the space its transform takes to the world's, row vectors.
     void pose(Scene.Id entity, Mat4* matrices);
-    // Every frame per entity with shapes, after `pose` and before skinning. `weights` has one per
-    // shape in its shapes, 0 to 1, changed in place.
+    // Each frame per entity with shapes, after `pose`. `weights` has one per shape, 0 to 1.
     void shapes(Scene.Id entity, f32* weights);
     // Whether the player's picked or posed it, so the game can animate it in full.
     bool wanted(Scene.Id entity);

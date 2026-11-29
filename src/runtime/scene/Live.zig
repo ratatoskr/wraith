@@ -1,8 +1,5 @@
-//! Live components: a buffer of `T` per entity, overwritten in place each frame under a small lock,
-//! for what's replaced wholesale every frame and that nobody needs the history of, like a skeleton's
-//! bones as posed. A writer holds the lock only to copy in, readers only to read what they need, so
-//! unlike `Table` a reader can wait, briefly, on a writer. Never undoable. Each buffer only grows,
-//! so writing doesn't allocate each frame. See docs/scene.md.
+//! Live components: a buffer of `T` per entity, overwritten each frame under a small lock, for what's
+//! replaced every frame with no history, like posed bones. Never undoable. Buffers only grow.
 
 const std = @import("std");
 const sync = @import("tuft_sys").sync;
@@ -76,8 +73,7 @@ pub fn Live(comptime T: type) type {
             _ = self.generation.fetchAdd(1, .release);
         }
 
-        /// Calls `f` with `e`'s values and their generation, held till it returns, so it should only
-        /// copy out what it needs. False if it has none.
+        /// Calls `f` with `e`'s values and generation, under the lock. False if it has none.
         pub fn read(self: *Self, e: Entity, ctx: anytype, comptime f: fn (@TypeOf(ctx), []const T, u64) void) bool {
             self.lock.lockShared();
             defer self.lock.unlockShared();

@@ -1,6 +1,4 @@
-//! What's picked in the scene window: entities, and bones of characters, in the order they were
-//! picked. The last is the active one, which the inspector and the gizmo are on; a change to it goes
-//! on the rest too. Render thread.
+//! What's picked in the scene window, entities and bones, in order. The last is active. Render thread.
 
 const Selection = @This();
 

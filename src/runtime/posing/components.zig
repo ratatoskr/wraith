@@ -1,5 +1,4 @@
-//! Posing's own components: the player's edits to a character, and whether it's frozen. Undoable,
-//! so each is one value, copied whole when it changes. See docs/scene.md.
+//! Posing's components: a character's edits, and whether it's frozen. Undoable.
 
 const std = @import("std");
 const transform = @import("../scene/transform.zig");

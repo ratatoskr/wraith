@@ -1,9 +1,7 @@
-//! What's in the game, as an ECS: entities, each its plugin's id, and a `Table` of values per
-//! component type, shared ones here and systems' own registered with `add`. Values are immutable
-//! once in, so readers never wait: a `View` pins the epoch it opened in, and what's replaced after
-//! is kept till no view that old is open. An entity goes when it's removed, with its plugin, or
-//! once its plugin's gone `stale_frames` of its own without setting it, so a loading screen or a
-//! pause takes nothing. Any thread, `advance` on the render thread. See docs/scene.md.
+//! What's in the game, as an ECS: entities, and a `Table` per component type, shared ones here and
+//! systems' own from `add`. Values are immutable, so readers never wait; a `View` pins its epoch. An
+//! entity goes when removed, with its plugin, or after `stale_frames` of the plugin's without being
+//! set. Any thread, `advance` on the render thread.
 
 const Scene = @This();
 
@@ -39,8 +37,7 @@ camera: Table(components.Camera),
 space: Table(components.Space),
 shapes: Table(components.Shapes),
 
-/// Every table, the shared ones and systems', so removing an entity or a plugin reaches them all.
-/// Under `tables_lock`.
+/// Every table, so removing an entity reaches them all. Under `tables_lock`.
 tables_lock: sync.RwLock = .{},
 tables: std.ArrayList(AnyTable) = .empty,
 
@@ -179,16 +176,14 @@ pub fn deinit(self: *Scene) void {
     self.plugins.deinit(self.allocator);
 }
 
-/// A system's own component type, so its values go with their entities. Take it out with `drop`
-/// before the table goes.
+/// A system's own component type. `drop` it before the table goes.
 pub fn add(self: *Scene, comptime T: type, t: *Table(T)) error{OutOfMemory}!void {
     self.tables_lock.lock();
     defer self.tables_lock.unlock();
     try self.tables.append(self.allocator, .of(T, t));
 }
 
-/// A system's live component, like a skeleton as posed. `name` is what diagnostics call it. Take it
-/// out with `drop` before it goes.
+/// A system's live component, like posed bones. `drop` it before it goes.
 pub fn addLive(self: *Scene, comptime T: type, t: *Live(T), name: []const u8) error{OutOfMemory}!void {
     self.tables_lock.lock();
     defer self.tables_lock.unlock();
@@ -205,8 +200,7 @@ pub fn drop(self: *Scene, t: *anyopaque) void {
     };
 }
 
-/// Gives `e` a value in `table`, one of the scene's or a system's own. In an undoable table, it's
-/// an edit, kept for undo.
+/// Gives `e` a value in `table`. Undoable tables journal it.
 pub fn set(self: *Scene, comptime T: type, table: *Table(T), e: Entity, value: T) error{OutOfMemory}!void {
     if (table.undoable) self.undo.record(self, T, table, e);
     return self.setQuiet(T, table, e, value);
@@ -275,8 +269,7 @@ pub fn saw(self: *Scene, e: Entity) void {
     self.seen.put(self.allocator, e, p.value_ptr.frames) catch {};
 }
 
-/// Once a render frame, which runs even while the game's thread doesn't: moves the epoch on, reuses
-/// what no view can hold any more, and every so often takes out what's gone stale.
+/// Once a render frame: moves the epoch on, reuses what no view holds, and takes out what's stale.
 pub fn advance(self: *Scene) void {
     const epoch = self.epoch.fetchAdd(1, .acq_rel) + 1;
     const oldest = self.oldestView() orelse epoch;
@@ -288,8 +281,7 @@ pub fn advance(self: *Scene) void {
     self.age(epoch);
 }
 
-/// Counts the frame for each plugin that set something in it, then on every `expire_every`th,
-/// takes out the entities theirs have gone `stale_frames` without.
+/// Counts plugins' frames, and every `expire_every`th takes out entities gone stale.
 fn age(self: *Scene, epoch: u64) void {
     var stale: std.ArrayList(Entity) = .empty;
     defer stale.deinit(self.allocator);

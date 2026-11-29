@@ -1,5 +1,4 @@
-//! The `Scene` area: game and engine plugins putting the game's things in `scene`. A plugin's
-//! entities are its own, by its owner, and go with it. Any thread.
+//! The `Scene` area: plugins putting the game's things in `scene`, theirs till they go. Any thread.
 
 const std = @import("std");
 
@@ -151,8 +150,7 @@ fn kindOf(k: W.Scene.Kind) ?Scene.Kind {
     };
 }
 
-/// Each plugin with entities' name, by owner, copied so diagnostics on another thread can show it
-/// safely. Under `names_lock`.
+/// Plugins' names by owner, copied for diagnostics. Under `names_lock`.
 var names_lock: sync.RwLock = .{};
 var names: std.AutoHashMapUnmanaged(usize, []u8) = .empty;
 
