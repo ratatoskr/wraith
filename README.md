@@ -6,17 +6,28 @@
 [![Zig](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fratatoskr%2Fwraith%2Fmain%2Fbuild.zig.zon&search=minimum_zig_version%5Cs%2A%3D%5Cs%2A%22%28%5B%5E%22%2B%5D%2B%29&replace=%241&label=zig&color=f7a41d&logo=zig&logoColor=white)](https://github.com/ratatoskr/wraith/blob/main/build.zig.zon)
 [![Docs](https://img.shields.io/badge/docs-docs.wraith.io-blue)](https://docs.wraith.io)
 
-A mod loader for Windows games. It runs inside the game, draws an overlay and loads plugins.
+**More from the games you already own.** Photo mode, tweaks and mods for your single-player Windows games, in one overlay. Free and open source.
+
+For makers, it's a framework that runs inside the game: an overlay, a workbench for digging into how the game works, and plugins in any of seven languages with the same API.
 
 Pre-release. Expect breaking changes.
 
-Using it in online games can get you banned. Use it offline or in single-player.
+For offline and single-player games. Using it online can get you banned.
 
 ## Want to download?
 
 Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, finds your games, and installs mods from the [Hub](https://hub.wraith.io). New to it? [Start here](https://docs.wraith.io/play/).
 
 ## Features
+
+For players:
+
+- Photo mode: a free camera, posing, pausing the world and screenshots without the overlay in them.
+- Game speed, and tweaks turned on and off with keys.
+- Installs mods from the Wraith Hub, signed and checked, in the app or in game.
+- Official Unity and Unreal plugins, so the camera, posing and game speed work in games on those engines.
+
+For makers:
 
 - Injects into a game, or loads as a proxy DLL.
 - Finds games on Steam, GOG, Epic, Xbox and itch.io, and spots anti-cheat.
@@ -26,7 +37,6 @@ Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, find
 - Projects: a game's tweaks, scripts, schemas and addresses, saved as plain files in its `workbench/` folder and exported as one `.rwp`.
 - Imports Cheat Engine tables.
 - Plugins in Zig, C, C++, Rust, C#, JavaScript or Lua, all with the same API.
-- Installs plugins from the Wraith Hub, signed and checked.
 - Keybind clashes between plugins get flagged.
 - A command line for games, plugins and dev plugins.
 
