@@ -67,7 +67,7 @@ namespace Display {
     struct View {
         Mat4 viewMatrix;
         Mat4 projection;
-        // False till a plugin sets one, or once the last is over a second old
+        // False till the camera's plugin puts its camera in the scene, or once it's gone
         bool known;
     }
 
@@ -98,10 +98,8 @@ namespace Display {
 }
 
 trait Display {
-    // A lease on the view and output color space, see `Lease`. Only the holder's `setView` and `setColorSpace` count.
+    // A lease on the output color space, see `Lease`. Only the holder's `setColorSpace` counts.
     Lease!LeaseError claimView(keep ?Lease.Changed changed);
-    // Each frame from the view's holder, after the free camera has moved it. Any thread.
-    void setView(Mat4 view, Mat4 projection);
     // The last view set. Any thread.
     View gameView();
     // How the game's output is encoded, for where the swap chain can't say. The swap chain's own

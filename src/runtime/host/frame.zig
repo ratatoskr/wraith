@@ -9,6 +9,7 @@ const api = @import("wraith_api");
 const sync = @import("tuft_sys").sync;
 
 const host = @import("root.zig");
+const Scene = @import("../scene/Scene.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const leases = @import("leases.zig");
 const gfx = @import("tuft_gfx");
@@ -56,6 +57,7 @@ pub fn run() void {
     const has_driver = leases.withHolder(.ticks, {}, checkStalled);
     if (!has_driver) tickNow();
     bus.fire(.{});
+    host.scene.advance();
     host.salamander.pollRender();
     host.threads.checkDelays();
 }
@@ -70,33 +72,35 @@ pub fn onGameThread() bool {
     return id != 0 and id == std.Thread.getCurrentId();
 }
 
-/// What the game's camera showed last, from its plugin.
+/// The camera the game's viewed through: the entity the camera's plugin last steered.
 var view_lock: sync.RwLock = .{};
-var game_view: W.Display.View = .{ .viewMatrix = .identity, .projection = .identity, .known = false };
-/// `core.timing.now()` when it was set, under `view_lock`.
-var view_at: u64 = 0;
-/// Older than this and it's not known any more, since the plugin's stopped saying.
-const view_ns = std.time.ns_per_s;
+var viewed: ?Scene.Entity = null;
 
-/// Through `display.sal`. Only the plugin holding the view's count.
-pub fn setViewFrom(loaded: *const Loaded, view_: W.Mat4, projection: W.Mat4) void {
-    if (!leases.holds(loaded, .view)) return;
-    setView(view_, projection);
-}
-
-pub fn setView(view_: W.Mat4, projection: W.Mat4) void {
+/// From the camera's `steer`, or null as the camera changes hands.
+pub fn viewThrough(e: ?Scene.Entity) void {
     view_lock.lock();
     defer view_lock.unlock();
-    game_view = .{ .viewMatrix = view_, .projection = projection, .known = true };
-    view_at = core.timing.now();
+    viewed = e;
 }
 
-pub fn view() W.Display.View {
+/// The camera on screen, or null till its plugin steers one.
+pub fn viewedEntity() ?Scene.Entity {
     view_lock.lockShared();
     defer view_lock.unlockShared();
-    var v = game_view;
-    v.known = v.known and core.timing.now() -| view_at < view_ns;
-    return v;
+    return viewed;
+}
+
+/// Through the viewed camera's transform and projection, once it has them.
+pub fn view() W.Display.View {
+    const unknown: W.Display.View = .{ .viewMatrix = .identity, .projection = .identity, .known = false };
+    const e = viewedEntity() orelse return unknown;
+    const s = host.scene.scene orelse return unknown;
+    const v = s.view();
+    defer v.end();
+    const t = v.get(Scene.components.Transform, &s.transform, e) orelse return unknown;
+    const cam = v.get(Scene.components.Camera, &s.camera, e) orelse return unknown;
+    const inverse = t.value.world.inverse() orelse return unknown;
+    return .{ .viewMatrix = inverse, .projection = cam.value.projection, .known = true };
 }
 
 /// Through `display.sal`. Kept with the plugin's lease on the view, and only used while it holds it.
@@ -112,10 +116,6 @@ fn keepColorSpace(space: W.ColorSpace, lease: *leases.Lease) void {
 /// As the view changes hands, from `leases`: the new one's color space, or none.
 pub fn viewHandedOver(after: ?*leases.Lease) void {
     hintColorSpace(if (after) |a| a.color_space else null);
-    // The one before's isn't the game's any more, till the new one says
-    view_lock.lock();
-    defer view_lock.unlock();
-    game_view.known = false;
 }
 
 fn hintColorSpace(space: ?W.ColorSpace) void {
@@ -869,27 +869,34 @@ const tests = struct {
         try testing.expectEqual(2, counted.n.load(.acquire));
     }
 
-    test "the game's view, as its plugin last set it, till it's stale" {
+    test "the game's view, through the camera its plugin steers, till the camera changes hands" {
+        try host.scene.start(testing.allocator);
+        defer host.scene.stop(testing.allocator);
         var a: FakePlugin = undefined;
         a.init("a");
         defer a.loaded.deinitForTest();
-        const acting = a.owner().enter();
-        defer acting.end();
         const math = sdk.math;
+        const Impl = @import("scene_area.zig").Impl;
+        const Camera = @import("camera_area.zig").CameraImpl;
 
-        try testing.expectEqual(null, sdk.display.view());
-        const moved = math.Mat4.translation(.{ .x = 2 });
-        // Only the plugin holding the view's count
-        sdk.display.setView(moved, .identity);
-        try testing.expectEqual(null, sdk.display.view());
-        const lease = try sdk.display.claimView(.none);
-        defer lease.release();
-        sdk.display.setView(moved, .identity);
-        const v = sdk.display.view().?;
-        try testing.expectEqual(moved, v.view);
-        // A plugin that's stopped saying doesn't leave an old one
-        view_at -|= 2 * view_ns;
-        try testing.expectEqual(null, sdk.display.view());
+        try testing.expect(!view().known);
+        // Where the camera is, so the view's the inverse
+        const at = math.Mat4.translation(.{ .x = 2 });
+        const camera: W.Scene.Id = .{ .kind = .camera, .key = 0 };
+        Impl.set(&a.loaded, camera, .{ .transform = at });
+        Impl.set(&a.loaded, camera, .{ .camera = .{ .projection = .identity, .fov = 1, .near = 0.1, .far = 100 } });
+        var state: W.FreeCamera.State = undefined;
+        // Only the plugin holding the camera's steers
+        Camera.steer(&a.loaded, 0, &state);
+        try testing.expect(!view().known);
+        const lease = try leases.claim(&a.loaded, .camera, null, null);
+        Camera.steer(&a.loaded, 0, &state);
+        const v = view();
+        try testing.expect(v.known);
+        try testing.expectEqual(math.Mat4.translation(.{ .x = -2 }), v.viewMatrix);
+        // Another holder's camera isn't the game's till it steers one
+        lease.release();
+        try testing.expect(!view().known);
     }
 
     test "a plugin's colour space hint goes with its lease on the view" {

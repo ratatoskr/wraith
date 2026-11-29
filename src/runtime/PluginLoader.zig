@@ -848,7 +848,7 @@ const tests = struct {
         try testing.expectEqual(0, out.js);
     }
 
-    test "script plugins add to Wraith's slots, like Photo mode's, with objects of their traits" {
+    test "script plugins add to Wraith's slots, like the scene window's, with objects of their traits" {
         const host = @import("host/root.zig");
         host.wraith.setIo(testing.io);
         defer host.wraith.setIo(null);
@@ -862,13 +862,13 @@ const tests = struct {
         try install.tmp.dir.createDirPath(io, "plugins/parts/schemas");
         try install.tmp.dir.writeFile(io, .{ .sub_path = "plugins/parts/schemas/out.sal", .data = "struct Out { u32 js; u32 lua; }" });
         try install.pluginManifest("parts", "\"provider\": \"lua\"");
-        // Counts the actor id each draw's for
+        // Counts the entity id each draw's for
         const lua = try std.fmt.allocPrint(testing.allocator,
             \\local wraith = require("wraith")
             \\local sal = require("salamander")
             \\local out = wraith.Parts.Out.at({d})
-            \\wraith.Wraith.ui():contributeTo("photo.inspector", sal.implement("Wraith.PhotoPart", {{
-            \\  describe = function(self) return {{ id = "lua", kind = "actor", title = "From Lua" }} end,
+            \\wraith.Wraith.ui():contributeTo("scene.inspector", sal.implement("Wraith.ScenePart", {{
+            \\  describe = function(self) return {{ id = "lua", kind = "skeleton", title = "From Lua" }} end,
             \\  draw = function(self, target) out.lua = out.lua + target.id end,
             \\}}))
         , .{@intFromPtr(&out)});
@@ -881,8 +881,8 @@ const tests = struct {
             \\import {{ Wraith, Parts }} from "wraith";
             \\import {{ implement }} from "salamander";
             \\const out = Parts.Out.at({d});
-            \\Wraith.ui().contributeTo("photo.inspector", implement("Wraith.PhotoPart", {{
-            \\  describe() {{ return {{ id: "js", kind: "actor", title: "From JS" }}; }},
+            \\Wraith.ui().contributeTo("scene.inspector", implement("Wraith.ScenePart", {{
+            \\  describe() {{ return {{ id: "js", kind: "skeleton", title: "From JS" }}; }},
             \\  draw(target) {{ out.js += Number(target.id); }},
             \\}}));
         , .{@intFromPtr(&out)});
@@ -893,16 +893,16 @@ const tests = struct {
         try testing.expectEqual(.loaded, install.info("parts").?.state);
         try testing.expectEqual(.loaded, install.info("parts_js").?.state);
 
-        // Both, described as they said, drawn for the actor picked
+        // Both, described as they said, drawn for the character picked
         const slots = host.slots;
-        var held = slots.take(.photo_inspector);
+        var held = slots.take(.scene_inspector);
         defer held.end();
         var titled: usize = 0;
         for (held.items()) |e| {
             if (e.own) continue;
             if (std.mem.eql(u8, e.title, "From Lua") or std.mem.eql(u8, e.title, "From JS")) titled += 1;
-            try testing.expectEqualStrings("actor", e.kind);
-            slots.draw(e, .{ .kind = "actor", .id = 7 });
+            try testing.expectEqualStrings("skeleton", e.kind);
+            slots.draw(e, .{ .kind = "skeleton", .id = 7 });
         }
         try testing.expectEqual(2, titled);
         try testing.expectEqual(Out{ .js = 7, .lua = 7 }, out);

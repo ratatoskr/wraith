@@ -36,6 +36,8 @@ namespace Wraith;
     Net net();
     // Posing characters, fed skeletons by game and engine plugins
     Posing posing();
+    // What's in the game, described by game and engine plugins
+    Scene scene();
     Settings settings();
     Sound sound();
     // Locks shared between plugins, threads and tasks

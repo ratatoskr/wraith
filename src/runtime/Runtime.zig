@@ -140,6 +140,10 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     errdefer Libraries.global.deinit();
     Images.global = .init(allocator);
     errdefer Images.global.deinit();
+    try host.scene.start(allocator);
+    errdefer host.scene.stop(allocator);
+    try host.posing.start(allocator);
+    errdefer host.posing.stop(allocator);
     self.previous_recorder = memory.scans.setRecorder(Names.recordOwn);
     errdefer _ = memory.scans.setRecorder(self.previous_recorder);
     // Before plugins, so they find the game's C# as soon as it's running
@@ -201,6 +205,9 @@ pub fn destroy(self: *Runtime) void {
     SharedSchemas.global.deinit();
     Libraries.global.deinit();
     Images.global.deinit();
+    // After plugins and the game, which fill and read it
+    host.posing.stop(self.allocator);
+    host.scene.stop(self.allocator);
     OriginalCode.global.release();
     // Its hook goes with the rest
     crash.uninstall();

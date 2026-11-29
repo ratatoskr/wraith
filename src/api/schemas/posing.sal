@@ -1,37 +1,10 @@
-// Posing characters' bones and blend shapes. A game or engine plugin hands Wraith each animated
-// skeleton and its shapes, and Wraith applies the player's edits and does the rest. Any thread.
+// Posing characters' bones and blend shapes. A game or engine plugin puts each character in the scene
+// with its skeleton, its transform and any shapes, and hands Wraith its animated bones and weights
+// each frame, which Wraith changes in place to the player's pose. Any thread. See docs/scene.md.
 
 namespace Wraith;
 
 namespace Posing {
-    struct Bone {
-        // Edits are kept by it, so keep it stable across frames
-        string name;
-        // Its parent's index, which must come before it, or -1
-        i32 parent;
-    }
-
-    // An actor's skeleton, this frame.
-    struct Skeleton {
-        // Stable while the actor's around, like its address
-        u64 id;
-        // Shown in the list of actors
-        string name;
-        []Bone bones;
-        // From the bones' space to the world's, or the identity if they're in the world already
-        Mat4 to_world;
-    }
-
-    // One blend shape, or morph target, on one of an actor's meshes.
-    struct Shape {
-        // Edits are kept by it and its mesh, so keep both stable
-        string name;
-        // Which mesh it's on, like the face or the body
-        string mesh;
-        // Only ever on or off: a checkbox, and its weight's 0 or 1
-        bool toggle;
-    }
-
     // Scaled, then turned, then moved
     struct Transform {
         Vec3 position;
@@ -51,7 +24,7 @@ namespace Posing {
         f32 weight;
     }
 
-    // A `.pose` file, as JSON: an actor as posed, and the edits that made it.
+    // A `.pose` file, as JSON: a character as posed, and the edits that made it.
     struct PoseFile {
         // Goes up when what's in it changes
         u32 version;
@@ -67,16 +40,18 @@ namespace Posing {
 }
 
 trait Posing {
-    // A lease on posing the game's characters, see `Lease`. Only the holder's skeletons are posed.
+    // A lease on posing the game's characters, see `Lease`. Only the holder's are posed.
     Lease!LeaseError claim(keep ?Lease.Changed changed);
-    // It holds the lease and posing's on. When false the game can skip building skeletons.
+    // It holds the lease and posing's in use. When false the game can skip handing bones over.
     bool active();
-    // Every frame per actor, after animation, IK and physics and before anything follows it.
-    // `matrices` has one per bone, row-vector style, changed in place.
-    void pose(Skeleton skeleton, Mat4* matrices);
-    // Every frame per actor with shapes, after `pose` and before skinning. `weights` has one per
-    // shape, 0 to 1, changed in place. `actor` is the skeleton's id.
-    void shapes(u64 actor, []Shape list, f32* weights);
-    // Whether the player's picked or edited `actor`, so the game can animate it in full.
-    bool wanted(u64 actor);
+    // Every frame per entity with a skeleton, like a character or what's attached to one, after
+    // animation, IK and physics and before anything follows it. `entity` has its skeleton and
+    // transform in the scene. `matrices` has one per bone of its skeleton, in the bones' space, which
+    // its transform takes to the world's, row-vector style, changed in place.
+    void pose(Scene.Id entity, Mat4* matrices);
+    // Every frame per entity with shapes, after `pose` and before skinning. `weights` has one per
+    // shape in its shapes, 0 to 1, changed in place.
+    void shapes(Scene.Id entity, f32* weights);
+    // Whether the player's picked or posed it, so the game can animate it in full.
+    bool wanted(Scene.Id entity);
 }

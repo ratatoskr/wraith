@@ -259,9 +259,9 @@ trait Ui {
     // `workbench` slot. Gone with the plugin. Any thread.
     Contribution!SlotError addWorkbenchTab(keep WorkbenchTab tab);
 
-    // Adds `contribution` to a slot, an object of the trait its `Slot.Info` says: `PhotoPart` for Photo
-    // mode's, `SettingsSection` for `settings`, `WorkbenchTab` for `workbench`, or a plugin slot's own.
-    // A script names its trait first, like `salamander.implement("Wraith.PhotoPart", obj)`. Gone with
+    // Adds `contribution` to a slot, an object of the trait its `Slot.Info` says: `ScenePart` for the
+    // scene window's, `SettingsSection` for `settings`, `WorkbenchTab` for `workbench`, or a plugin slot's own.
+    // A script names its trait first, like `salamander.implement("Wraith.ScenePart", obj)`. Gone with
     // the plugin. Any thread
     Contribution!SlotError contributeTo(string slot, keep object contribution);
     // A slot of the plugin's own, `plugin.id` to others, which they add objects of its trait to with

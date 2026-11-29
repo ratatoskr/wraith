@@ -33,10 +33,11 @@ const ui_area = @import("../../host/ui_area.zig");
 const SettingsWindow = @import("SettingsWindow.zig");
 const slots = @import("../../host/slots.zig");
 const AboutWindow = @import("AboutWindow.zig");
+const SceneWindow = @import("SceneWindow.zig");
 const ShellSettings = @import("ShellSettings.zig");
 const Screenshot = @import("../../Screenshot.zig");
-const Photo = @import("../../photo/Photo.zig");
-const photo_area = @import("../../host/photo_area.zig");
+const FreeCamera = @import("../../camera/Camera.zig");
+const camera_area = @import("../../host/camera_area.zig");
 pub const DevPlugins = @import("DevPlugins.zig");
 pub const Registry = @import("../../settings/Registry.zig");
 const Chord = wraith_platform.input.Chord;
@@ -74,7 +75,8 @@ own: ShellSettings = undefined,
 /// Screenshots on a key. Null without files, like in tests.
 screenshot: ?*Screenshot = null,
 /// The free camera and posing. Null without files, like in tests.
-photo: ?*Photo = null,
+/// The free camera, which plugins hand the game's camera to. Null without the game's files.
+camera: ?*FreeCamera = null,
 /// What the overlay key brings up. Render thread.
 hub: Hub = .{},
 /// Wraith's own windows, which the bar opens. Render thread.
@@ -112,7 +114,7 @@ pub const Windows = struct {
     tweaks: TweaksWindow = .{},
     settings: SettingsWindow = .{},
     about: AboutWindow = .{},
-    photo: Photo.Window = .{},
+    scene: SceneWindow = .{},
 };
 
 pub fn create(allocator: std.mem.Allocator, overlay: *Overlay, keybinds: *Keybinds, options: Options) !*Shell {
@@ -157,7 +159,7 @@ pub fn create(allocator: std.mem.Allocator, overlay: *Overlay, keybinds: *Keybin
     self.windows.mods.shell = self;
     self.windows.tweaks.shell = self;
     self.windows.settings.shell = self;
-    inline for (.{ "mods", "tweaks", "settings", "about", "photo" }) |name| try self.windows.system.add(&@field(self.windows, name));
+    inline for (.{ "mods", "tweaks", "settings", "about", "scene" }) |name| try self.windows.system.add(&@field(self.windows, name));
     self.own = try ShellSettings.add(self, registry);
     errdefer self.own.remove();
     if (options.io) |io| {
@@ -171,16 +173,23 @@ pub fn create(allocator: std.mem.Allocator, overlay: *Overlay, keybinds: *Keybin
         allocator.destroy(s);
     };
     if (options.io != null) {
-        self.photo = try Photo.create(allocator, registry, overlay, keybinds);
-        photo_area.set(self.photo);
+        const cam = try allocator.create(FreeCamera);
+        errdefer allocator.destroy(cam);
+        try cam.init(registry, overlay, keybinds);
+        self.camera = cam;
+        camera_area.set(cam);
     }
-    errdefer if (self.photo) |p| {
-        photo_area.set(null);
-        p.destroy();
+    errdefer if (self.camera) |c| {
+        camera_area.set(null);
+        c.deinit();
+        allocator.destroy(c);
     };
-    self.windows.photo.photo = self.photo;
-    if (self.photo) |p| p.window = &self.windows.photo;
-    if (self.photo) |p| p.screenshot = self.screenshot;
+    self.windows.scene.camera = self.camera;
+    self.windows.scene.screenshot = self.screenshot;
+    self.windows.scene.posing.toasts = &overlay.host.toasts;
+    try self.windows.scene.setup(registry);
+    // Every frame, even when the overlay can't draw, so the free camera keeps moving
+    if (self.camera != null) try overlay.update.subscribe(&self.scope, self, tickCamera);
     self.applyFrameSettings(self.own.frameStats());
     self.applyThemeSetting();
     Workbench.keys.apply(self.own.workbenchKeys());
@@ -235,6 +244,10 @@ fn openProject(allocator: std.mem.Allocator, io: std.Io, game_dir: []const u8, l
     return project;
 }
 
+fn tickCamera(self: *Shell) void {
+    if (self.camera) |c| c.tick();
+}
+
 pub fn destroy(self: *Shell) void {
     self.scope.deinit(); // waits for a draw in flight
     // Before the keys its scripts bound go
@@ -247,10 +260,11 @@ pub fn destroy(self: *Shell) void {
     self.registry.remove(self.overlay_key);
     self.registry.remove(self.workbench_key);
     self.own.remove();
-    // Plugins stop reaching it first, then it waits for its frame in flight
-    if (self.photo) |p| {
-        photo_area.set(null);
-        p.destroy();
+    // Plugins stop reaching it first; its frames stopped with the scope
+    if (self.camera) |c| {
+        camera_area.set(null);
+        c.deinit();
+        self.allocator.destroy(c);
     }
     // Waits for one saving
     if (self.screenshot) |s| {
@@ -264,6 +278,8 @@ pub fn destroy(self: *Shell) void {
     self.windows.settings.deinit();
     self.windows.mods.deinit(self.options.io);
     self.windows.tweaks.deinit(self.allocator);
+    self.windows.scene.hold.release(self.overlay);
+    self.windows.scene.deinit();
     // Waits for its thread, and saves its layout
     self.workbench.destroy();
     if (self.tweaks) |t| t.destroy();
@@ -485,8 +501,10 @@ fn draw(self: *Shell) void {
         defer hub.end();
         self.hub.draw(self);
     }
+    self.windows.scene.takeWindowKey();
+    self.windows.scene.hold.set(self.overlay, self.windows.scene.window.open);
     // What drew last frame is what's showing; a closed window drew nothing
-    inline for (.{ .settings, .photo_toolbar, .photo_scene, .photo_inspector, .photo_row, .photo_menu, .photo_tools }) |slot| slots.settleSlot(slot);
+    inline for (.{ .settings, .scene_toolbar, .scene_inspector }) |slot| slots.settleSlot(slot);
     {
         const windows = core.timing.scope("shell windows");
         defer windows.end();
@@ -822,62 +840,41 @@ const tests = struct {
         }
     }
 
-    test "Photo mode opens on its key, draws each part, and closing it stops posing" {
+    test "the scene window holds the game's input while it's open, and gives it back once it's closed" {
         var rig: Rig = undefined;
         try rig.init(.{});
         defer rig.deinit();
         const shell = try Shell.create(testing.allocator, rig.overlay, rig.keybinds, .{ .io = testing.io });
         defer shell.destroy();
-        const photo = shell.photo.?;
-        const window = &shell.windows.photo;
+        const window = &shell.windows.scene;
         rig.present();
         try testing.expect(!window.window.open);
+        try testing.expect(shell.camera != null);
 
-        // An actor with a face, like a plugin hands over
-        {
-            const Bone = struct { name: []const u8, parent: i32 };
-            const Shape = struct { name: []const u8, mesh: []const u8 };
-            const bones = [_]Bone{ .{ .name = "hips", .parent = -1 }, .{ .name = "head", .parent = 0 } };
-            var matrices = [_]@import("tuft_math").Mat4{ .identity, .identity };
-            const shapes = [_]Shape{.{ .name = "blink", .mesh = "Face" }};
-            var weights = [_]f32{0};
-            photo.posing.store.pose(7, "Rean", &bones, &matrices, .identity);
-            photo.posing.store.shape(7, &shapes, &weights);
-        }
-
-        photo.setOpen(true);
+        window.window.open = true;
         for (0..2) |_| rig.present();
-        try testing.expect(window.window.open);
         try testing.expect(rig.overlay.cursorRequested());
-
-        for ([_]struct { []const u8, u64 }{ .{ "world", 0 }, .{ "cameras", 0 }, .{ "camera", 0 }, .{ "camera", 3 }, .{ "actors", 0 } }) |k| {
-            photo.scene.select(k[0], k[1]);
-            for (0..2) |_| rig.present();
-        }
-        // Picking a bone in the game shows its actor
-        photo.posing.select(photo.posing.store.byId(7).?, 1);
-        for (0..2) |_| rig.present();
-        try testing.expectEqual(7, photo.scene.panelOf(photo.scene.active().?).id);
 
         window.window.open = false;
         for (0..2) |_| rig.present();
-        try testing.expect(!photo.isOpen());
         try testing.expect(!rig.overlay.cursorRequested());
     }
 
-    test "a plugin's contributions show in Photo mode's tree and inspector, and on its Settings page" {
+    test "a plugin's parts show in the scene window, for an entity with their component, and on its Settings page" {
         const sdk = @import("wraith_sdk");
         const Loaded = @import("../../PluginLoader.zig").Loaded;
         const W = @import("wraith_api").wraith;
+        const scene_area = @import("../../host/scene_area.zig");
         var rig: Rig = undefined;
         try rig.init(.{});
         defer rig.deinit();
         // Room for the window's tree and inspector, since the rig's window starts tiny
         try testing.expect(@import("tuft_window").setSize(rig.hwnd, .{ .width = 1280, .height = 800 }));
         try testing.expect(rig.resize(1280, 800));
+        try scene_area.start(testing.allocator);
+        defer scene_area.stop(testing.allocator);
         const shell = try Shell.create(testing.allocator, rig.overlay, rig.keybinds, .{ .io = testing.io });
         defer shell.destroy();
-        const photo = shell.photo.?;
 
         var loaded: Loaded = undefined;
         loaded.initForTest(testing.allocator, "lights");
@@ -898,36 +895,35 @@ const tests = struct {
                 self.count += 1;
             }
         };
-        var node: Draws = .{};
         var facet: Draws = .{};
+        var tool: Draws = .{};
         var page: Draws = .{};
-        var node_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "lamp", .parent = "world", .kind = "light", .node = 1, .title = "Lamp" } };
-        var facet_part: sdk.slots.PhotoPart = .{ .info = .{ .kind = "light", .title = "Colour", .open = true } };
+        var facet_part: sdk.slots.ScenePart = .{ .info = .{ .kind = "camera", .title = "Colour", .open = true } };
+        var tool_part: sdk.slots.ScenePart = .{ .info = .{ .id = "flash" } };
         var section: sdk.slots.SettingsSection = .{ .info = .{ .title = "Lights", .open = true } };
-        const lamp = try sdk.slots.addPhotoPart("photo.scene", &node_part, &node, Draws.draw);
-        _ = try sdk.slots.addPhotoPart("photo.inspector", &facet_part, &facet, Draws.draw);
+        _ = try sdk.slots.addScenePart("scene.inspector", &facet_part, &facet, Draws.draw);
+        _ = try sdk.slots.addScenePart("scene.toolbar", &tool_part, &tool, Draws.draw);
         _ = try sdk.slots.addSettingsSection(&section, &page, Draws.drawPage);
+        sdk.scene.setCamera(0, .identity, .identity, .{});
 
-        photo.setOpen(true);
-        for (0..2) |_| rig.present();
-        try testing.expect(!lamp.isOpen());
-        // Picking it shows its own draw and the inspector's for its kind
-        lamp.focus();
+        const window = &shell.windows.scene;
+        window.window.open = true;
+        window.selection.set(.{ .owner = @intFromPtr(&loaded.owner), .kind = .camera, .id = 0 }, null);
         for (0..3) |_| rig.present();
-        try testing.expect(photo.scene.isSelected("light", 1));
-        try testing.expect(node.count > 0 and facet.count > 0);
-        try testing.expectEqualStrings("light", facet.kind[0..facet.kind_len]);
-        try testing.expect(lamp.isOpen());
+        // On the toolbar, and in the inspector for what has a camera
+        try testing.expect(tool.count > 0 and facet.count > 0);
+        try testing.expectEqualStrings("camera", facet.kind[0..facet.kind_len]);
 
         // Its page in Settings, though it has no settings of its own
         shell.windows.settings.showGroup(loaded.displayName());
         for (0..3) |_| rig.present();
         try testing.expect(page.count > 0);
 
+        window.window.open = false;
         loaded.owner.close();
-        const drawn = node.count;
+        const drawn = facet.count;
         for (0..2) |_| rig.present();
-        try testing.expectEqual(drawn, node.count);
+        try testing.expectEqual(drawn, facet.count);
         loaded.deinitForTest();
     }
 
@@ -1693,4 +1689,5 @@ const tests = struct {
 test {
     _ = tests;
     _ = ShellSettings;
+    _ = @import("Selection.zig");
 }

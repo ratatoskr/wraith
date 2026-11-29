@@ -44,7 +44,7 @@ adding_starts: bool = false,
 page: PageKind = .wraith,
 page_name: [96]u8 = undefined,
 page_name_len: usize = 0,
-/// The Game speed page's, the same speed the Workbench and Photo mode show.
+/// The Game speed page's, the same speed the Workbench and the scene window show.
 speed: GameSpeed = .{},
 /// This frame's lists, names and text boxes, freed at the start of the next.
 frame: std.heap.ArenaAllocator = .init(core.heap.main),

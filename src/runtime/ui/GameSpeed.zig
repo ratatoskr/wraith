@@ -18,7 +18,7 @@ pub const max = 10;
 /// Why it only speeds up, for wherever it's explained.
 pub const only_faster = "This game has no plugin that handles its speed, so Wraith can only speed it up.";
 /// Why it can't be changed now, for wherever it's explained.
-pub const off_now = "This game's plugin keeps its speed as it is for now, and turns speed on where it works, like in a photo mode.";
+pub const off_now = "This game's plugin keeps its speed as it is for now, and turns speed on where it works, like in the game's own photo mode.";
 
 pub const Options = struct {
     /// The slider's, unscaled. 0 takes what's left of the line.

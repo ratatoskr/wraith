@@ -20,7 +20,9 @@ const code_area = @import("code_area.zig");
 const files_area = @import("files_area.zig");
 const net_area = @import("net_area.zig");
 const game_area = @import("game_area.zig");
-const photo_area = @import("photo_area.zig");
+const camera_area = @import("camera_area.zig");
+const scene_area = @import("scene_area.zig");
+const posing_area = @import("posing_area.zig");
 const lists = @import("lists.zig");
 const hooks_area = @import("hooks_area.zig");
 const managed_area = @import("managed_area.zig");
@@ -40,8 +42,9 @@ pub const Config = W.Config;
 pub const Threads = W.Threads;
 pub const Display = W.Display;
 pub const Game = game_area.Game;
-pub const FreeCamera = photo_area.FreeCamera;
-pub const Posing = photo_area.Posing;
+pub const FreeCamera = camera_area.FreeCamera;
+pub const Posing = camera_area.Posing;
+pub const SceneArea = scene_area.Area;
 pub const Lists = W.Lists;
 pub const ItemList = W.ItemList;
 pub const SchemaArea = host.schemas.Area;
@@ -117,6 +120,7 @@ pub const Tables = struct {
     game: *const sal.Table(Game),
     camera: *const sal.Table(FreeCamera),
     posing: *const sal.Table(Posing),
+    scene: *const sal.Table(SceneArea),
     lists: *const sal.Table(Lists),
     item_list: *const sal.Table(ItemList),
     schema: *const sal.Table(SchemaArea),
@@ -205,8 +209,9 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .threads = h.adopt(Threads, sal.implement(Threads, ThreadsImpl), o) catch return null,
         .display = h.adopt(Display, sal.implement(Display, DisplayImpl), o) catch return null,
         .game = h.adopt(Game, sal.implement(Game, game_area.Impl), o) catch return null,
-        .camera = h.adopt(FreeCamera, sal.implement(FreeCamera, photo_area.CameraImpl), o) catch return null,
-        .posing = h.adopt(Posing, sal.implement(Posing, photo_area.PosingImpl), o) catch return null,
+        .camera = h.adopt(FreeCamera, sal.implement(FreeCamera, camera_area.CameraImpl), o) catch return null,
+        .posing = h.adopt(Posing, sal.implement(Posing, posing_area.Impl), o) catch return null,
+        .scene = h.adopt(SceneArea, sal.implement(SceneArea, scene_area.Impl), o) catch return null,
         .lists = h.adopt(Lists, sal.implement(Lists, ListsImpl), o) catch return null,
         .item_list = h.adopt(ItemList, sal.implement(ItemList, ItemListImpl), o) catch return null,
         .schema = h.adopt(SchemaArea, sal.implement(SchemaArea, host.schemas.SchemaImpl), o) catch return null,
@@ -316,6 +321,10 @@ const Root = struct {
 
     pub fn posing(loaded: *Loaded) sal.Object(Posing) {
         return area(loaded, Posing, "posing");
+    }
+
+    pub fn scene(loaded: *Loaded) sal.Object(SceneArea) {
+        return area(loaded, SceneArea, "scene");
     }
 
     pub fn leases(loaded: *Loaded) sal.Object(Leases) {
@@ -542,7 +551,7 @@ const ListsImpl = struct {
             handlers.release();
             return error.Failed;
         };
-        const record = lists.open(loaded, id, .plain, .{
+        const record = lists.open(loaded, id, .{
             .title = options.title,
             .pick = options.pick,
             .current_by_default = options.current_by_default,
@@ -582,27 +591,6 @@ const ItemListImpl = struct {
         record.stop();
     }
 };
-
-/// The free camera's list of the plugin's cameras, the same each call. Only the first call's handlers are kept.
-pub fn cameraList(loaded: *Loaded, add: ?W.ItemList.Add, rename: ?W.ItemList.Rename) sal.Object(ItemList) {
-    var handlers: lists.Handlers = .{ .add = add, .rename = rename };
-    const t = tablesOf(loaded) orelse {
-        handlers.release();
-        return .{};
-    };
-    const id = lists.cameras_id;
-    const r = lists.open(loaded, id, .cameras, .{
-        .title = "Cameras",
-        .pick = .one,
-        .current_by_default = true,
-        .current_label = "On screen",
-    }, handlers) catch blk: {
-        // Open already, or it couldn't be, so these aren't its
-        handlers.release();
-        break :blk lists.find(loaded, id) orelse return .{};
-    };
-    return .init(r, t.item_list);
-}
 
 // Tweaks
 
@@ -869,10 +857,6 @@ const DisplayImpl = struct {
         };
         const l = host.leases.claim(loaded, .view, changed, null) catch return error.Failed;
         return .init(l, t.lease);
-    }
-
-    pub fn setView(loaded: *Loaded, view_: W.Mat4, projection: W.Mat4) void {
-        frame.setViewFrom(loaded, view_, projection);
     }
 
     pub fn gameView(_: *Loaded) W.Display.View {

@@ -187,6 +187,10 @@ const State = struct {
                 s.rescan_at = now;
             }
         }
+        // Usually every folder's watched, so there's nothing to copy
+        for (s.folders.items) |f| {
+            if (f.dir == null) break;
+        } else return;
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         for (devPlugins(s.loader, arena.allocator())) |d| {
@@ -216,17 +220,26 @@ fn run(t: *Jobs.Thread, loader: *PluginLoader) void {
         s.settings = w.add(settings_dir, false) catch null;
     };
     s.settings_stamp = settingsStamp(loader);
-    s.syncFolders();
-    // What the unwatched folders' builds are as watching starts
-    s.poll(poll_ns);
+    {
+        const timed = core.timing.scope("dev plugin watch");
+        defer timed.end();
+        s.syncFolders();
+        // What the unwatched folders' builds are as watching starts
+        s.poll(poll_ns);
+    }
     while (!t.shouldStop()) {
         const now = core.timing.now();
-        if (s.watcher) |*w| {
-            if (w.wait(100)) |event| {
-                var e = event;
-                s.handle(&e, now);
-            }
-        } else if (!t.sleep(100)) break;
+        const event = if (s.watcher) |*w| w.wait(100) else blk: {
+            if (!t.sleep(100)) return;
+            break :blk null;
+        };
+        // What it does once awake, so its allocations count against something, unlike the wait
+        const timed = core.timing.scope("dev plugin watch");
+        defer timed.end();
+        if (event) |ev| {
+            var e = ev;
+            s.handle(&e, now);
+        }
         const after = core.timing.now();
         s.settle(after);
         s.poll(after);

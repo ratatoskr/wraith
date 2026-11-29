@@ -12,7 +12,7 @@ const core = @import("wraith_core");
 const host = @import("root.zig");
 const ranked = @import("ranked.zig");
 const game_area = @import("game_area.zig");
-const photo_area = @import("photo_area.zig");
+const camera_area = @import("camera_area.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 
 const W = api.wraith;
@@ -23,9 +23,9 @@ pub const Part = enum {
     ticks,
     /// The game's speed, see `game_area`.
     speed,
-    /// The game's camera, for the free camera, see `photo_area`.
+    /// The game's camera, for the free camera, see `camera_area`.
     camera,
-    /// The game's characters' skeletons, for posing, see `photo_area`.
+    /// The game's characters' skeletons, for posing, see `camera_area`.
     posing,
     /// The game's view and output color space, see `frame`.
     view,
@@ -51,8 +51,6 @@ pub const Lease = struct {
 
     /// `speed`'s: gets the speed while it holds it.
     speed: ?W.Game.SpeedHandler = null,
-    /// `camera`'s, from `setWorld`, given to the free camera once it holds it. Under the part's lock.
-    world: ?W.FreeCamera.World = null,
     /// `view`'s, from `setColorSpace`. Under the part's lock.
     color_space: ?W.ColorSpace = null,
     /// `ticks`': `core.timing.now()` when it got them or last ticked.
@@ -253,8 +251,9 @@ fn handOver(part: Part, before: ?*Lease, after: ?*Lease) void {
     switch (part) {
         .ticks => host.frame.ticksHandedOver(after),
         .speed => game_area.speedHandedOver(before, after),
-        .camera => photo_area.cameraHandedOver(after),
-        .posing => photo_area.posingHandedOver(before),
+        .camera => host.frame.viewThrough(null),
+        // Edits are its characters', which go with them
+        .posing => {},
         .view => host.frame.viewHandedOver(after),
     }
 }

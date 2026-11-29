@@ -27,16 +27,10 @@ pub const View = struct {
     }
 };
 
-/// Lease on the view and color space, for game or engine plugins. Only the holder's setters count.
+/// Lease on the color space, for game or engine plugins. Only the holder's setter counts.
 pub fn claimView(changed: Lease.Changed) error{ OwnerGone, Failed }!Lease {
     const owner = Owner.current() orelse return error.OwnerGone;
     return .{ .object = owner.root.display().claimView(changed.callback) catch return error.Failed };
-}
-
-/// Sets the view each frame, after the free camera moved it. Holder only, any thread.
-pub fn setView(view_: Mat4, projection: Mat4) void {
-    const owner = Owner.current() orelse return;
-    owner.root.display().setView(view_, projection);
 }
 
 /// Sets the output color space, like HDR10, where the swap chain can't say. Holder only, any thread.

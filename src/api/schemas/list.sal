@@ -1,4 +1,4 @@
-// Lists of a plugin's things, like the game's cameras, that Wraith shows for the player to pick from.
+// Lists of a plugin's things, like lights, that Wraith shows for the player to pick from.
 // The plugin supplies items; Wraith keeps the picks and sends button presses back. Any thread.
 
 namespace Wraith;

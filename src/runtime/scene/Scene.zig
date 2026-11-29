@@ -1,0 +1,466 @@
+//! What's in the game, as an ECS: entities, each its plugin's id, and a `Table` of values per
+//! component type, shared ones here and systems' own registered with `add`. Values are immutable
+//! once in, so readers never wait: a `View` pins the epoch it opened in, and what's replaced after
+//! is kept till no view that old is open. An entity goes when it's removed, with its plugin, or
+//! once its plugin's gone `stale_frames` of its own without setting it, so a loading screen or a
+//! pause takes nothing. Any thread, `advance` on the render thread. See docs/scene.md.
+
+const Scene = @This();
+
+const std = @import("std");
+const sync = @import("tuft_sys").sync;
+const Atomic = @import("tuft_arch").atomic.Value;
+
+pub const components = @import("components.zig");
+pub const Entity = @import("Table.zig").Entity;
+pub const Kind = @import("Table.zig").Kind;
+pub const Table = @import("Table.zig").Table;
+pub const Stats = @import("Table.zig").Stats;
+pub const Undo = @import("Undo.zig");
+pub const Live = @import("Live.zig").Live;
+
+/// Frames its plugin sets something in, before an entity it's stopped setting goes.
+pub const stale_frames = 120;
+/// Frames between looks for stale entities.
+const expire_every = 30;
+
+allocator: std.mem.Allocator,
+/// Edits to undoable tables, a step per `snapshot`.
+undo: Undo,
+/// Goes up each frame. Changes retire values into the epoch they're made in.
+epoch: Atomic(u64) = .init(1),
+
+name: Table(components.Name),
+parent: Table(components.Parent),
+transform: Table(components.Transform),
+skeleton: Table(components.Skeleton),
+attachment: Table(components.Attachment),
+camera: Table(components.Camera),
+space: Table(components.Space),
+shapes: Table(components.Shapes),
+
+/// Every table, the shared ones and systems', so removing an entity or a plugin reaches them all.
+/// Under `tables_lock`.
+tables_lock: sync.RwLock = .{},
+tables: std.ArrayList(AnyTable) = .empty,
+
+/// The epochs views are open in, and how many in each. Under `views_lock`.
+views_lock: sync.Mutex = .{},
+views: std.AutoArrayHashMapUnmanaged(u64, u32) = .empty,
+
+/// When each entity was last set, in its plugin's own frames, and each plugin's. Under `life_lock`.
+life_lock: sync.Mutex = .{},
+seen: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+plugins: std.AutoHashMapUnmanaged(usize, Plugin) = .empty,
+
+const Plugin = struct {
+    /// Frames it's set something in
+    frames: u64 = 0,
+    /// Whether it has this frame
+    busy: bool = false,
+};
+
+/// A table of any type, for what every table does.
+pub const AnyTable = struct {
+    ctx: *anyopaque,
+    /// Its component type's, like "Transform"
+    name: []const u8,
+    remove: *const fn (ctx: *anyopaque, e: Entity, epoch: u64) void,
+    forget: *const fn (ctx: *anyopaque, owner: usize, epoch: u64) void,
+    reclaim: *const fn (ctx: *anyopaque, oldest: u64) void,
+    stats: *const fn (ctx: *anyopaque) Stats,
+    entities: *const fn (ctx: *anyopaque, a: std.mem.Allocator, out: *std.ArrayList(Entity)) error{OutOfMemory}!void,
+    /// `e`'s generation and value in a few words. Through an open view
+    describe: *const fn (ctx: *anyopaque, e: Entity, buf: []u8) ?Described,
+
+    pub fn of(comptime T: type, t: *Table(T)) AnyTable {
+        const Fns = struct {
+            fn remove(ctx: *anyopaque, e: Entity, epoch: u64) void {
+                as(ctx).remove(e, epoch);
+            }
+            fn forget(ctx: *anyopaque, owner: usize, epoch: u64) void {
+                as(ctx).forget(owner, epoch);
+            }
+            fn reclaim(ctx: *anyopaque, oldest: u64) void {
+                as(ctx).reclaim(oldest);
+            }
+            fn stats(ctx: *anyopaque) Stats {
+                return as(ctx).stats();
+            }
+            fn entities(ctx: *anyopaque, a: std.mem.Allocator, out: *std.ArrayList(Entity)) error{OutOfMemory}!void {
+                return as(ctx).entities(a, out);
+            }
+            fn describe(ctx: *anyopaque, e: Entity, buf: []u8) ?Described {
+                const got = as(ctx).get(e) orelse return null;
+                return .{ .generation = got.generation, .text = components.summarize(T, got.value, buf) };
+            }
+            fn as(ctx: *anyopaque) *Table(T) {
+                return @ptrCast(@alignCast(ctx));
+            }
+        };
+        return .{ .ctx = t, .name = typeName(T), .remove = Fns.remove, .forget = Fns.forget, .reclaim = Fns.reclaim, .stats = Fns.stats, .entities = Fns.entities, .describe = Fns.describe };
+    }
+};
+
+pub const Described = struct { generation: u64, text: []const u8 };
+
+/// A live table as any table, so its values go with their entities too.
+pub fn anyLive(comptime T: type, t: *Live(T), name: []const u8) AnyTable {
+    const Fns = struct {
+        fn remove(ctx: *anyopaque, e: Entity, _: u64) void {
+            as(ctx).remove(e);
+        }
+        fn forget(ctx: *anyopaque, owner: usize, _: u64) void {
+            as(ctx).forget(owner);
+        }
+        fn reclaim(_: *anyopaque, _: u64) void {}
+        fn stats(ctx: *anyopaque) Stats {
+            return as(ctx).stats();
+        }
+        fn entities(ctx: *anyopaque, a: std.mem.Allocator, out: *std.ArrayList(Entity)) error{OutOfMemory}!void {
+            return as(ctx).entities(a, out);
+        }
+        fn describe(ctx: *anyopaque, e: Entity, buf: []u8) ?Described {
+            const got = as(ctx).describe(e, buf) orelse return null;
+            return .{ .generation = got.generation, .text = got.text };
+        }
+        fn as(ctx: *anyopaque) *Live(T) {
+            return @ptrCast(@alignCast(ctx));
+        }
+    };
+    return .{ .ctx = t, .name = name, .remove = Fns.remove, .forget = Fns.forget, .reclaim = Fns.reclaim, .stats = Fns.stats, .entities = Fns.entities, .describe = Fns.describe };
+}
+
+/// The last part of `T`'s name, like "Transform".
+pub fn typeName(comptime T: type) []const u8 {
+    const full = @typeName(T);
+    return full[if (std.mem.lastIndexOfScalar(u8, full, '.')) |i| i + 1 else 0..];
+}
+
+/// Where it'll stay, since its tables are registered by address.
+pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+    self.* = .{
+        .allocator = allocator,
+        .undo = .init(allocator),
+        .name = .init(allocator),
+        .parent = .init(allocator),
+        .transform = .init(allocator),
+        .skeleton = .init(allocator),
+        .attachment = .init(allocator),
+        .camera = .init(allocator),
+        .space = .init(allocator),
+        .shapes = .init(allocator),
+    };
+    errdefer self.tables.deinit(allocator);
+    try self.add(components.Name, &self.name);
+    try self.add(components.Parent, &self.parent);
+    try self.add(components.Transform, &self.transform);
+    try self.add(components.Skeleton, &self.skeleton);
+    try self.add(components.Attachment, &self.attachment);
+    try self.add(components.Camera, &self.camera);
+    try self.add(components.Space, &self.space);
+    try self.add(components.Shapes, &self.shapes);
+}
+
+/// Once nothing reads or writes it. Systems' own tables are theirs to deinit.
+pub fn deinit(self: *Scene) void {
+    self.name.deinit();
+    self.parent.deinit();
+    self.transform.deinit();
+    self.skeleton.deinit();
+    self.attachment.deinit();
+    self.camera.deinit();
+    self.space.deinit();
+    self.shapes.deinit();
+    self.undo.deinit();
+    self.tables.deinit(self.allocator);
+    self.views.deinit(self.allocator);
+    self.seen.deinit(self.allocator);
+    self.plugins.deinit(self.allocator);
+}
+
+/// A system's own component type, so its values go with their entities. Take it out with `drop`
+/// before the table goes.
+pub fn add(self: *Scene, comptime T: type, t: *Table(T)) error{OutOfMemory}!void {
+    self.tables_lock.lock();
+    defer self.tables_lock.unlock();
+    try self.tables.append(self.allocator, .of(T, t));
+}
+
+/// A system's live component, like a skeleton as posed. `name` is what diagnostics call it. Take it
+/// out with `drop` before it goes.
+pub fn addLive(self: *Scene, comptime T: type, t: *Live(T), name: []const u8) error{OutOfMemory}!void {
+    self.tables_lock.lock();
+    defer self.tables_lock.unlock();
+    try self.tables.append(self.allocator, anyLive(T, t, name));
+}
+
+pub fn drop(self: *Scene, t: *anyopaque) void {
+    self.undo.forgetTable(t);
+    self.tables_lock.lock();
+    defer self.tables_lock.unlock();
+    for (self.tables.items, 0..) |a, i| if (a.ctx == t) {
+        _ = self.tables.orderedRemove(i);
+        return;
+    };
+}
+
+/// Gives `e` a value in `table`, one of the scene's or a system's own. In an undoable table, it's
+/// an edit, kept for undo.
+pub fn set(self: *Scene, comptime T: type, table: *Table(T), e: Entity, value: T) error{OutOfMemory}!void {
+    if (table.undoable) self.undo.record(self, T, table, e);
+    return self.setQuiet(T, table, e, value);
+}
+
+/// Like `set`, but never kept for undo, for a system keeping its own component current.
+pub fn setQuiet(self: *Scene, comptime T: type, table: *Table(T), e: Entity, value: T) error{OutOfMemory}!void {
+    // Pinned like a reader, since it reads what's there to see if it's changed
+    const v = self.view();
+    defer v.end();
+    try table.set(e, value, v.epoch orelse self.epoch.load(.acquire));
+    self.saw(e);
+}
+
+pub fn clear(self: *Scene, comptime T: type, table: *Table(T), e: Entity) void {
+    if (table.undoable) self.undo.record(self, T, table, e);
+    self.clearQuiet(T, table, e);
+}
+
+pub fn clearQuiet(self: *Scene, comptime T: type, table: *Table(T), e: Entity) void {
+    table.remove(e, self.epoch.load(.acquire));
+}
+
+/// It, and every component it has.
+pub fn remove(self: *Scene, e: Entity) void {
+    const epoch = self.epoch.load(.acquire);
+    {
+        self.tables_lock.lockShared();
+        defer self.tables_lock.unlockShared();
+        for (self.tables.items) |t| t.remove(t.ctx, e, epoch);
+    }
+    self.life_lock.lock();
+    defer self.life_lock.unlock();
+    _ = self.seen.remove(e);
+}
+
+/// Every entity of the plugin with `owner`'s address, as it goes.
+pub fn forget(self: *Scene, owner: usize) void {
+    const epoch = self.epoch.load(.acquire);
+    {
+        self.tables_lock.lockShared();
+        defer self.tables_lock.unlockShared();
+        for (self.tables.items) |t| t.forget(t.ctx, owner, epoch);
+    }
+    self.life_lock.lock();
+    defer self.life_lock.unlock();
+    var it = self.seen.iterator();
+    while (it.next()) |kv| if (kv.key_ptr.owner == owner) self.seen.removeByPtr(kv.key_ptr);
+    _ = self.plugins.remove(owner);
+}
+
+/// Whether it's still in the scene.
+pub fn has(self: *Scene, e: Entity) bool {
+    self.life_lock.lock();
+    defer self.life_lock.unlock();
+    return self.seen.contains(e);
+}
+
+/// That it's still around, like when it's posed, without changing anything.
+pub fn saw(self: *Scene, e: Entity) void {
+    self.life_lock.lock();
+    defer self.life_lock.unlock();
+    const p = self.plugins.getOrPut(self.allocator, e.owner) catch return;
+    if (!p.found_existing) p.value_ptr.* = .{};
+    p.value_ptr.busy = true;
+    self.seen.put(self.allocator, e, p.value_ptr.frames) catch {};
+}
+
+/// Once a render frame, which runs even while the game's thread doesn't: moves the epoch on, reuses
+/// what no view can hold any more, and every so often takes out what's gone stale.
+pub fn advance(self: *Scene) void {
+    const epoch = self.epoch.fetchAdd(1, .acq_rel) + 1;
+    const oldest = self.oldestView() orelse epoch;
+    {
+        self.tables_lock.lockShared();
+        defer self.tables_lock.unlockShared();
+        for (self.tables.items) |t| t.reclaim(t.ctx, oldest);
+    }
+    self.age(epoch);
+}
+
+/// Counts the frame for each plugin that set something in it, then on every `expire_every`th,
+/// takes out the entities theirs have gone `stale_frames` without.
+fn age(self: *Scene, epoch: u64) void {
+    var stale: std.ArrayList(Entity) = .empty;
+    defer stale.deinit(self.allocator);
+    {
+        self.life_lock.lock();
+        defer self.life_lock.unlock();
+        var plugins = self.plugins.valueIterator();
+        while (plugins.next()) |p| if (p.busy) {
+            p.frames += 1;
+            p.busy = false;
+        };
+        if (epoch % expire_every != 0) return;
+        var it = self.seen.iterator();
+        while (it.next()) |kv| {
+            const p = self.plugins.get(kv.key_ptr.owner) orelse continue;
+            if (p.frames -% kv.value_ptr.* >= stale_frames) stale.append(self.allocator, kv.key_ptr.*) catch break;
+        }
+    }
+    for (stale.items) |e| self.remove(e);
+}
+
+/// Calls `f` with every table, the shared ones and systems', holding them so none goes meanwhile.
+pub fn withTables(self: *Scene, ctx: anytype, comptime f: fn (@TypeOf(ctx), []const AnyTable) void) void {
+    self.tables_lock.lockShared();
+    defer self.tables_lock.unlockShared();
+    f(ctx, self.tables.items);
+}
+
+/// An epoch views are open in, and how many.
+pub const OpenViews = struct { epoch: u64, count: u32 };
+
+/// The views open now, into `out`.
+pub fn openViews(self: *Scene, a: std.mem.Allocator, out: *std.ArrayList(OpenViews)) error{OutOfMemory}!void {
+    self.views_lock.lock();
+    defer self.views_lock.unlock();
+    try out.ensureUnusedCapacity(a, self.views.count());
+    for (self.views.keys(), self.views.values()) |epoch, n| out.appendAssumeCapacity(.{ .epoch = epoch, .count = n });
+}
+
+/// Reads the scene: values got through it stay as they were till `end`. Short, like a frame.
+pub fn view(self: *Scene) View {
+    const epoch = self.epoch.load(.acquire);
+    self.views_lock.lock();
+    defer self.views_lock.unlock();
+    const got = self.views.getOrPut(self.allocator, epoch) catch return .{ .scene = self, .epoch = null };
+    got.value_ptr.* = if (got.found_existing) got.value_ptr.* + 1 else 1;
+    return .{ .scene = self, .epoch = epoch };
+}
+
+pub const View = struct {
+    scene: *Scene,
+    /// Null if it couldn't be kept, out of memory, when it reads nothing.
+    epoch: ?u64,
+
+    pub fn end(v: View) void {
+        const epoch = v.epoch orelse return;
+        const s = v.scene;
+        s.views_lock.lock();
+        defer s.views_lock.unlock();
+        const n = s.views.getPtr(epoch) orelse return;
+        n.* -= 1;
+        if (n.* == 0) _ = s.views.swapRemove(epoch);
+    }
+
+    /// `e`'s value in `table`, and its generation, good till `end`.
+    pub fn get(v: View, comptime T: type, table: *Table(T), e: Entity) ?struct { value: *const T, generation: u64 } {
+        if (v.epoch == null) return null;
+        const got = table.get(e) orelse return null;
+        return .{ .value = got.value, .generation = got.generation };
+    }
+
+    /// The entities with a value in `table`, into `out`.
+    pub fn with(v: View, comptime T: type, table: *Table(T), a: std.mem.Allocator, out: *std.ArrayList(Entity)) error{OutOfMemory}!void {
+        if (v.epoch == null) return;
+        try table.entities(a, out);
+    }
+};
+
+fn oldestView(self: *Scene) ?u64 {
+    self.views_lock.lock();
+    defer self.views_lock.unlock();
+    var oldest: ?u64 = null;
+    for (self.views.keys()) |epoch| {
+        if (oldest == null or epoch < oldest.?) oldest = epoch;
+    }
+    return oldest;
+}
+
+const testing = std.testing;
+
+fn testScene() !*Scene {
+    const s = try testing.allocator.create(Scene);
+    try s.init(testing.allocator);
+    return s;
+}
+
+fn freeScene(s: *Scene) void {
+    s.deinit();
+    testing.allocator.destroy(s);
+}
+
+test "a view keeps what it read, however it changes meanwhile" {
+    const s = try testScene();
+    defer freeScene(s);
+    const van: Entity = .{ .owner = 1, .kind = .object, .id = 0x100 };
+    try s.set(components.Name, &s.name, van, .{ .text = "Van" });
+    const v = s.view();
+    const before = v.get(components.Name, &s.name, van).?;
+    try s.set(components.Name, &s.name, van, .{ .text = "Van Arkride" });
+    for (0..5) |_| s.advance();
+    try testing.expectEqualStrings("Van", before.value.text);
+    v.end();
+    s.advance();
+    const later = s.view();
+    defer later.end();
+    try testing.expectEqualStrings("Van Arkride", later.get(components.Name, &s.name, van).?.value.text);
+}
+
+test "removing an entity takes every component, a system's own too" {
+    const s = try testScene();
+    defer freeScene(s);
+    const Edits = struct { count: u32 };
+    var edits: Table(Edits) = .init(testing.allocator);
+    defer edits.deinit();
+    try s.add(Edits, &edits);
+    defer s.drop(&edits);
+    const e: Entity = .{ .owner = 1, .kind = .object, .id = 1 };
+    try s.set(components.Name, &s.name, e, .{ .text = "Agnes" });
+    try s.set(Edits, &edits, e, .{ .count = 3 });
+    s.remove(e);
+    const v = s.view();
+    defer v.end();
+    try testing.expectEqual(null, v.get(components.Name, &s.name, e));
+    try testing.expectEqual(null, v.get(Edits, &edits, e));
+}
+
+test "an entity goes stale only in frames its plugin's setting things" {
+    const s = try testScene();
+    defer freeScene(s);
+    const kept: Entity = .{ .owner = 1, .kind = .object, .id = 1 };
+    const left: Entity = .{ .owner = 1, .kind = .object, .id = 2 };
+    try s.set(components.Name, &s.name, kept, .{ .text = "posed" });
+    try s.set(components.Name, &s.name, left, .{ .text = "left" });
+    // A pause: the plugin sets nothing, however long, and nothing goes
+    for (0..stale_frames * 3) |_| s.advance();
+    {
+        const v = s.view();
+        defer v.end();
+        try testing.expect(v.get(components.Name, &s.name, left) != null);
+    }
+    // Running again, it keeps setting one and not the other
+    for (0..stale_frames + expire_every) |_| {
+        s.saw(kept);
+        s.advance();
+    }
+    const v = s.view();
+    defer v.end();
+    try testing.expect(v.get(components.Name, &s.name, kept) != null);
+    try testing.expectEqual(null, v.get(components.Name, &s.name, left));
+}
+
+test "a plugin's entities go with it" {
+    const s = try testScene();
+    defer freeScene(s);
+    try s.set(components.Name, &s.name, .{ .owner = 1, .kind = .object, .id = 1 }, .{ .text = "one" });
+    try s.set(components.Attachment, &s.attachment, .{ .owner = 1, .kind = .object, .id = 2 }, .{ .bone = "hand_R" });
+    try s.set(components.Name, &s.name, .{ .owner = 2, .kind = .object, .id = 1 }, .{ .text = "two" });
+    s.forget(1);
+    const v = s.view();
+    defer v.end();
+    try testing.expectEqual(null, v.get(components.Name, &s.name, .{ .owner = 1, .kind = .object, .id = 1 }));
+    try testing.expectEqual(null, v.get(components.Attachment, &s.attachment, .{ .owner = 1, .kind = .object, .id = 2 }));
+    try testing.expectEqualStrings("two", v.get(components.Name, &s.name, .{ .owner = 2, .kind = .object, .id = 1 }).?.value.text);
+}

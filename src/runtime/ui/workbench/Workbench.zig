@@ -52,6 +52,7 @@ pub const Classes = @import("panels/Classes.zig");
 pub const Hooks = @import("panels/Hooks.zig");
 pub const Claims = @import("panels/Claims.zig");
 pub const VfsPanel = @import("panels/VfsPanel.zig");
+pub const ScenePanel = @import("panels/ScenePanel.zig");
 pub const PermissionsPanel = @import("panels/Permissions.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
@@ -129,6 +130,7 @@ pub const Panels = struct {
     claims: Claims,
     vfs: VfsPanel,
     permissions: PermissionsPanel,
+    scene: ScenePanel,
     log: Log = .{},
     timings: Timings = .{},
     jobs: JobsPanel = .{},
@@ -168,6 +170,7 @@ pub const Own = enum {
     claims,
     vfs,
     permissions,
+    scene,
 };
 
 const OwnTab = struct {
@@ -206,6 +209,7 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .claims = .{ .title = "Claims", .panel = "claims", .parent = .diagnostics },
     .vfs = .{ .title = "VFS", .panel = "vfs", .parent = .diagnostics },
     .permissions = .{ .title = "Permissions", .panel = "permissions", .parent = .diagnostics },
+    .scene = .{ .title = "Scene", .panel = "scene", .parent = .diagnostics },
 });
 
 /// Tabs drawing more than one panel.
@@ -365,6 +369,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
             .claims = .{ .nav = self.navigator() },
             .vfs = .{ .allocator = allocator },
             .permissions = .{ .allocator = allocator, .shell = options.shell },
+            .scene = .init(allocator),
             .environment = .{ .shell = options.shell },
             .frames = .{ .shell = options.shell },
             .console = .{ .wb = self },
@@ -471,6 +476,7 @@ pub const Tag = enum {
     claims,
     vfs,
     permissions,
+    scene,
     // In Scripts, split
     console,
     sessions,
@@ -606,7 +612,7 @@ pub fn destroy(self: *Workbench) void {
     self.panels.search.deinit();
     self.panels.accesses.deinit();
     self.panels.addresses.deinit();
-    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "permissions", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
+    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
     for (self.documents.items) |d| Documents.freeDocument(self, d);
     self.project_menu.deinit();
     self.sig_maker.deinit();

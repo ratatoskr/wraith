@@ -61,7 +61,7 @@ pub const Lease = struct {
         return .{ .plugin = h.plugin, .mine = h.mine };
     }
 
-    /// The game's camera, for the free camera. Only the holder's `setWorld` and `camera` count.
+    /// The game's camera, for the free camera. Only the holder's `steer` counts.
     pub fn claimCamera(changed: Changed) Error!Lease {
         const owner = Owner.current() orelse return error.OwnerGone;
         return .{ .object = owner.root.camera().claim(changed.callback) catch return error.Failed };

@@ -14,16 +14,12 @@ const scratch = @import("scratch.zig");
 const icons = @import("../ui/icons.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const Owner = @import("tuft_event").Owner;
-const leases = @import("leases.zig");
 const Registry = @import("../settings/Registry.zig");
 
 const W = api.wraith;
 pub const Pick = W.ItemList.Pick;
 
 const allocator = core.heap.main;
-
-/// What a Wraith feature uses a list for. Plain ones are just the plugin's.
-pub const Purpose = enum { plain, cameras };
 
 /// What the list's buttons call. Each one there gives it its button.
 pub const Handlers = struct {
@@ -218,7 +214,6 @@ fn textOf(s: anytype) []const u8 {
 /// One plugin's list.
 pub const Record = struct {
     loaded: *Loaded,
-    purpose: Purpose,
     id: []u8,
     /// Its title and current label, owned
     arena: std.heap.ArenaAllocator,
@@ -508,7 +503,7 @@ pub const Options = struct {
 };
 
 /// Through `list.sal`. On error, the handlers are still the caller's.
-pub fn open(loaded: *Loaded, id: []const u8, purpose: Purpose, options: Options, handlers: Handlers) OpenError!*Record {
+pub fn open(loaded: *Loaded, id: []const u8, options: Options, handlers: Handlers) OpenError!*Record {
     if (!validId(id)) return error.InvalidId;
     if (find(loaded, id) != null) return error.AlreadyOpen;
     const record = allocator.create(Record) catch return error.Failed;
@@ -522,7 +517,6 @@ pub fn open(loaded: *Loaded, id: []const u8, purpose: Purpose, options: Options,
     const current_label = a.dupe(u8, if (options.current_label.len > 0) options.current_label else "Current") catch return error.Failed;
     record.* = .{
         .loaded = loaded,
-        .purpose = purpose,
         .id = own_id,
         .arena = arena,
         .title = title,
@@ -552,33 +546,6 @@ fn matchId(r: *Record, id: []const u8) bool {
 pub fn find(loaded: *Loaded, id: []const u8) ?*Record {
     return records.findWhere(&loaded.owner, id, matchId);
 }
-
-/// A list with its plugin kept from going till `end`.
-pub const Held = struct {
-    record: *Record,
-    lease: Owner.Lease,
-
-    pub fn end(self: Held) void {
-        self.lease.end();
-    }
-};
-
-/// The free camera's list: the camera holder's, if it has something in it.
-pub fn cameras() ?Held {
-    var out: ?Held = null;
-    _ = leases.withHolder(.camera, &out, camerasOf);
-    return out;
-}
-
-fn camerasOf(out: *?Held, holder: *leases.Lease) void {
-    const r = records.findWhere(&holder.loaded.owner, @as([]const u8, cameras_id), matchId) orelse return;
-    if (r.purpose != .cameras or !r.hasItems()) return;
-    const lease = records.lease(&r.loaded.owner) orelse return;
-    out.* = .{ .record = r, .lease = lease };
-}
-
-/// What the free camera's list is called, for each plugin.
-pub const cameras_id = "wraith.cameras";
 
 fn validId(id: []const u8) bool {
     if (id.len == 0 or id.len > 64) return false;
@@ -697,9 +664,6 @@ const tests = struct {
         var engine: Loaded = undefined;
         engine.initForTest(testing.allocator, "unity");
         engine.manifest.value.gameEngine = .{ .id = "unity" };
-        var game: Loaded = undefined;
-        game.initForTest(testing.allocator, "kai");
-        game.manifest.value.game = .{};
 
         sdk.Owner.attach(engine.root());
         const root = sdk.wraith.root().?;
@@ -713,51 +677,10 @@ const tests = struct {
         const kept = r.find("unity.list.lights").?;
         try testing.expect(kept.def.hidden);
         try testing.expectEqualStrings("Rim", r.get(kept).text);
-
-        const engine_cams = root.camera().cameras(null, null);
-        // The same list each time, and not remembered
-        try testing.expectEqual(engine_cams.data, root.camera().cameras(null, null).data);
-        try testing.expectEqual(null, r.find("unity.list.wraith.cameras"));
-        engine_cams.set(&.{ .{ .id = 10, .name = "Main Camera" }, .{ .id = 11, .name = "UI", .current = true } });
-        try testing.expectEqualSlices(u64, &.{11}, engine_cams.selected());
-        // Only once it holds the camera
-        try testing.expectEqual(null, cameras());
-        _ = try root.camera().claim(null);
-        {
-            const held = cameras().?;
-            defer held.end();
-            try testing.expectEqual(&engine.owner, &held.record.loaded.owner);
-            try testing.expectEqualStrings("On screen", held.record.current_label);
-            held.record.select(10);
-        }
-        try testing.expectEqualSlices(u64, &.{10}, engine_cams.selected());
-        // Lights aren't cameras
-        try testing.expectEqual(.plain, find(&engine, "lights").?.purpose);
         sdk.Owner.detach();
-
-        // A game's plugin holding the camera has its cameras shown, once they have something in them
-        sdk.Owner.attach(game.root());
-        const game_root = sdk.wraith.root().?;
-        const game_cams = game_root.camera().cameras(null, null);
-        _ = try game_root.camera().claim(null);
-        try testing.expectEqual(null, cameras());
-        game_cams.set(&.{.{ .id = 20, .name = "Player" }});
-        {
-            const held = cameras().?;
-            defer held.end();
-            try testing.expectEqual(&game.owner, &held.record.loaded.owner);
-        }
-        sdk.Owner.detach();
-        game.deinitForTest();
-        {
-            const held = cameras().?;
-            defer held.end();
-            try testing.expectEqual(&engine.owner, &held.record.loaded.owner);
-        }
 
         // Gone with the plugin, what's picked kept
         engine.deinitForTest();
-        try testing.expectEqual(null, cameras());
         try testing.expectEqual(null, r.find("unity.list.lights"));
         try testing.expectEqualStrings("Rim", r.stores[1].values.get("unity.list.lights").?.text);
     }

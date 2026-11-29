@@ -358,7 +358,7 @@ pub const UiImpl = struct {
                 return .init(e, t.contribution);
             },
             else => {
-                const part = sal.host().adapt(W.PhotoPart, obj);
+                const part = sal.host().adapt(W.ScenePart, obj);
                 const info = part.describe();
                 const e = try host.slots.add(loaded, .{
                     .slot = slot,

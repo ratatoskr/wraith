@@ -24,12 +24,8 @@ const gpa = core.heap.main;
 pub const Slot = enum(u8) {
     workbench,
     settings,
-    photo_toolbar,
-    photo_scene,
-    photo_inspector,
-    photo_row,
-    photo_menu,
-    photo_tools,
+    scene_toolbar,
+    scene_inspector,
 
     pub fn def(s: Slot) *const Def {
         return defs.getPtrConst(s);
@@ -47,7 +43,7 @@ pub const Def = struct {
     title: []const u8,
     help: []const u8,
     /// What a plugin adds to it implements, by its full name.
-    trait: []const u8 = "Wraith.PhotoPart",
+    trait: []const u8 = "Wraith.ScenePart",
     thread: Thread = .render,
     presentations: []const Presentation,
     hierarchy: bool = false,
@@ -62,19 +58,14 @@ pub const Def = struct {
     }
 };
 
-const photo_parents = [_][]const u8{ "world", "world/cameras", "world/actors" };
-/// A bone isn't in the tree, but has a menu and tools, with its actor as `parent` and its name as `name`
-const photo_kinds = [_][]const u8{ "world", "cameras", "camera", "actors", "actor", "bone" };
+/// The scene's shared components
+const scene_kinds = [_][]const u8{ "name", "parent", "transform", "skeleton", "attachment", "camera", "space", "shapes" };
 
 pub const defs: std.EnumArray(Slot, Def) = .init(.{
     .workbench = .{ .id = "workbench", .title = "Workbench", .help = "A tab of its own in the Workbench, at the top. Its `id` is how Wraith remembers where it was moved. `Ui.addWorkbenchPanel` can put it at the bottom or left. `parent` puts it inside another, by `plugin/id`, like `wraith/debug`.", .trait = "Wraith.WorkbenchTab", .thread = .workbench, .presentations = &.{.tab}, .nests = true },
     .settings = .{ .id = "settings", .title = "Settings", .help = "On the plugin's own page in Settings, after its settings.", .trait = "Wraith.SettingsSection", .presentations = &.{ .foldout, .@"inline" } },
-    .photo_toolbar = .{ .id = "photo.toolbar", .title = "Photo mode: toolbar", .help = "Buttons on Photo mode's toolbar.", .presentations = &.{.@"inline"} },
-    .photo_scene = .{ .id = "photo.scene", .title = "Photo mode: scene", .help = "Nodes in Photo mode's scene. A node's draw shows in the inspector while it's picked.", .presentations = &.{.node}, .hierarchy = true, .parents = &photo_parents, .known_kinds = &photo_kinds },
-    .photo_inspector = .{ .id = "photo.inspector", .title = "Photo mode: inspector", .help = "Shown for the picked node, or for every node of a kind. One with the id `look` takes the place of Wraith's own Look section.", .presentations = &.{ .foldout, .@"inline" }, .kinds = true, .known_kinds = &photo_kinds },
-    .photo_row = .{ .id = "photo.row", .title = "Photo mode: row buttons", .help = "Small buttons at the end of scene rows, for every node of a kind.", .presentations = &.{.@"inline"}, .kinds = true, .known_kinds = &photo_kinds },
-    .photo_menu = .{ .id = "photo.menu", .title = "Photo mode: right-click menu", .help = "Items in a right-click menu, for every node of a kind, and for bones in an actor's bones. Draw them with ImGui's MenuItem.", .presentations = &.{.@"inline"}, .kinds = true, .known_kinds = &photo_kinds },
-    .photo_tools = .{ .id = "photo.tools", .title = "Photo mode: panel tools", .help = "Buttons along the top of the picked node's panel, for every node of a kind. Kind `bone` goes beside an actor's own while one of its bones is picked.", .presentations = &.{.@"inline"}, .kinds = true, .known_kinds = &photo_kinds },
+    .scene_toolbar = .{ .id = "scene.toolbar", .title = "Photo Mode: toolbar", .help = "Buttons on Photo Mode's toolbar, like a clean shot.", .presentations = &.{.@"inline"} },
+    .scene_inspector = .{ .id = "scene.inspector", .title = "Photo Mode: inspector", .help = "Shown in Photo Mode for the picked entity, by the kind of component it has, like `camera`. The target's id is the entity's.", .presentations = &.{ .foldout, .@"inline" }, .kinds = true, .known_kinds = &scene_kinds },
 });
 
 /// What a contribution is drawn for, like the picked node.
@@ -104,8 +95,8 @@ pub const Native = struct {
 pub const Draw = union(enum) {
     /// A plugin's part of its Settings page
     settings: W.SettingsSection,
-    /// A plugin's part of Photo mode, which takes the target
-    photo: W.PhotoPart,
+    /// A plugin's part of the scene window, which takes the target
+    photo: W.ScenePart,
     /// A Workbench panel's, which takes no target
     panel: W.WorkbenchPanel.Draw,
     /// A Workbench tab's object, whose `draw` takes the target's `name` as its id
@@ -130,8 +121,6 @@ pub const Placement = struct {
     presentation: Presentation = .default,
     order: i32 = 0,
     open: bool = false,
-    /// Wraith's own nodes only: rows drawn under it, through `photo.Scene.row`
-    children: ?Native = null,
     /// Wraith's own only: shown till something else in the slot has its id for the same kind
     fallback: bool = false,
     /// Workbench tabs: where it first goes, whether it's one of many, and whether it holds others
@@ -160,7 +149,6 @@ pub const Entry = struct {
     order: i32,
     open: bool,
     draw: Draw,
-    children: ?Native,
     fallback: bool = false,
     place: Place = .top,
     /// A Workbench tab of many, each by id.
@@ -418,7 +406,6 @@ fn make(loaded: *Loaded, own: bool, p: Placement, d_: Draw) AddError!*Entry {
         .order = p.order,
         .open = p.open,
         .draw = d_,
-        .children = if (own) p.children else null,
         .fallback = own and p.fallback,
         .place = p.place,
         .multi = p.multi,
@@ -636,15 +623,15 @@ const tests = struct {
         const area = sdk.wraith.root().?.ui();
 
         var facet: Counts = .{};
-        var part: sdk.slots.PhotoPart = .{ .info = .{ .kind = "actor" } };
-        const got = try sdk.slots.addPhotoPart("photo.inspector", &part, &facet, Counts.draw);
+        var part: sdk.slots.ScenePart = .{ .info = .{ .kind = "camera" } };
+        const got = try sdk.slots.addScenePart("scene.inspector", &part, &facet, Counts.draw);
         try testing.expect(got.table != null);
         var tab: Leaving = .{};
         tab.panel = area.addWorkbenchPanel(.{ .title = "Other" }, .init(&tab, Leaving.draw));
 
-        try testing.expectEqual(1, drawAll(.photo_inspector, .{ .kind = "actor", .id = 7 }));
+        try testing.expectEqual(1, drawAll(.scene_inspector, .{ .kind = "camera", .id = 7 }));
         try testing.expectEqual(1, facet.draws);
-        try testing.expectEqualStrings("actor", facet.kind);
+        try testing.expectEqualStrings("camera", facet.kind);
         // Removing itself from inside its draw doesn't wait on itself
         try testing.expectEqual(1, drawAll(.workbench, .{}));
         try testing.expectEqual(0, drawAll(.workbench, .{}));
@@ -652,7 +639,7 @@ const tests = struct {
 
         // Gone with the plugin
         a.owner.close();
-        try testing.expectEqual(0, drawAll(.photo_inspector, .{}));
+        try testing.expectEqual(0, drawAll(.scene_inspector, .{}));
         a.deinitForTest();
     }
 
@@ -665,20 +652,20 @@ const tests = struct {
         defer sdk.Owner.detach();
         const area = sdk.wraith.root().?.ui();
         var c: Counts = .{};
-        var parts: [8]sdk.slots.PhotoPart = @splat(.{ .info = .{} });
-        try testing.expectError(error.Failed, sdk.slots.addPhotoPart("nowhere", &parts[0], &c, Counts.draw));
-        const lights: sdk.slots.PhotoPart = .{ .info = .{ .id = "lights", .parent = "world" } };
+        var parts: [8]sdk.slots.ScenePart = @splat(.{ .info = .{} });
+        try testing.expectError(error.Failed, sdk.slots.addScenePart("nowhere", &parts[0], &c, Counts.draw));
+        const lights: sdk.slots.ScenePart = .{ .info = .{ .id = "lights" } };
         parts[1] = lights;
-        _ = try sdk.slots.addPhotoPart("photo.scene", &parts[1], &c, Counts.draw);
-        // A plugin's items in a row's right-click menu, for every actor
-        parts[2] = .{ .info = .{ .kind = "actor" } };
-        _ = try sdk.slots.addPhotoPart("photo.menu", &parts[2], &c, Counts.draw);
+        _ = try sdk.slots.addScenePart("scene.toolbar", &parts[1], &c, Counts.draw);
+        // For everything with a camera
+        parts[2] = .{ .info = .{ .kind = "camera" } };
+        _ = try sdk.slots.addScenePart("scene.inspector", &parts[2], &c, Counts.draw);
 
         // The errors themselves, through `contributeTo`
-        const Part = sdk.slots.PhotoPart;
+        const Part = sdk.slots.ScenePart;
         const object = struct {
             fn of(p: *Part) rt.AnyObject {
-                return .of(W.PhotoPart.init(p, rt.implement(W.PhotoPart, Part)));
+                return .of(W.ScenePart.init(p, rt.implement(W.ScenePart, Part)));
             }
         }.of;
         for (parts[3..]) |*p| {
@@ -688,50 +675,15 @@ const tests = struct {
             }.call;
         }
         try testing.expectError(error.UnknownSlot, area.contributeTo("nowhere", object(&parts[3])));
-        // A Photo mode part isn't what the Workbench or Settings take
+        // A scene part isn't what the Workbench or Settings take
         try testing.expectError(error.WrongTrait, area.contributeTo("workbench", object(&parts[3])));
         try testing.expectError(error.WrongTrait, area.contributeTo("settings", object(&parts[3])));
-        parts[4].info = .{ .presentation = .foldout };
-        try testing.expectError(error.NotTaken, area.contributeTo("photo.scene", object(&parts[4])));
+        parts[4].info = .{ .presentation = .node };
+        try testing.expectError(error.NotTaken, area.contributeTo("scene.toolbar", object(&parts[4])));
         parts[5].info = .{ .id = "a b" };
-        try testing.expectError(error.InvalidId, area.contributeTo("photo.inspector", object(&parts[5])));
+        try testing.expectError(error.InvalidId, area.contributeTo("scene.inspector", object(&parts[5])));
         parts[6] = lights;
-        try testing.expectError(error.AlreadyAdded, area.contributeTo("photo.scene", object(&parts[6])));
-        a.owner.close();
-        a.deinitForTest();
-    }
-
-    const Bone = struct {
-        parent: u64 = 0,
-        name: [16]u8 = undefined,
-        name_len: usize = 0,
-
-        fn draw(self: *Bone, target: W.Slot.Target) void {
-            self.parent = target.parent;
-            self.name_len = @min(target.name.len, self.name.len);
-            @memcpy(self.name[0..self.name_len], target.name[0..self.name_len]);
-        }
-    };
-
-    test "a bone's tools and menu items are told its actor and name" {
-        const sdk = @import("wraith_sdk");
-        var a: Loaded = undefined;
-        a.initForTest(testing.allocator, "a");
-        sdk.Owner.attach(a.root());
-        defer sdk.Owner.detach();
-        var tool: Bone = .{};
-        var item: Bone = .{};
-        var tool_part: sdk.slots.PhotoPart = .{ .info = .{ .kind = "bone" } };
-        var item_part: sdk.slots.PhotoPart = .{ .info = .{ .kind = "bone" } };
-        _ = try sdk.slots.addPhotoPart("photo.tools", &tool_part, &tool, Bone.draw);
-        _ = try sdk.slots.addPhotoPart("photo.menu", &item_part, &item, Bone.draw);
-        const target: Target = .{ .kind = "bone", .id = 3, .parent = 7, .name = "head" };
-        try testing.expectEqual(1, drawAll(.photo_tools, target));
-        try testing.expectEqual(1, drawAll(.photo_menu, target));
-        for ([_]*Bone{ &tool, &item }) |b| {
-            try testing.expectEqual(7, b.parent);
-            try testing.expectEqualStrings("head", b.name[0..b.name_len]);
-        }
+        try testing.expectError(error.AlreadyAdded, area.contributeTo("scene.toolbar", object(&parts[6])));
         a.owner.close();
         a.deinitForTest();
     }
@@ -744,14 +696,14 @@ const tests = struct {
         defer sdk.Owner.detach();
         const all = sdk.wraith.root().?.ui().slots();
         const scene = for (all) |s| {
-            if (std.mem.eql(u8, s.id, "photo.scene")) break s;
+            if (std.mem.eql(u8, s.id, "scene.inspector")) break s;
         } else return error.TestUnexpectedResult;
-        try testing.expect(scene.hierarchy);
+        try testing.expect(scene.kinds);
         // And what goes in it implements
-        try testing.expectEqualStrings("Wraith.PhotoPart", scene.trait);
+        try testing.expectEqualStrings("Wraith.ScenePart", scene.trait);
         for (all) |info| if (std.mem.eql(u8, info.id, "settings")) try testing.expectEqualStrings("Wraith.SettingsSection", info.trait);
-        try testing.expectEqual(.node, scene.presentations[0]);
-        try testing.expectEqualStrings("world/actors", scene.parents[2]);
+        try testing.expectEqual(.foldout, scene.presentations[0]);
+        try testing.expectEqualStrings("camera", scene.known_kinds[5]);
         a.owner.close();
         a.deinitForTest();
     }
@@ -844,9 +796,9 @@ const tests = struct {
             }
         };
         var added: [300]*Entry = undefined;
-        for (&added) |*e| e.* = try addOwn(.{ .slot = .photo_row }, .{ .native = .of(&draws, Own.draw) });
+        for (&added) |*e| e.* = try addOwn(.{ .slot = .scene_toolbar }, .{ .native = .of(&draws, Own.draw) });
         defer for (added) |e| e.remove();
-        try testing.expectEqual(added.len, drawAll(.photo_row, .{}));
+        try testing.expectEqual(added.len, drawAll(.scene_toolbar, .{}));
         try testing.expectEqual(added.len, draws);
         // All let go of, so removing never waits on this thread
         try testing.expectEqual(0, held.items.len);
@@ -857,13 +809,13 @@ const tests = struct {
         const Own = struct {
             fn draw(_: *u32, _: Target) void {}
         };
-        const late = try addOwn(.{ .slot = .photo_toolbar, .id = "late", .order = 200 }, .{ .native = .of(&n, Own.draw) });
+        const late = try addOwn(.{ .slot = .scene_toolbar, .id = "late", .order = 200 }, .{ .native = .of(&n, Own.draw) });
         defer late.remove();
-        const first = try addOwn(.{ .slot = .photo_toolbar, .id = "first", .order = 100 }, .{ .native = .of(&n, Own.draw) });
+        const first = try addOwn(.{ .slot = .scene_toolbar, .id = "first", .order = 100 }, .{ .native = .of(&n, Own.draw) });
         defer first.remove();
-        const second = try addOwn(.{ .slot = .photo_toolbar, .id = "second", .order = 100 }, .none);
+        const second = try addOwn(.{ .slot = .scene_toolbar, .id = "second", .order = 100 }, .none);
         defer second.remove();
-        var got = take(.photo_toolbar);
+        var got = take(.scene_toolbar);
         defer got.end();
         try testing.expectEqual(3, got.items().len);
         try testing.expectEqual(first, got.items()[0]);

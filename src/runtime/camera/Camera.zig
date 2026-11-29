@@ -17,10 +17,14 @@ const ui = @import("wraith_ui");
 
 const Registry = @import("../settings/Registry.zig");
 const Settings = @import("../Settings.zig");
-const Photo = @import("Photo.zig");
+/// Where its settings and keys are, among Wraith's own.
+pub const section = "Photo Mode";
 const Overlay = @import("../ui/Overlay.zig");
 const host_keys = @import("../host/keybinds.zig");
 const rig = @import("rig.zig");
+const frame = @import("../host/frame.zig");
+const scene_area = @import("../host/scene_area.zig");
+const SceneStore = @import("../scene/Scene.zig");
 
 const W = api.wraith;
 const V3 = rig.V3;
@@ -198,6 +202,9 @@ presses: std.EnumArray(Press, PressKey) = .init(.{
 }),
 /// Whether it's on, for any thread.
 on_flag: Atomic(bool) = .init(false),
+/// Where the editor put each camera, in the scene so it can be undone. Null without a scene.
+placements: ?SceneStore.Table(Placement) = null,
+in_scene: ?*SceneStore = null,
 /// Everything it added to the registry, to take out again.
 added: [40]*Registry.Setting = undefined,
 added_len: usize = 0,
@@ -222,11 +229,33 @@ holding: bool = false,
 last_ns: u64 = 0,
 /// Pressed keys wait for the frame, so everything changes on the render thread.
 want_toggle: Atomic(bool) = .init(false),
+/// The placement it last followed, so it only moves when that changes, like on undo.
+followed: ?struct { e: SceneStore.Entity, generation: u64 } = null,
+
+/// A camera as the editor placed it, a component of its entity: as `transform` gives, and the field
+/// of view in radians, or 0 for the game's.
+pub const Placement = struct {
+    world: math.Mat4,
+    fov: f32,
+
+    pub fn summary(v: *const Placement, buf: []u8) []const u8 {
+        var at: [64]u8 = undefined;
+        const where = SceneStore.components.positionOf(v.world, &at);
+        return std.fmt.bufPrint(buf, "{s}, {d:.0} degrees", .{ where, std.math.radiansToDegrees(v.fov) }) catch buf;
+    }
+};
 
 /// Keep it where it is, since its keys point at it.
 pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Keybinds) !void {
     self.* = .{ .registry = registry, .overlay = overlay, .keybinds = keybinds };
     errdefer self.removeSettings();
+    if (scene_area.scene) |s| {
+        self.placements = .init(core.heap.main);
+        self.placements.?.undoable = true;
+        try s.add(Placement, &self.placements.?);
+        self.in_scene = s;
+    }
+    errdefer self.leaveScene();
     self.speed = try self.number("speed", "Speed", "In metres a second. Faster and Slower change it while they're held, and so does the mouse wheel.", 3, 0.1, 100);
     self.smoothing = try self.number("smoothing", "Smoothing", "Seconds it takes to catch up with the controls. 0 is instant.", 0.3, 0, 2);
     self.hide_from_game = try self.add("hide_from_game", "What the game stops seeing while it's on", "Only its controls leaves the rest of the keyboard and mouse to the game: the keys bound here, the button you look with and the wheel. Everything takes them all, for games that read input in ways that get past that.", .{ .choice = .{ .default = hide_options[0], .options = &hide_options } });
@@ -244,7 +273,7 @@ pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Ke
             .id = idOf(@tagName(h)),
             .name = name,
             .group = Settings.group,
-            .section = Photo.section,
+            .section = section,
             .heading = "Free camera keys",
             .kind = .{ .key = .{ .default = keysOf(keys), .consume = false, .held = true } },
         }, .{ .key = .{ .ctx = slot, .call = HoldKey.fired } }));
@@ -257,7 +286,7 @@ pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Ke
             .id = idOf(@tagName(p)),
             .name = name,
             .group = Settings.group,
-            .section = Photo.section,
+            .section = section,
             .heading = "Free camera keys",
             .kind = .{ .key = .{ .default = keysOf(keys), .consume = p == .toggle } },
         }, .{ .key = .{ .ctx = slot, .call = PressKey.fired } }));
@@ -273,6 +302,52 @@ pub fn deinit(self: *Camera) void {
     self.hideFromGame(.{});
     self.holdMouse(false);
     self.removeSettings();
+    self.leaveScene();
+}
+
+fn leaveScene(self: *Camera) void {
+    // Not if the scene's gone first
+    if (self.in_scene) |s| if (scene_area.scene == s) s.drop(&self.placements.?);
+    self.in_scene = null;
+    if (self.placements) |*t| t.deinit();
+    self.placements = null;
+}
+
+/// Where the camera on screen is now, as the editor places it.
+pub fn placementNow(self: *Camera) ?Placement {
+    const m = self.transform() orelse return null;
+    const fov = if (self.fovNow()) |d| std.math.degreesToRadians(d) else 0;
+    return .{ .world = m, .fov = fov };
+}
+
+/// Goes where the camera on screen's been placed, once something else has, like the editor or
+/// undo. Otherwise keeps its placement where it is, quietly, so an edit's undone back to there.
+fn followPlacement(self: *Camera) void {
+    const s = self.in_scene orelse return;
+    const e = frame.viewedEntity() orelse return;
+    const table = &self.placements.?;
+    const got: ?struct { Placement, u64 } = blk: {
+        const v = s.view();
+        defer v.end();
+        const got = v.get(Placement, table, e) orelse break :blk null;
+        break :blk .{ got.value.*, got.generation };
+    };
+    const known = if (self.followed) |f| std.meta.eql(f.e, e) else false;
+    if (got) |g| if (known and self.followed.?.generation != g[1]) {
+        self.followed = .{ .e = e, .generation = g[1] };
+        return self.place(g[0]);
+    };
+    const now = self.placementNow() orelse return;
+    s.setQuiet(Placement, table, e, now) catch return;
+    const v = s.view();
+    defer v.end();
+    if (v.get(Placement, table, e)) |after| self.followed = .{ .e = e, .generation = after.generation };
+}
+
+/// Straight to `p`, turning on.
+pub fn place(self: *Camera, p: Placement) void {
+    self.setTransform(p.world);
+    if (p.fov > 0) self.setFov(std.math.radiansToDegrees(p.fov));
 }
 
 fn removeSettings(self: *Camera) void {
@@ -298,7 +373,7 @@ fn keysOf(keys: []const tuft_input.Key) ?Keys {
 }
 
 fn add(self: *Camera, comptime id: []const u8, name: []const u8, help: []const u8, kind: Registry.Kind) !*Registry.Setting {
-    return self.track(try self.registry.add(.{ .id = idOf(id), .name = name, .help = help, .group = Settings.group, .section = Photo.section, .heading = "Free camera", .kind = kind }, .{}));
+    return self.track(try self.registry.add(.{ .id = idOf(id), .name = name, .help = help, .group = Settings.group, .section = section, .heading = "Free camera", .kind = kind }, .{}));
 }
 
 fn number(self: *Camera, comptime id: []const u8, name: []const u8, help: []const u8, default: f64, min: f64, max: f64) !*Registry.Setting {
@@ -308,7 +383,8 @@ fn number(self: *Camera, comptime id: []const u8, name: []const u8, help: []cons
 
 // The API, from game and engine plugins, on any thread
 
-pub fn world(self: *Camera, w: W.FreeCamera.World) void {
+/// The camera's space, from its entity in the scene.
+pub fn world(self: *Camera, w: @import("../scene/components.zig").Space) void {
     self.shared.acquire();
     defer self.shared.release();
     self.shared.basis = .init(@fromBackingInt(@intCast(@backingInt(w.up))), @fromBackingInt(@intCast(@backingInt(w.look))), w.left_handed);
@@ -577,6 +653,7 @@ fn isDown(self: *const Camera, h: Hold) bool {
 /// Moves the camera from the controls, once a frame.
 pub fn tick(self: *Camera) void {
     if (self.want_toggle.swap(false, .acq_rel)) self.flip();
+    self.followPlacement();
     self.shared.acquire();
     const focus_at = self.shared.focus_at;
     self.shared.focus_at = null;
@@ -775,8 +852,18 @@ pub fn fovDegrees(self: *const Camera) ?f32 {
     return std.math.radiansToDegrees(self.goal.fov);
 }
 
-/// Like the zoom keys, eased to like everything else.
+/// The free camera's while it's on, else the game's. Null if the game doesn't say.
+pub fn fovNow(self: *Camera) ?f32 {
+    if (self.on) return self.fovDegrees();
+    self.shared.acquire();
+    defer self.shared.release();
+    const game = self.shared.game.fov;
+    return if (game > 0) std.math.radiansToDegrees(game) else null;
+}
+
+/// Like the zoom keys, eased to like everything else, turning the free camera on too.
 pub fn setFov(self: *Camera, degrees: f32) void {
+    if (!self.on) self.turnOn();
     if (!self.on or self.goal.fov <= 0) return;
     self.goal.fov = std.math.degreesToRadians(std.math.clamp(degrees, min_fov, max_fov));
 }
@@ -854,6 +941,39 @@ fn deadZone(x: f32, y: f32) math.Vec2 {
 fn choice(comptime E: type, value: []const u8, options: []const []const u8) E {
     for (options, 0..) |o, i| if (std.mem.eql(u8, o, value)) return @fromBackingInt(@intCast(i));
     return @fromBackingInt(0);
+}
+
+/// The free camera, which only moves the camera that's on screen.
+pub fn drawPanel(self: *Camera, on_screen: bool) void {
+    const cam = self;
+    ui.separatorText("Free camera");
+    if (!cam.hasCamera()) {
+        ui.textWrapped("No camera yet. The free camera needs a plugin for this game, or its engine, that hands it the camera.", .{});
+        return;
+    }
+    if (!on_screen) ui.textDisabled("Show this one to move it freely.", .{});
+    const away = ui.disabled(!on_screen);
+    defer away.end();
+    var buf: [96]u8 = undefined;
+    var on = cam.isOn();
+    if (ui.checkbox("On", &on)) cam.flip();
+    ui.sameLine();
+    ui.textDisabled("{s}", .{cam.toggleKeyName(&buf)});
+    {
+        const off = ui.disabled(!cam.isOn());
+        defer off.end();
+        const orbiting = cam.isOrbiting();
+        if (ui.raw("ImGui_RadioButton")("Fly", !orbiting) and orbiting) cam.setOrbiting(false, null);
+        ui.sameLine();
+        if (ui.raw("ImGui_RadioButton")("Orbit", orbiting) and !orbiting) cam.setOrbiting(true, null);
+        ui.sameLine();
+        ui.textDisabled("{s}", .{cam.orbitKeyName(&buf)});
+        ui.tooltip("Orbit circles round where you're looking, or the bone you focus on.", .{});
+        if (ui.button("Level")) cam.level();
+        ui.sameLine();
+        ui.textDisabled("{s}", .{cam.levelKeyName(&buf)});
+    }
+    ui.textDisabled("Its speed, smoothing and keys are in Settings, under Photo Mode.", .{});
 }
 
 test {

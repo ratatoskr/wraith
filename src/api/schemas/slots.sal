@@ -1,5 +1,5 @@
 // Slots: the places in Wraith's UI a plugin can add to, like a Workbench tab, its Settings page, or a
-// node in Photo mode's scene, and plugins' own. What goes in one is an object of the slot's trait,
+// part of the scene window, and plugins' own. What goes in one is an object of the slot's trait,
 // added with `Ui.contributeTo`, and Wraith describes each one in `Ui.slots`. Wraith's own parts go
 // through the same slots.
 
@@ -45,11 +45,11 @@ namespace Slot {
 
     // What a slot takes, from Wraith.
     struct Info {
-        // Like "photo.inspector"
+        // Like "scene.inspector"
         string id;
         string title;
         string help;
-        // What goes in it implements, like `Wraith.PhotoPart`
+        // What goes in it implements, like `Wraith.ScenePart`
         string trait;
         Thread thread;
         // What it takes, the default first
@@ -108,7 +108,7 @@ trait SettingsSection {
     void draw();
 }
 
-namespace PhotoPart {
+namespace ScenePart {
     struct Info {
         // Unique for the plugin in the slot, so its other parts can name it as `parent`. Can be empty
         string id;
@@ -116,11 +116,11 @@ namespace PhotoPart {
         string title;
         // A glyph from Wraith's icon font before the title, as UTF-8. Can be empty
         string icon;
-        // In `photo.scene`: one of its `parents`, like `world/actors`, or the `id` of one of the plugin's
-        // own nodes. Empty for the top
+        // In a slot with a `hierarchy`: one of its `parents`, or the `id` of one of the plugin's own
+        // nodes. Empty for the top
         string parent;
-        // For a node, what it is. For a part of the others, which nodes it shows for, like `actor`, or
-        // empty for every one
+        // For a node, what it is. For a part of the others, what it shows for, like `camera` in
+        // `scene.inspector`, or empty for everything
         string kind;
         // For a node, its id among its kind, handed to whatever shows for it
         u64 node;
@@ -133,11 +133,12 @@ namespace PhotoPart {
     }
 }
 
-// Part of Photo mode, in one of its slots, like a node in `photo.scene` or a foldout in
-// `photo.inspector`: `Ui.contributeTo(slot, part)`. On the render thread.
-trait PhotoPart {
+// Part of the scene window, Photo Mode to users, in one of its slots, like a button in
+// `scene.toolbar` or a foldout in `scene.inspector`: `Ui.contributeTo(slot, part)`. On the render
+// thread.
+trait ScenePart {
     // Asked once, as it's added
-    PhotoPart.Info describe();
+    ScenePart.Info describe();
     // For what's picked, or a bone, inside its part of the window
     void draw(Slot.Target target);
 }

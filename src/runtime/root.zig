@@ -113,7 +113,6 @@ test {
     _ = @import("crash/root.zig");
     _ = @import("speed/root.zig");
     _ = @import("Screenshot.zig");
-    _ = @import("photo/Photo.zig");
-    _ = @import("photo/Camera.zig");
-    _ = @import("photo/Posing.zig");
+    _ = @import("ui/shell/SceneWindow.zig");
+    _ = @import("camera/Camera.zig");
 }

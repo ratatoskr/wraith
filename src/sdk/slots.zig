@@ -1,10 +1,10 @@
-//! Parts of Wraith's own slots, like Photo mode's and Settings, from a struct the plugin keeps and a
+//! Parts of Wraith's own slots, like the scene window's and Settings, from a struct the plugin keeps and a
 //! function drawing it. Other slots, plugins' own too, take an object of their trait through
 //! `ui().contributeTo`.
 //!
-//!     lens: sdk.slots.PhotoPart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout } },
+//!     lens: sdk.slots.ScenePart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout } },
 //!
-//!     self.lens_part = try sdk.slots.addPhotoPart("photo.inspector", &self.lens, self, drawLens);
+//!     self.lens_part = try sdk.slots.addScenePart("scene.inspector", &self.lens, self, drawLens);
 
 const std = @import("std");
 
@@ -17,24 +17,24 @@ const W = api.wraith;
 
 pub const Error = error{ OwnerGone, Failed };
 
-/// A part of Photo mode, kept by the plugin while it's in a slot.
-pub const PhotoPart = struct {
-    info: W.PhotoPart.Info,
+/// A part of the scene window, kept by the plugin while it's in a slot.
+pub const ScenePart = struct {
+    info: W.ScenePart.Info,
     ctx: *anyopaque = undefined,
     drawFn: *const fn (ctx: *anyopaque, target: W.Slot.Target) void = undefined,
 
-    pub fn describe(self: *PhotoPart) W.PhotoPart.Info {
+    pub fn describe(self: *ScenePart) W.ScenePart.Info {
         return self.info;
     }
 
-    pub fn draw(self: *PhotoPart, target: W.Slot.Target) void {
+    pub fn draw(self: *ScenePart, target: W.Slot.Target) void {
         self.drawFn(self.ctx, target);
     }
 };
 
-/// `part` in one of Photo mode's slots, like `photo.inspector`, drawn by `draw(target, what)` on the
+/// `part` in one of the scene window's slots, like `scene.inspector`, drawn by `draw(target, what)` on the
 /// render thread. `part` and `target` have to outlive it.
-pub fn addPhotoPart(slot: []const u8, part: *PhotoPart, target: anytype, comptime draw: fn (@TypeOf(target), W.Slot.Target) void) Error!W.Contribution {
+pub fn addScenePart(slot: []const u8, part: *ScenePart, target: anytype, comptime draw: fn (@TypeOf(target), W.Slot.Target) void) Error!W.Contribution {
     const T = @TypeOf(target);
     part.ctx = @ptrCast(@constCast(target));
     part.drawFn = struct {
@@ -42,7 +42,7 @@ pub fn addPhotoPart(slot: []const u8, part: *PhotoPart, target: anytype, comptim
             draw(@as(T, @ptrCast(@alignCast(ctx))), what);
         }
     }.call;
-    return contribute(slot, W.PhotoPart.init(part, rt.implement(W.PhotoPart, PhotoPart)));
+    return contribute(slot, W.ScenePart.init(part, rt.implement(W.ScenePart, ScenePart)));
 }
 
 /// A part of the plugin's Settings page, kept by the plugin while it's there.
