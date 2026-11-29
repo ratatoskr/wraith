@@ -7,6 +7,7 @@ const core = @import("wraith_core");
 pub const vdf = @import("vdf.zig");
 pub const exes = @import("exes.zig");
 pub const Exe = exes.Exe;
+pub const isGdk = xbox.isGdk;
 pub const anticheat = @import("anticheat.zig");
 pub const game_engine = @import("game_engine.zig");
 const fs = @import("fs.zig");
@@ -485,6 +486,15 @@ const tests = struct {
         // A sibling folder with the same name prefix doesn't count as inside it
         try testing.expectEqual(.local, (try identify(a, testing.io, tree.path("Epic\\Sugar2\\cake.exe"), options)).store);
         try testing.expectEqual(.local, (try identify(a, testing.io, tree.path("Epic\\UE_5.8\\Engine\\editor.exe"), options)).store);
+    }
+
+    test "an exe under an Xbox game's folder is GDK, others aren't" {
+        var tree: Tree = try .init();
+        defer tree.deinit();
+        try tree.put("XboxGames\\Halo\\Content\\MicrosoftGame.config", "<Game/>");
+        try tree.put("Other\\game.exe", "");
+        try testing.expect(isGdk(testing.io, tree.path("XboxGames\\Halo\\Content\\Halo\\Binaries\\WinGDK\\halo.exe")));
+        try testing.expect(!isGdk(testing.io, tree.path("Other\\game.exe")));
     }
 
     test "Xbox game ID" {

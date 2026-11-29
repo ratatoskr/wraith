@@ -63,6 +63,17 @@ pub fn identify(arena: std.mem.Allocator, io: std.Io, exe: []const u8, _: game.O
     return null;
 }
 
+/// In an Xbox (GDK) game's folder, by its `MicrosoftGame.config`.
+pub fn isGdk(io: std.Io, exe: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dirs = fs.ancestors(exe, fs.max_depth);
+    while (dirs.next()) |dir| {
+        const path = std.fmt.bufPrint(&buf, "{s}\\MicrosoftGame.config", .{dir}) catch return false;
+        if (fs.exists(io, path)) return true;
+    }
+    return false;
+}
+
 fn fromFile(arena: std.mem.Allocator, io: std.Io, dir: []const u8, file: []const u8) !?game.Game {
     const path = try std.fs.path.join(arena, &.{ dir, file });
     const text = try fs.read(arena, io, path) orelse return null;

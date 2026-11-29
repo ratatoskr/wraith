@@ -478,6 +478,8 @@ pub fn uninstall(ctx: Context, game_exe: []const u8) !bool {
 fn presenceOf(ctx: Context, path: []const u8) !Presence {
     const data = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.allocator, .limited(64 << 20)) catch |err| switch (err) {
         error.FileNotFound => return .missing,
+        // An Xbox game's folder is locked, so not one we put there
+        error.AccessDenied => if (games.isGdk(ctx.io, path)) return .theirs else return err,
         else => return err,
     };
     defer ctx.allocator.free(data);
@@ -487,9 +489,13 @@ fn presenceOf(ctx: Context, path: []const u8) !Presence {
 /// What the exe at `path` was built for, from its PE header.
 pub fn exeArch(io: std.Io, path: []const u8) !inject.Arch {
     var buf: [4096]u8 = undefined;
-    const head = std.Io.Dir.cwd().readFile(io, path, &buf) catch |err| {
-        log.err("Can't read {s}: {t}", .{ path, err });
-        return err;
+    const head = std.Io.Dir.cwd().readFile(io, path, &buf) catch |err| switch (err) {
+        else => {
+            // Xbox (GDK) games lock their files, and GDK is x64 only
+            if (err == error.AccessDenied and games.isGdk(io, path)) return .x64;
+            log.err("Can't read {s}: {t}", .{ path, err });
+            return err;
+        },
     };
     if (head.len < 0x40 or !std.mem.eql(u8, head[0..2], "MZ")) return error.NotAnExe;
     const pe = std.mem.readInt(u32, head[0x3C..][0..4], .little);
