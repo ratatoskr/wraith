@@ -78,4 +78,3 @@ pub const CameraImpl = struct {
         return c.active();
     }
 };
-

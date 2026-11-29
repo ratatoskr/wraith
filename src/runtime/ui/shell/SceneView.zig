@@ -213,7 +213,7 @@ fn updateGizmo(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: *
     const name = pick.bone() orelse return self.noGizmo(g);
     const own_world = boneWorld(s, p, e, name) orelse return self.noGizmo(g);
     // In front when it's on a new bone, so another's gizmo shown since keeps its place till then
-    const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @intFromEnum(e.kind), name);
+    const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind), name);
     if (self.shown_for != key) {
         g.show();
         self.shown_for = key;
