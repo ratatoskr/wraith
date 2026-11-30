@@ -32,6 +32,9 @@ pub const Context = struct {
     configs: *core.Scope,
     windows: *ui.WindowSystem,
     drawing_windows: *bool,
+    /// The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
+    game: []const u8 = "",
+    game_schema: []const u8 = "",
 
     /// Runs `func(args...)` as a task, starting on the render thread next frame. See `sdk.threads`.
     /// Tasks are cancelled before `stop`; errors returned are logged.
@@ -135,6 +138,8 @@ pub const Dll = struct {
     windows: ui.WindowSystem = undefined,
     drawing_windows: bool = false,
     ready: bool = false,
+    game: [64]u8 = undefined,
+    game_schema: [64]u8 = undefined,
 
     pub fn init(self: *Dll, host: api.salamander.Host, guest: api.NativeGuest) Context {
         salamander.attach(host, guest.owner, guest.render_queue, guest.services.get());
@@ -166,7 +171,16 @@ pub const Dll = struct {
             .configs = &self.configs,
             .windows = &self.windows,
             .drawing_windows = &self.drawing_windows,
+            // Only good during start, so they're copied
+            .game = copied(&self.game, guest.game.get()),
+            .game_schema = copied(&self.game_schema, guest.game_schema.get()),
         };
+    }
+
+    fn copied(buf: []u8, text: []const u8) []const u8 {
+        const n = @min(buf.len, text.len);
+        @memcpy(buf[0..n], text[0..n]);
+        return buf[0..n];
     }
 
     /// Cancels the plugin's tasks and waits for them. Its posts are already cancelled by now, so frame waits end.

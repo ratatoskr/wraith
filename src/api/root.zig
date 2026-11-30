@@ -18,7 +18,7 @@ pub const wraith_raw = @import("wraith_api_zig").raw;
 /// How every schema Wraith reads is parsed: `[Sig]` and co. need no `use`, and Wraith's types no `Wraith.`.
 /// `[Instance("..")] struct Player` means `static Player* instance` with that sig.
 pub const sal_options: @import("salamander_schema").Options = .{
-    .namespaces = &.{.{ .name = "wraith", .annotations = &.{ "Sig", "Module", "Section", "VirtualTable", "Instance", "Service", "Tweak", "Label", "Range", "ReadOnly", "Hidden", "Flatten", "Choices", "Managed", "Icall" } }},
+    .namespaces = &.{.{ .name = "wraith", .groups = &.{&.{ "Sig", "Str" }}, .annotations = &.{ "Sig", "Str", "Module", "Section", "VirtualTable", "Instance", "Service", "Tweak", "Label", "Range", "ReadOnly", "Hidden", "Flatten", "Choices", "Managed", "Icall" } }},
     .uses = &.{"wraith"},
     .global_uses = &.{"Wraith"},
     .instances = &.{.{ .namespace = "wraith", .name = "Instance", .as = "Sig" }},
@@ -849,6 +849,9 @@ pub const NativeGuest = extern struct {
     render_queue: salamander.Queue,
     /// What the plugins it depends on offer.
     services: salamander.Slice(wraith_raw.Wraith_Plugin_Service),
+    /// The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
+    game: salamander.String,
+    game_schema: salamander.String,
 };
 
 /// A native plugin's `wraith_plugin` export. Only changes with `version`; the rest is `wraith.sal`.
@@ -861,7 +864,7 @@ pub const NativeEntry = extern struct {
     service: *const fn (trait: salamander.String) callconv(.c) salamander.AnyObject,
 };
 
-pub const native_version: u32 = 2;
+pub const native_version: u32 = 3;
 
 /// The kind that runs a plugin when its manifest doesn't say.
 pub const default_provider = "native";

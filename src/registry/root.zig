@@ -25,7 +25,7 @@ pub const format = 2;
 
 pub const Kind = enum { plugin, project };
 pub const Game = core.manifest.Game;
-pub const GameEngine = core.manifest.GameEngine;
+pub const Engine = core.manifest.Engine;
 pub const Arch = core.arch.Arch;
 
 pub const Version = struct {
@@ -38,10 +38,10 @@ pub const Version = struct {
     yanked: bool = false,
     wraith: ?[]const u8 = null,
     apiVersion: ?u32 = null,
-    /// Null, with no `gameEngine` either, means any game.
-    game: ?Game = null,
-    gameEngine: ?GameEngine = null,
-    /// Null means both.
+    /// None, with no `engine` either, means any game. With one, games known to be made with it.
+    games: []const Game = &.{},
+    engine: ?Engine = null,
+    /// The builds in its package, which the hub works out. Null means both.
     arches: ?[]const Arch = null,
     provider: ?[]const u8 = null,
     depends: []const []const u8 = &.{},
@@ -63,12 +63,17 @@ pub const Version = struct {
 
     /// For any game.
     pub fn anyGame(self: Version) bool {
-        return self.game == null and self.gameEngine == null;
+        return self.games.len == 0 and self.engine == null;
+    }
+
+    /// For a game it lists, or every game made with its engine.
+    pub fn isFor(self: Version, here: core.manifest.Here) bool {
+        if (core.manifest.gameIn(self.games, here) != null) return true;
+        return if (self.engine) |e| e.matches(here) else false;
     }
 
     pub fn forGame(self: Version, id: []const u8) bool {
-        const game = self.game orelse return false;
-        for (game.ids) |i| if (std.mem.eql(u8, i, id)) return true;
+        for (self.games) |game| for (game.ids) |i| if (std.mem.eql(u8, i, id)) return true;
         return false;
     }
 };
@@ -157,8 +162,7 @@ pub fn latest(pkg: Package, wraith_version: []const u8, arch: ?Arch) ?Version {
 
 /// Whether it was tested on the game copy `ident`. Null if unstated or for any game.
 pub fn testedOn(version: Version, ident: []const u8, copy: core.manifest.Copy) ?bool {
-    const g = version.game orelse return null;
-    if (!g.matches(.{ .id = ident })) return null;
+    const g = core.manifest.gameIn(version.games, .{ .id = ident }) orelse return null;
     return g.testedOn(copy);
 }
 

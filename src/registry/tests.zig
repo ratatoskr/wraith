@@ -120,13 +120,13 @@ test "what's for the games asked about, their engines, any game or picked, plus 
     defer hub.deinit();
     const a = hub.arena.allocator();
     try hub.publish(&.{
-        try entry(a, "for_one", "", ", \"game\": { \"ids\": [\"steam-1\", \"gog-1\"] }"),
-        try entry(a, "for_two", "", ", \"game\": { \"ids\": [\"steam-2\"] }"),
-        try entry(a, "picked_for_two", ", \"featuredIn\": [\"steam-2\"]", ", \"game\": { \"ids\": [\"steam-2\"] }"),
-        try entry(a, "picked", ", \"featured\": true, \"why\": \"Pretty\"", ", \"game\": { \"ids\": [\"steam-3\"] }"),
+        try entry(a, "for_one", "", ", \"games\": [{ \"ids\": [\"steam-1\", \"gog-1\"] }]"),
+        try entry(a, "for_two", "", ", \"games\": [{ \"ids\": [\"steam-2\"] }]"),
+        try entry(a, "picked_for_two", ", \"featuredIn\": [\"steam-2\"]", ", \"games\": [{ \"ids\": [\"steam-2\"] }]"),
+        try entry(a, "picked", ", \"featured\": true, \"why\": \"Pretty\"", ", \"games\": [{ \"ids\": [\"steam-3\"] }]"),
         try entry(a, "anywhere", "", ""),
-        try entry(a, "any_unity", "", ", \"gameEngine\": { \"id\": \"unity\" }"),
-        try entry(a, "il2cpp_only", "", ", \"gameEngine\": { \"id\": \"unity\", \"variants\": [\"IL2CPP\"] }"),
+        try entry(a, "any_unity", "", ", \"engine\": \"unity\""),
+        try entry(a, "il2cpp_only", "", ", \"engine\": { \"id\": \"unity\", \"variants\": [\"IL2CPP\"] }"),
         try entry(a, "camera", ", \"library\": true", ""),
     }, &.{});
     const index = try hub.index();
@@ -198,10 +198,10 @@ test "mods not made for this Wraith's API say so" {
 }
 
 test "tested builds" {
-    const v: registry.Version = .{ .version = "1.0.0", .url = "", .sha256 = "", .game = .{
+    const v: registry.Version = .{ .version = "1.0.0", .url = "", .sha256 = "", .games = &.{.{
         .ids = &.{ "steam-1", "gog-1" },
-        .builds = &.{"steam:5"},
-    } };
+        .tested = &.{"steam:5"},
+    }} };
     try testing.expectEqual(true, registry.testedOn(v, "steam-1", .{ .build = "steam:5" }));
     try testing.expectEqual(false, registry.testedOn(v, "steam-1", .{ .build = "steam:6" }));
     try testing.expectEqual(null, registry.testedOn(v, "gog-1", .{ .build = "gog:1" }));
@@ -325,7 +325,7 @@ test "a game's update leaves mods for other games alone" {
     var hub: Hub = try .init();
     defer hub.deinit();
     const a = hub.arena.allocator();
-    const unity = ", \"gameEngine\": { \"id\": \"unity\" }";
+    const unity = ", \"engine\": \"unity\"";
     try hub.publish(&.{try hub.hello(&.{"1.0.0"}, "", unity)}, &.{});
     const where: registry.mods.Where = .{ .source = hub.source(), .mods_dir = hub.path("mods"), .wraith = "1.0.0" };
     _ = try registry.mods.install(a, io, try hub.index(), where, "hello", null);
@@ -417,7 +417,7 @@ test "a game's essential mods, by its id or exe, but not in other games or for a
     defer hub.deinit();
     const a = hub.arena.allocator();
     const where: registry.mods.Where = .{ .source = hub.source(), .mods_dir = hub.path("mods"), .wraith = "1.0.0" };
-    const ffxiv = ", \"game\": { \"ids\": [\"steam-39210\"], \"exes\": [\"ffxiv_dx11.exe\"] }";
+    const ffxiv = ", \"games\": [{ \"ids\": [\"steam-39210\"], \"exes\": [\"ffxiv_dx11.exe\"] }]";
     try hub.publish(&.{try hub.hello(&.{"1.0.0"}, ", \"essential\": true", ffxiv)}, &.{});
 
     const by_id = try registry.mods.essentials(a, io, try hub.index(), where, &.{.{ .game = "steam-39210", .here = .{} }}, null);
@@ -437,8 +437,8 @@ test "an engine's essential plugin isn't fetched for a game whose own essential 
     defer hub.deinit();
     const a = hub.arena.allocator();
     const where: registry.mods.Where = .{ .source = hub.source(), .mods_dir = hub.path("mods"), .wraith = "1.0.0" };
-    const unity = try entry(a, "unity", ", \"essential\": true", ", \"gameEngine\": { \"id\": \"unity\" }");
-    const kai = try entry(a, "kai", ", \"essential\": true", ", \"game\": { \"ids\": [\"steam-1\"] }, \"supersedes\": [\"unity\"]");
+    const unity = try entry(a, "unity", ", \"essential\": true", ", \"engine\": \"unity\"");
+    const kai = try entry(a, "kai", ", \"essential\": true", ", \"games\": [{ \"ids\": [\"steam-1\"] }], \"supersedes\": [\"unity\"]");
     try hub.publish(&.{ unity, kai }, &.{});
     const kai_game: []const registry.mods.MadeWith = &.{.{ .game = "steam-1", .here = .{ .game_engine = "unity" } }};
     const found = try registry.mods.essentials(a, io, try hub.index(), where, kai_game, null);
@@ -456,7 +456,7 @@ test "an engine's essential mods, missing or out of date, but never a pulled one
     defer hub.deinit();
     const a = hub.arena.allocator();
     const essential = ", \"essential\": true";
-    const unity_only = ", \"gameEngine\": { \"id\": \"unity\" }";
+    const unity_only = ", \"engine\": \"unity\"";
     try hub.publish(&.{try hub.hello(&.{"1.0.0"}, essential, unity_only)}, &.{});
     const where: registry.mods.Where = .{ .source = hub.source(), .mods_dir = hub.path("mods"), .wraith = "1.0.0" };
     const unity: []const registry.mods.MadeWith = &.{.{ .here = .{ .game_engine = "unity" } }};

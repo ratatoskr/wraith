@@ -37,6 +37,8 @@ pub const Options = struct {
     offline: bool = false,
     /// `.sal` files or folders besides schemas/.
     extra: []const []const u8 = &.{},
+    /// Its own schemas' folder.
+    schemas: []const u8 = "schemas",
 };
 
 pub fn load(ctx: ops.Context, arena: std.mem.Allocator, options: Options) !Project {
@@ -47,7 +49,7 @@ pub fn load(ctx: ops.Context, arena: std.mem.Allocator, options: Options) !Proje
     try inputs.append(arena, try slashed(arena, try std.process.executablePathAlloc(io, arena)));
     try inputs.append(arena, try absolute(arena, cwd, core.manifest.file_name));
 
-    try addOwn(arena, io, cwd, "schemas", &files, &inputs, true);
+    try addOwn(arena, io, cwd, options.schemas, &files, &inputs, true);
     for (options.extra) |input| addOwn(arena, io, cwd, input, &files, &inputs, false) catch |err| {
         log.err("{s}: {t}", .{ input, err });
         return error.InvalidSchema;

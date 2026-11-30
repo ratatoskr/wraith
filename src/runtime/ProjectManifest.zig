@@ -27,9 +27,11 @@ pub const Details = struct {
     images: []const []const u8 = &.{},
     /// The oldest Wraith it runs on. Empty means any.
     wraith: []const u8 = "",
-    /// Game ids, like steam-1245620. No ids, exes or game engine means any game.
+    /// The first game's ids, like steam-1245620. No ids, exes or game engine means any game.
     ids: []const []const u8 = &.{},
     exes: []const []const u8 = &.{},
+    /// Its games as wraith.json has them. The first takes `ids` and `exes`, the rest are kept as they are.
+    games: []const core.manifest.Game = &.{},
     /// Every game made with this game engine, like `unity`, instead of ids and exes.
     game_engine: []const u8 = "",
     /// Like `IL2CPP`. Empty means any.
@@ -83,7 +85,7 @@ pub fn read(arena: std.mem.Allocator, project: *Project, problem: *[]const u8) !
         error.OutOfMemory => return error.OutOfMemory,
         else => return err,
     };
-    const game = m.game orelse core.manifest.Game{};
+    const game: core.manifest.Game = if (m.games.len > 0) m.games[0] else .{};
     return .{
         .id = m.id,
         .title = m.title orelse "",
@@ -100,8 +102,9 @@ pub fn read(arena: std.mem.Allocator, project: *Project, problem: *[]const u8) !
         .wraith = m.wraith orelse "",
         .ids = game.ids,
         .exes = game.exes,
-        .game_engine = if (m.gameEngine) |e| e.id else "",
-        .game_engine_variants = if (m.gameEngine) |e| e.variants else &.{},
+        .games = m.games,
+        .game_engine = if (m.engine) |e| e.id else "",
+        .game_engine_variants = if (m.engine) |e| e.variants else &.{},
         .depends = m.depends,
     };
 }
@@ -153,7 +156,16 @@ fn isNumbers(v: []const u8, max: usize) bool {
 
 /// As the file, with empty fields left out.
 pub fn toJson(arena: std.mem.Allocator, d: Details) ![]u8 {
-    const has_game = d.ids.len > 0 or d.exes.len > 0;
+    // The form's ids and exes are the first game's, with what else it says kept
+    var games: []const core.manifest.Game = &.{};
+    if (d.ids.len > 0 or d.exes.len > 0) {
+        const all = try arena.alloc(core.manifest.Game, @max(d.games.len, 1));
+        if (d.games.len > 0) @memcpy(all, d.games);
+        if (d.games.len == 0) all[0] = .{};
+        all[0].ids = d.ids;
+        all[0].exes = d.exes;
+        games = all;
+    }
     const m: core.manifest.Manifest = .{
         .id = d.id,
         .kind = .project,
@@ -171,8 +183,8 @@ pub fn toJson(arena: std.mem.Allocator, d: Details) ![]u8 {
         .icon = d.icon,
         .images = d.images,
         .wraith = d.wraith,
-        .game = if (has_game) .{ .ids = d.ids, .exes = d.exes } else null,
-        .gameEngine = if (d.game_engine.len > 0) .{ .id = d.game_engine, .variants = d.game_engine_variants } else null,
+        .games = games,
+        .engine = if (d.game_engine.len > 0) .{ .id = d.game_engine, .variants = d.game_engine_variants } else null,
         .depends = d.depends,
     };
     return m.toJson(arena);
@@ -182,7 +194,13 @@ pub fn write(project: *Project, gpa: std.mem.Allocator, d: Details) !void {
     if (check(d) != null) return error.Invalid;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    try project.write(file, try toJson(arena.allocator(), d));
+    var with = d;
+    // What the form doesn't show of its games stays as the file has it
+    if (with.games.len == 0) {
+        var problem: []const u8 = "";
+        if (read(arena.allocator(), project, &problem) catch null) |had| with.games = had.games;
+    }
+    try project.write(file, try toJson(arena.allocator(), with));
 }
 
 test "ids from names" {
@@ -252,7 +270,7 @@ test "written, read back and checked like the hub" {
     const for_engine = (try read(a, project, &problem)).?;
     try testing.expectEqualStrings("unity", for_engine.game_engine);
     try testing.expectEqualStrings("IL2CPP", for_engine.game_engine_variants[0]);
-    try testing.expect(std.mem.indexOf(u8, (try project.read(a, file)).?, "\"gameEngine\"") != null);
+    try testing.expect(std.mem.indexOf(u8, (try project.read(a, file)).?, "\"engine\"") != null);
     var both = for_engine;
     both.ids = &.{"steam-1"};
     try testing.expect(check(both) != null);

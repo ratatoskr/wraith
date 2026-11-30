@@ -21,7 +21,7 @@ pub const Listed = struct {
     /// Which of the games asked about it's for, by their game engine too.
     games: []const []const u8,
     /// Every game made with this game engine, instead of a list of games.
-    game_engine: ?registry.GameEngine = null,
+    game_engine: ?registry.Engine = null,
     /// Recommended, for every game or one of those.
     featured: bool,
     /// Why, if it's recommended for every game.
@@ -108,8 +108,8 @@ fn find(listed: []Listed, id: []const u8) ?*Listed {
 /// For one of `made_with`'s game engines.
 fn forEngine(p: registry.Package, made_with: []const MadeWith) bool {
     const v = p.newest() orelse return false;
-    const target = v.gameEngine orelse return false;
-    for (made_with) |m| if (target.matches(m.here)) return true;
+    if (v.engine == null) return false;
+    for (made_with) |m| if (v.isFor(m.here)) return true;
     return false;
 }
 
@@ -123,9 +123,9 @@ fn listedOf(arena: std.mem.Allocator, p: registry.Package, wraith: []const u8, g
         if (v.forGame(g)) try for_games.append(arena, g);
         if (p.featuredFor(g)) picked = true;
     }
-    if (v.gameEngine) |target| for (made_with) |m| {
+    if (v.engine != null) for (made_with) |m| {
         const g = m.game orelse continue;
-        if (target.matches(m.here) and !isSeen(for_games.items, g)) try for_games.append(arena, g);
+        if (v.isFor(m.here) and !isSeen(for_games.items, g)) try for_games.append(arena, g);
     };
     const api = core.manifest.ApiFit.of(v.apiVersion);
     const wraith_ok = registry.satisfies(wraith, v.wraith orelse "0.0.0");
@@ -137,7 +137,7 @@ fn listedOf(arena: std.mem.Allocator, p: registry.Package, wraith: []const u8, g
         .author = p.author,
         .any_game = v.anyGame(),
         .games = for_games.items,
-        .game_engine = v.gameEngine,
+        .game_engine = v.engine,
         .featured = picked,
         .why = p.why,
         .latest = if (runs) |r| r.version else null,
@@ -162,9 +162,9 @@ fn installedOnly(arena: std.mem.Allocator, io: std.Io, mods_dir: []const u8, hav
         .title = m.title orelse "",
         .summary = m.summary orelse "",
         .author = m.author orelse "",
-        .any_game = m.game == null and m.gameEngine == null,
+        .any_game = m.anyGame(),
         .games = &.{},
-        .game_engine = m.gameEngine,
+        .game_engine = m.engine,
         .featured = false,
         .why = null,
         .latest = null,
@@ -341,7 +341,7 @@ pub fn essentials(arena: std.mem.Allocator, io: std.Io, index: Index, where: Whe
             .title = if (p.title.len > 0) p.title else p.id,
             .installed = if (have) |h| h.version else null,
             .latest = newest.version,
-            .game_engine = if (newest.gameEngine) |e| e.id else null,
+            .game_engine = if (newest.engine) |e| e.id else null,
         });
     }
     return out.items;
@@ -349,11 +349,11 @@ pub fn essentials(arena: std.mem.Allocator, io: std.Io, index: Index, where: Whe
 
 /// Whether `m`'s game has its own essential that supersedes engine plugin `id`.
 fn supersededIn(index: Index, id: []const u8, v: registry.Version, m: MadeWith, wraith: []const u8, arch: ?registry.Arch) bool {
-    if (v.gameEngine == null) return false;
+    if (v.engine == null) return false;
     packages: for (index.packages) |q| {
         if (!q.essential) continue;
         const qv = registry.latest(q, wraith, arch) orelse continue;
-        if (qv.game == null or !essentialIn(qv, m)) continue;
+        if (qv.games.len == 0 or qv.engine != null or !essentialIn(qv, m)) continue;
         // Built on it, so it can't stand in for it
         for (qv.depends) |d| if (std.mem.eql(u8, core.manifest.Dependency.parse(d).name, id)) continue :packages;
         for (qv.supersedes) |s| if (std.mem.eql(u8, s, id)) return true;
@@ -363,11 +363,8 @@ fn supersededIn(index: Index, id: []const u8, v: registry.Version, m: MadeWith, 
 
 /// Whether `v` targets `m`'s game or its engine. Any-game mods don't count.
 fn essentialIn(v: registry.Version, m: MadeWith) bool {
-    if (v.game) |game| {
-        var here = m.here;
-        if (here.id == null) here.id = m.game;
-        return game.matches(here);
-    }
-    const target = v.gameEngine orelse return false;
-    return target.matches(m.here);
+    if (v.anyGame()) return false;
+    var here = m.here;
+    if (here.id == null) here.id = m.game;
+    return v.isFor(here);
 }

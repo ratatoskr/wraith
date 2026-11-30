@@ -32,7 +32,7 @@ pub use api::wraith::*;
 pub use salamander;
 
 /// Only changes when Wraith's native entry does.
-pub const NATIVE_VERSION: u32 = 2;
+pub const NATIVE_VERSION: u32 = 3;
 
 /// What the plugin gets as it starts.
 #[repr(C)]
@@ -42,6 +42,9 @@ pub struct Guest {
     pub render_queue: Queue,
     /// Only good during start.
     pub services: Slice<PluginService>,
+    /// The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
+    pub game: Str,
+    pub game_schema: Str,
 }
 
 /// What `wraith_plugin` gives.
@@ -53,7 +56,7 @@ pub struct Entry {
     pub service: extern "C" fn(trait_name: Str) -> Object,
 }
 
-const _: () = assert!(std::mem::size_of::<Guest>() == 7 * std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::size_of::<Guest>() == 11 * std::mem::size_of::<usize>());
 
 /// A plugin. `start` gives it, or None if it couldn't start.
 pub trait Plugin: Sized + 'static {

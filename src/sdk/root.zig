@@ -17,6 +17,8 @@ pub const Context = plugin.Context;
 pub const exportPlugin = plugin.exportPlugin;
 pub const plugin_symbol = plugin.symbol;
 pub const PluginEntry = plugin.Entry;
+/// A plugin for each game of a schema family, see `multi_game.zig`.
+pub const MultiGame = @import("multi_game.zig").MultiGame;
 
 pub const Owner = @import("Owner.zig");
 
@@ -57,6 +59,7 @@ pub const testing = @import("testing.zig");
 test {
     std.testing.refAllDecls(@This());
     _ = log;
+    _ = @import("multi_game.zig");
     _ = hooks;
     _ = overlay;
     _ = threads;

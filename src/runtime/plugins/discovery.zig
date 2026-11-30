@@ -273,8 +273,8 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     defer loader.known.lock.unlock();
     try known.setDepends(loader.allocator, manifest.value.depends);
     try known.setSupersedes(loader.allocator, manifest.value.supersedesHere());
-    known.for_game = manifest.value.game != null;
-    known.for_engine = manifest.value.gameEngine != null;
+    known.for_game = manifest.value.forGames();
+    known.for_engine = manifest.value.engine != null;
     known.superseded_by = .{};
     known.about = .of(manifest);
     known.auto_load = manifest.value.autoLoad;
@@ -285,7 +285,7 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     known.dir = source_dir;
     keep_dir = true;
     if (!manifest.value.isFor(loader.here()) and !loader.isForced(known.name)) return .other_game;
-    if (!manifest.value.builtFor(Manifest.native_arch)) return .other_arch;
+    if (otherArchOnly(loader.io, source_dir, known.name)) return .other_arch;
     if (!manifest.value.runsOn(build_info.version)) return .newer_wraith;
     switch (manifest.value.apiFit()) {
         .yes => {},
@@ -368,6 +368,20 @@ fn isRevoked(loader: *PluginLoader, source_dir: []const u8) bool {
     return installedRevoked(arena, loader.io, cachedRevoked(arena, loader.io, loader.cache_dir), parent, std.fs.path.basename(source_dir));
 }
 
+/// Its folder has the other arch's build and not this one's, like an x64-only plugin in a 32-bit game.
+fn otherArchOnly(io: std.Io, dir: []const u8, name: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const other: core.arch.Arch = if (Manifest.native_arch == .x64) .x86 else .x64;
+    return !hasDll(io, &buf, dir, name, Manifest.native_arch) and hasDll(io, &buf, dir, name, other);
+}
+
+fn hasDll(io: std.Io, buf: []u8, dir: []const u8, name: []const u8, arch: core.arch.Arch) bool {
+    var file_buf: [256]u8 = undefined;
+    const file = arch.dllName(&file_buf, name) catch return false;
+    const path = std.fmt.bufPrint(buf, "{s}{c}{s}", .{ dir, std.fs.path.sep, file }) catch return false;
+    return Files.exists(io, path);
+}
+
 const tests = struct {
     const testing = std.testing;
 
@@ -414,13 +428,13 @@ const tests = struct {
         loader.executable.set("game.exe");
         loader.game_engine.set("unity");
         loader.game_engine_variant.set("Mono");
-        try install.pluginManifest("fixture", "\"gameEngine\": { \"id\": \"unity\", \"variants\": [\"IL2CPP\"] }");
+        try install.pluginManifest("fixture", "\"engine\": { \"id\": \"unity\", \"variants\": [\"IL2CPP\"] }");
 
         try loader.start(&.{});
         try testing.expectEqual(.unsupported, install.info("fixture").?.state);
         try testing.expectEqualStrings("Unity (IL2CPP) games", install.info("fixture").?.about.games.get());
 
-        try install.pluginManifest("fixture", "\"gameEngine\": { \"id\": \"unity\" }");
+        try install.pluginManifest("fixture", "\"engine\": \"unity\"");
         try (try loader.rescan()).wait();
         try testing.expectEqual(.unloaded, install.info("fixture").?.state);
         try (try loader.load("fixture")).wait();
@@ -435,7 +449,7 @@ const tests = struct {
         const loader = &install.loader;
         loader.executable.set("game.exe");
         loader.game_id.set("steam-10");
-        try install.pluginManifest("fixture", "\"game\": { \"ids\": [\"steam-20\"], \"exes\": [\"other.exe\"] }");
+        try install.pluginManifest("fixture", "\"games\": [{ \"ids\": [\"steam-20\"], \"exes\": [\"other.exe\"] }]");
 
         try loader.start(&.{});
         try testing.expectEqual(0, loader.count());
@@ -445,10 +459,10 @@ const tests = struct {
         try testing.expectError(error.UnsupportedGame, (try loader.load("fixture")).wait());
         try testing.expectEqual(.unsupported, install.info("fixture").?.state);
 
-        try install.pluginManifest("fixture", "\"game\": { \"exes\": [\"other.exe\", \"GAME.exe\"] }");
+        try install.pluginManifest("fixture", "\"games\": [{ \"exes\": [\"other.exe\", \"GAME.exe\"] }]");
         try (try loader.rescan()).wait();
         try testing.expectEqual(.unloaded, install.info("fixture").?.state);
-        try install.pluginManifest("fixture", "\"game\": { \"ids\": [\"steam-20\", \"steam-10\"] }");
+        try install.pluginManifest("fixture", "\"games\": [{ \"ids\": [\"steam-20\", \"steam-10\"] }]");
         try (try loader.load("fixture")).wait();
         try testing.expectEqual(1, loader.count());
 
@@ -460,7 +474,7 @@ const tests = struct {
             try testing.expectEqual(.unsupported, install.info("fixture").?.state);
         }
 
-        try install.pluginManifest("fixture", "\"game\": 3");
+        try install.pluginManifest("fixture", "\"games\": 3");
         try testing.expectError(error.BadManifest, (try loader.load("fixture")).wait());
         try testing.expectEqual(.failed, install.info("fixture").?.state);
     }
@@ -668,7 +682,7 @@ const tests = struct {
         defer install.deinit();
         const loader = &install.loader;
         loader.executable.set("game.exe");
-        try install.pluginManifest("fixture", "\"game\": { \"exes\": [\"other.exe\"] }");
+        try install.pluginManifest("fixture", "\"games\": [{ \"exes\": [\"other.exe\"] }]");
         try loader.start(&.{});
         try testing.expectEqual(.unsupported, install.info("fixture").?.state);
 

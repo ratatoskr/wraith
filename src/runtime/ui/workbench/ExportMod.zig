@@ -38,6 +38,8 @@ target: Target = .game,
 /// Comma-separated.
 ids: [513:0]u8 = @splat(0),
 exes: [513:0]u8 = @splat(0),
+/// Games past the first in wraith.json, which the form leaves as they are.
+more_games: usize = 0,
 engine: game_engine.GameEngine = .unity,
 /// Comma-separated, like IL2CPP.
 variants: [129:0]u8 = @splat(0),
@@ -86,6 +88,7 @@ pub fn start(self: *ExportMod, wb: *Workbench) void {
     set(&self.wraith, d.wraith);
     setList(&self.ids, d.ids);
     setList(&self.exes, d.exes);
+    self.more_games = d.games.len -| 1;
     setList(&self.variants, d.game_engine_variants);
     self.engine = std.meta.stringToEnum(game_engine.GameEngine, d.game_engine) orelse GameInfo.global.game_engine orelse .unity;
     self.target = if (d.game_engine.len > 0) .game_engine else if (d.ids.len > 0 or d.exes.len > 0) .game else .any;
@@ -214,6 +217,7 @@ fn drawTarget(self: *ExportMod) void {
             }
             ui.tooltip("{s}{s}{s}", .{ game.id orelse "Wraith has no id for this copy", if (game.exe != null) ", " else "", game.exe orelse "" });
             field("Exes", &self.exes, "Comma-separated, like kai.exe. Matches copies Wraith has no id for");
+            if (self.more_games > 0) ui.textDisabled("And {d} more games, set in wraith.json", .{self.more_games});
         },
         .game_engine => {
             ui.alignTextToFramePadding();

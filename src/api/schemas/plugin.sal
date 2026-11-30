@@ -16,6 +16,9 @@ namespace Plugin {
         string schema;
         // One per [Service] trait in its dependencies' schemas.
         []Service services;
+        // The game of its wraith.json's `games` Wraith's in, by `name`, and its `schema`. Empty if none.
+        string game;
+        string game_schema;
     }
 
     // A plugin's [Service] trait, as its main exports it.

@@ -94,7 +94,7 @@ pub fn pack(ctx: ops.Context, arena: std.mem.Allocator, folder: []const u8) !Pac
         .cmake => {
             const cmake = try envOr(arena, "CMAKE", "cmake");
             const wraith = try std.fmt.allocPrint(arena, "-DWRAITH={s}", .{self});
-            const arches: []const core.arch.Arch = manifest.arches orelse &.{.x64};
+            const arches: []const core.arch.Arch = if (manifest.arch()) |a| &.{a} else &.{.x64};
             for (arches) |arch| {
                 const build = try std.fmt.allocPrint(arena, "build/{t}", .{arch});
                 try runIn(ctx, arena, folder, &.{ cmake, "-S", ".", "-B", build, "-A", if (arch == .x86) "Win32" else "x64", wraith });

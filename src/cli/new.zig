@@ -115,14 +115,13 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
     const target = try forGame(ctx, arena, &ask, if (game.len == 0) null else game, options.engine) orelse return 1;
     const dev = options.dev orelse try ask.yes("Load it from where it builds while you work on it?", true);
 
-    // A Zig build builds each arch unless the game's one. Other native ones build one, x64 unless the game's x86
+    // The game's arch says which build it needs. Zig builds both without one, others x64
     const zig_built = language == .zig or ((language == .c or language == .cpp) and build == .zig);
-    const arches: ?[]const core.arch.Arch = if (language.script())
-        null
-    else if (zig_built)
-        (if (target.arch) |a| try arena.dupe(core.arch.Arch, &.{a}) else null)
-    else
-        try arena.dupe(core.arch.Arch, &.{target.arch orelse .x64});
+    var games: []core.manifest.Game = &.{};
+    if (target.game) |g| {
+        games = try arena.dupe(core.manifest.Game, &.{g});
+        games[0].arch = target.arch;
+    }
     var manifest: Manifest = .{
         .id = id,
         .version = "0.0.0",
@@ -131,13 +130,12 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
         .summary = options.summary orelse try std.fmt.allocPrint(arena, "{s}, a Wraith plugin", .{title}),
         .author = if (author.len > 0) author else null,
         .wraith = if (std.mem.eql(u8, build_info.version, core.manifest.dev_version)) null else build_info.version,
-        .game = target.game,
-        .gameEngine = target.engine,
+        .games = games,
+        .engine = target.engine,
         .provider = language.provider(runtime),
         .library = options.library,
-        .arches = arches,
     };
-    if (zig_built and arches != null) log.printLn("It's {s}, so it builds for {t} only. Take arches out of wraith.json to build both", .{ if (target.arch.? == .x64) "64-bit" else "32-bit", target.arch.? });
+    if (zig_built and manifest.arch() != null) log.printLn("It's {s}, so it builds for {t} only, as its game's arch in wraith.json says", .{ if (target.arch.? == .x64) "64-bit" else "32-bit", target.arch.? });
 
     log.printLn("", .{});
     const recipe = recipes.of(language, build);
@@ -160,7 +158,7 @@ pub fn run(ctx: ops.Context, args: anytype) !u8 {
 
 /// What its templates' placeholders are.
 fn valuesOf(arena: std.mem.Allocator, language: Language, runtime: languages.Runtime, manifest: Manifest) ![]const [2][]const u8 {
-    const arch: core.arch.Arch = if (manifest.arches) |a| a[0] else .x64;
+    const arch: core.arch.Arch = manifest.arch() orelse .x64;
     const x86 = arch == .x86;
     var values: std.ArrayList([2][]const u8) = .empty;
     try values.appendSlice(arena, &.{
@@ -291,7 +289,7 @@ fn isEngine(text: []const u8) bool {
 /// Its game or game engine, for its wraith.json. Neither is any game.
 const Target = struct {
     game: ?core.manifest.Game = null,
-    engine: ?core.manifest.GameEngine = null,
+    engine: ?core.manifest.Engine = null,
     /// What its exe was built for, so a Zig plugin only builds that.
     arch: ?core.arch.Arch = null,
 };
@@ -358,7 +356,7 @@ fn forGame(ctx: ops.Context, arena: std.mem.Allocator, ask: *Asker, game: ?[]con
     };
 }
 
-fn engineOf(arena: std.mem.Allocator, text: []const u8) core.manifest.GameEngine {
+fn engineOf(arena: std.mem.Allocator, text: []const u8) core.manifest.Engine {
     const colon = std.mem.indexOfScalar(u8, text, ':') orelse return .{ .id = text };
     const variant = text[colon + 1 ..];
     if (variant.len == 0) return .{ .id = text[0..colon] };
@@ -503,7 +501,7 @@ test "an engine and its variant, for every game made with it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const engine: Manifest = .{ .id = "unity_tools", .title = "Unity tools", .provider = "native", .gameEngine = engineOf(a, "unity:IL2CPP") };
+    const engine: Manifest = .{ .id = "unity_tools", .title = "Unity tools", .provider = "native", .engine = engineOf(a, "unity:IL2CPP") };
     const e = try core.manifest.parse(a, try engine.toJson(a), null);
     try testing.expect(e.isFor(.{ .game_engine = "unity", .game_engine_variant = "IL2CPP" }));
     try testing.expect(!e.isFor(.{ .game_engine = "unity", .game_engine_variant = "Mono" }));

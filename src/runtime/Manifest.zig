@@ -58,24 +58,22 @@ pub fn providerName(self: Manifest) []const u8 {
 
 pub fn gamesText(self: Manifest, buf: []u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
-    const game = self.value.game orelse {
+    if (self.value.games.len == 0) {
         // Like `Unity (IL2CPP) games`
-        const engine = self.value.gameEngine orelse return "";
+        const engine = self.value.engine orelse return "";
         const label = if (std.meta.stringToEnum(game_engine.GameEngine, engine.id)) |e| e.label() else engine.id;
         w.writeAll(label) catch return w.buffered();
         for (engine.variants, 0..) |v, i| w.print("{s}{s}", .{ if (i == 0) " (" else ", ", v }) catch return w.buffered();
         if (engine.variants.len > 0) w.writeAll(")") catch return w.buffered();
         w.writeAll(" games") catch return w.buffered();
         return w.buffered();
+    }
+    var first = true;
+    for (self.value.games) |game| for ([_][]const []const u8{ game.ids, game.exes }) |names| for (names) |n| {
+        if (!first) w.writeAll(", ") catch return w.buffered();
+        first = false;
+        w.writeAll(n) catch return w.buffered();
     };
-    for (game.ids, 0..) |id, i| {
-        if (i != 0) w.writeAll(", ") catch return w.buffered();
-        w.writeAll(id) catch return w.buffered();
-    }
-    for (game.exes, 0..) |exe, i| {
-        if (i != 0 or game.ids.len != 0) w.writeAll(", ") catch return w.buffered();
-        w.writeAll(exe) catch return w.buffered();
-    }
     return w.buffered();
 }
 
@@ -91,7 +89,7 @@ test "provider names what runs it" {
 }
 
 test "lists games" {
-    const m = try parse(std.testing.allocator, "{ \"id\": \"ab\", \"provider\": \"native\", \"game\": { \"exes\": [\"kai.exe\"], \"ids\": [\"steam-1\", \"gog-1\"] } }", "test");
+    const m = try parse(std.testing.allocator, "{ \"id\": \"ab\", \"provider\": \"native\", \"games\": [{ \"exes\": [\"kai.exe\"], \"ids\": [\"steam-1\", \"gog-1\"] }] }", "test");
     defer m.deinit();
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("steam-1, gog-1, kai.exe", m.gamesText(&buf));
@@ -100,5 +98,5 @@ test "lists games" {
 test "a broken one is an error" {
     const saved = core.log.mute(&.{.runtime});
     defer core.log.setFilter(saved);
-    try std.testing.expectError(error.BadManifest, parse(std.testing.allocator, "{ \"id\": \"ab\", \"provider\": \"native\", \"game\": 3 }", "test"));
+    try std.testing.expectError(error.BadManifest, parse(std.testing.allocator, "{ \"id\": \"ab\", \"provider\": \"native\", \"games\": 3 }", "test"));
 }

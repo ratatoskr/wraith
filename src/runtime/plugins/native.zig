@@ -51,6 +51,8 @@ pub fn startEntry(loaded: *Loaded, guest: host.wraith.Guest, entry: *const api.N
         .owner = host.salamander.owner(loaded),
         .render_queue = host.salamander.renderQueueOf(),
         .services = .init(services),
+        .game = .init(guest.game),
+        .game_schema = .init(guest.game_schema),
     })) return true;
     entry.stop();
     return false;

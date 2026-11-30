@@ -105,10 +105,13 @@ public static unsafe partial class Entry
         public Salamander.Raw.Queue render_queue;
         public Raw.Wraith_Plugin_Service* services;
         public nuint services_len;
+        /// <summary>The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.</summary>
+        public Str game;
+        public Str game_schema;
     }
 
     /// <summary>Only changes when Wraith's NativeEntry does.</summary>
-    const uint NativeVersion = 2;
+    const uint NativeVersion = 3;
 
     static NativeEntry* entry;
     static WraithPlugin? plugin;

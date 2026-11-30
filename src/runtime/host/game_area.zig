@@ -393,7 +393,7 @@ test "a game's plugin gets the speed over its engine's, whichever came first, an
 
     var game_plugin: Loaded = undefined;
     game_plugin.initForTest(testing.allocator, "kai");
-    game_plugin.manifest.value.game = .{ .ids = &.{"kai"} };
+    game_plugin.manifest.value.games = &.{.{ .ids = &.{"kai"} }};
     var game_state: State = .{};
     sdk.Owner.attach(game_plugin.root());
     _ = try sdk.wraith.root().?.game().claimSpeed(W.Game.SpeedHandler.init(&game_state, State.handle), null);
@@ -404,7 +404,7 @@ test "a game's plugin gets the speed over its engine's, whichever came first, an
     // Newer, but an engine's
     var engine_plugin: Loaded = undefined;
     engine_plugin.initForTest(testing.allocator, "unity");
-    engine_plugin.manifest.value.gameEngine = .{ .id = "unity" };
+    engine_plugin.manifest.value.engine = .{ .id = "unity" };
     defer {
         engine_plugin.deinitForTest();
         wraith.forget(&engine_plugin);

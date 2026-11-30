@@ -101,7 +101,7 @@ pub fn build(ctx: ops.Context, arena: std.mem.Allocator, args: anytype, types: *
     if (try types(ctx, arena) != 0) return 1;
 
     const profile: []const u8 = if (release) "release" else "debug";
-    const arches: []const core.arch.Arch = manifest.arches orelse &.{.x64};
+    const arches: []const core.arch.Arch = if (manifest.arch()) |a| &.{a} else &.{.x64};
     for (arches) |arch| {
         const triple: []const u8 = switch (arch) {
             .x64 => "x86_64-pc-windows-msvc",

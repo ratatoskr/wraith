@@ -111,7 +111,7 @@ depends: [][]u8 = &.{},
 needs: Text(80) = .{},
 /// Game plugins only: the engine plugins it stands in for.
 supersedes: [][]u8 = &.{},
-/// Its manifest's `game` or `gameEngine`, once it's read.
+/// Its manifest's `games` or `engine`, once it's read.
 for_game: bool = false,
 for_engine: bool = false,
 superseded_by: Text(64) = .{},

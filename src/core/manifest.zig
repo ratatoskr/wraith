@@ -8,41 +8,65 @@ pub const file_name = "wraith.json";
 /// What editors check it against, the hub's.
 pub const schema_url = "https://hub.wraith.io/schema/v1/wraith.json";
 
-/// The game a package is for. Any of its ids or exes will do.
+/// A game a package is for. Any of its ids or exes will do.
 pub const Game = struct {
+    /// What the package calls it, like `cs3`. Needed to tell its games apart.
+    name: ?[]const u8 = null,
+    /// Its namespace in the package's schema family, like `Cs3`.
+    schema: ?[]const u8 = null,
     /// Wraith's ids for it, like ffxiv or steam-1245620.
     ids: []const []const u8 = &.{},
     /// Exe names, like kai.exe, for copies Wraith has no id for.
     exes: []const []const u8 = &.{},
-    /// Builds it was tested on, like steam:18234455.
-    builds: []const []const u8 = &.{},
-    /// SHA-512s of exes it was tested on, in hex. Works for any store or a local copy.
-    hashes: []const []const u8 = &.{},
+    /// Copies it was tested on: store builds like steam:18234455, or exes' SHA-512s like sha512:AB12...,
+    /// which work for any store or a local copy.
+    tested: []const []const u8 = &.{},
+    /// Its own kind of code, like x86 for a 32-bit game.
+    arch: ?Arch = null,
+    /// What the package gives this game, instead of its `provides`.
+    provides: ?[]const []const u8 = null,
 
     pub fn matches(self: Game, here: Here) bool {
+        return self.matchesId(here) or self.matchesExe(here);
+    }
+
+    pub fn matchesId(self: Game, here: Here) bool {
         if (here.id) |have| for (self.ids) |want| if (std.mem.eql(u8, want, have)) return true;
         for (here.also) |have| for (self.ids) |want| if (std.mem.eql(u8, want, have)) return true;
+        return false;
+    }
+
+    pub fn matchesExe(self: Game, here: Here) bool {
         if (here.exe) |have| for (self.exes) |want| if (std.ascii.eqlIgnoreCase(want, std.fs.path.basename(have))) return true;
         return false;
     }
 
     /// Whether it was tested on this copy. Null if it lists nothing to tell by.
     pub fn testedOn(self: Game, copy: Copy) ?bool {
+        const hash_prefix = "sha512:";
         var any = false;
-        if (copy.sha512) |have| {
-            for (self.hashes) |h| if (std.ascii.eqlIgnoreCase(h, have)) return true;
-            any = self.hashes.len != 0;
-        }
-        if (copy.build) |build| {
-            const store = build[0 .. std.mem.indexOfScalar(u8, build, ':') orelse build.len];
-            for (self.builds) |b| {
-                if (std.mem.eql(u8, b, build)) return true;
-                if (b.len > store.len and b[store.len] == ':' and std.mem.startsWith(u8, b, store)) any = true;
+        const store = if (copy.build) |b| b[0 .. std.mem.indexOfScalar(u8, b, ':') orelse b.len] else null;
+        for (self.tested) |t| {
+            if (std.mem.startsWith(u8, t, hash_prefix)) {
+                const have = copy.sha512 orelse continue;
+                if (std.ascii.eqlIgnoreCase(t[hash_prefix.len..], have)) return true;
+                any = true;
+            } else if (copy.build) |build| {
+                if (std.mem.eql(u8, t, build)) return true;
+                if (t.len > store.?.len and t[store.?.len] == ':' and std.mem.startsWith(u8, t, store.?)) any = true;
             }
         }
         return if (any) false else null;
     }
 };
+
+/// The builds a package needs for `games`: the one arch they all say, else both. Null is both.
+pub fn archesFor(games: []const Game) ?Arch {
+    if (games.len == 0) return null;
+    const first = games[0].arch orelse return null;
+    for (games[1..]) |g| if (g.arch != first) return null;
+    return first;
+}
 
 /// One copy of a game, to check against what a package was tested on.
 pub const Copy = struct {
@@ -64,28 +88,44 @@ pub const Here = struct {
     game_engine_variant: ?[]const u8 = null,
 };
 
-/// A game an engine plugin lists as made with its engine.
-pub const EngineGame = struct {
-    ids: ?[]const []const u8 = null,
-    exes: ?[]const []const u8 = null,
+/// Which of `games` Wraith's in: by id first, then by exe, since exes can be shared.
+pub fn gameIn(games: []const Game, here: Here) ?*const Game {
+    for (games) |*g| if (g.matchesId(here)) return g;
+    for (games) |*g| if (g.matchesExe(here)) return g;
+    return null;
+}
 
-    pub fn matches(self: EngineGame, here: Here) bool {
-        const game: Game = .{ .ids = self.ids orelse &.{}, .exes = self.exes orelse &.{} };
-        return game.matches(here);
-    }
-};
-
-/// Every game made with a game engine (not script or hook engines).
-pub const GameEngine = struct {
+/// Every game made with a game engine (not script or hook engines). Written as its id, like `"unity"`,
+/// or with variants, like `{ "id": "unity", "variants": ["IL2CPP"] }`.
+pub const Engine = struct {
     /// Like `unity`, the way Wraith names them.
     id: []const u8 = "",
     /// Like `IL2CPP`. Empty means any.
     variants: []const []const u8 = &.{},
-    /// Games known to be made with it, for ones its files don't give away.
-    games: []const EngineGame = &.{},
 
-    pub fn matches(self: GameEngine, here: Here) bool {
-        for (self.games) |g| if (g.matches(here)) return true;
+    const Written = struct {
+        id: []const u8,
+        variants: []const []const u8 = &.{},
+    };
+
+    pub fn jsonParse(a: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Engine {
+        const value = try std.json.innerParse(std.json.Value, a, source, options);
+        return jsonParseFromValue(a, value, options);
+    }
+
+    pub fn jsonParseFromValue(a: std.mem.Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!Engine {
+        if (value == .string) return .{ .id = value.string };
+        const w = try std.json.innerParseFromValue(Written, a, value, options);
+        return .{ .id = w.id, .variants = w.variants };
+    }
+
+    pub fn jsonStringify(self: Engine, jw: anytype) !void {
+        if (self.variants.len == 0) return jw.write(self.id);
+        try jw.write(Written{ .id = self.id, .variants = self.variants });
+    }
+
+    /// By the engine Wraith found from the game's files.
+    pub fn matches(self: Engine, here: Here) bool {
         const have = here.game_engine orelse return false;
         if (!std.ascii.eqlIgnoreCase(self.id, have)) return false;
         if (self.variants.len == 0) return true;
@@ -164,9 +204,10 @@ pub const Manifest = struct {
     icon: ?[]const u8 = null,
     images: []const []const u8 = &.{},
     wraith: ?[]const u8 = null,
-    game: ?Game = null,
-    gameEngine: ?GameEngine = null,
-    arches: ?[]const Arch = null,
+    /// The games it's for. With `engine`, games known to be made with it, for ones its files don't give away.
+    games: []const Game = &.{},
+    /// Every game made with it too. That makes it an engine plugin, which a game's own can stand in for.
+    engine: ?Engine = null,
     provider: ?[]const u8 = null,
     /// For `cs` plugins, see `ClrMode`.
     clrMode: ClrMode = .load,
@@ -185,18 +226,39 @@ pub const Manifest = struct {
 
     /// What it stands in for. Only a game's plugin can supersede.
     pub fn supersedesHere(self: Manifest) []const []const u8 {
-        return if (self.game != null) self.supersedes else &.{};
+        return if (self.forGames()) self.supersedes else &.{};
+    }
+
+    /// A game's plugin: for games it lists, not any game or a game engine's.
+    pub fn forGames(self: Manifest) bool {
+        return self.games.len > 0 and self.engine == null;
+    }
+
+    /// For any game at all.
+    pub fn anyGame(self: Manifest) bool {
+        return self.games.len == 0 and self.engine == null;
     }
 
     pub fn isFor(self: Manifest, here: Here) bool {
-        if (self.game) |game| return game.matches(here);
-        if (self.gameEngine) |engine| return engine.matches(here);
-        return true;
+        if (self.anyGame()) return true;
+        if (gameIn(self.games, here) != null) return true;
+        return if (self.engine) |e| e.matches(here) else false;
     }
 
-    pub fn builtFor(self: Manifest, arch: Arch) bool {
-        const arches = self.arches orelse return true;
-        return std.mem.indexOfScalar(Arch, arches, arch) != null;
+    /// The game it lists that Wraith's in.
+    pub fn gameHere(self: Manifest, here: Here) ?*const Game {
+        return gameIn(self.games, here);
+    }
+
+    /// What it gives the game Wraith's in: that game's own list, else its `provides`.
+    pub fn providesHere(self: Manifest, here: Here) []const []const u8 {
+        if (self.gameHere(here)) |g| if (g.provides) |p| return p;
+        return self.provides;
+    }
+
+    /// The builds it needs, see `archesFor`. Null is both.
+    pub fn arch(self: Manifest) ?Arch {
+        return archesFor(self.games);
     }
 
     pub fn runsOn(self: Manifest, version: []const u8) bool {
@@ -226,18 +288,8 @@ pub const Manifest = struct {
             icon: ?[]const u8 = null,
             images: ?[]const []const u8 = null,
             wraith: ?[]const u8 = null,
-            game: ?struct {
-                ids: ?[]const []const u8 = null,
-                exes: ?[]const []const u8 = null,
-                builds: ?[]const []const u8 = null,
-                hashes: ?[]const []const u8 = null,
-            } = null,
-            gameEngine: ?struct {
-                id: []const u8,
-                variants: ?[]const []const u8 = null,
-                games: ?[]const EngineGame = null,
-            } = null,
-            arches: ?[]const Arch = null,
+            games: ?[]const OutGame = null,
+            engine: ?Engine = null,
             provider: ?[]const u8 = null,
             clrMode: ?ClrMode = null,
             autoLoad: ?bool = null,
@@ -248,6 +300,7 @@ pub const Manifest = struct {
             devDepends: ?std.json.ArrayHashMap([]const u8) = null,
             descriptionFile: ?[]const u8 = null,
         };
+        var games_buf: [max_games]OutGame = undefined;
         const out: Out = .{
             .id = self.id,
             .kind = self.kind,
@@ -264,9 +317,8 @@ pub const Manifest = struct {
             .icon = text(self.icon),
             .images = list(self.images),
             .wraith = text(self.wraith),
-            .game = if (self.game) |g| .{ .ids = list(g.ids), .exes = list(g.exes), .builds = list(g.builds), .hashes = list(g.hashes) } else null,
-            .gameEngine = if (self.gameEngine) |e| .{ .id = e.id, .variants = list(e.variants), .games = if (e.games.len > 0) e.games else null } else null,
-            .arches = self.arches,
+            .games = try outGames(&games_buf, self.games),
+            .engine = self.engine,
             .provider = text(self.provider),
             .clrMode = if (self.clrMode == .load) null else self.clrMode,
             .autoLoad = if (self.autoLoad) null else false,
@@ -279,6 +331,35 @@ pub const Manifest = struct {
         };
         try std.json.Stringify.value(out, .{ .whitespace = .indent_2, .emit_null_optional_fields = false }, w);
         try w.writeByte('\n');
+    }
+
+    /// A game as written, with what's empty left out.
+    const OutGame = struct {
+        name: ?[]const u8 = null,
+        schema: ?[]const u8 = null,
+        ids: ?[]const []const u8 = null,
+        exes: ?[]const []const u8 = null,
+        tested: ?[]const []const u8 = null,
+        arch: ?Arch = null,
+        provides: ?[]const []const u8 = null,
+    };
+
+    /// Most games a manifest writes.
+    const max_games = 256;
+
+    fn outGames(buf: *[max_games]OutGame, games: []const Game) std.Io.Writer.Error!?[]const OutGame {
+        if (games.len == 0) return null;
+        if (games.len > buf.len) return error.WriteFailed;
+        for (games, buf[0..games.len]) |g, *o| o.* = .{
+            .name = text(g.name),
+            .schema = text(g.schema),
+            .ids = list(g.ids),
+            .exes = list(g.exes),
+            .tested = list(g.tested),
+            .arch = g.arch,
+            .provides = g.provides,
+        };
+        return buf[0..games.len];
     }
 
     /// `write`, in `gpa`.
@@ -438,10 +519,21 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8, problem: ?*[]const u8) 
         if (problem) |p| p.* = std.fmt.allocPrint(arena, "its id \"{s}\" should be 2 to 64 lowercase letters, digits, _ or -", .{m.id}) catch "";
         return error.BadId;
     }
-    if (m.game) |g| if (g.ids.len == 0 and g.exes.len == 0) {
-        if (problem) |p| p.* = "its game needs ids or exes. Leave game out for any game";
+    for (m.games, 0..) |g, i| {
+        if (g.ids.len == 0 and g.exes.len == 0) {
+            if (problem) |p| p.* = "each of its games needs ids or exes. Leave games out for any game";
+            return error.BadManifest;
+        }
+        const name = g.name orelse continue;
+        for (m.games[0..i]) |o| if (o.name != null and std.mem.eql(u8, o.name.?, name)) {
+            if (problem) |p| p.* = std.fmt.allocPrint(arena, "it has two games named {s}", .{name}) catch "";
+            return error.BadManifest;
+        };
+    }
+    if (m.engine != null and m.supersedes.len > 0) {
+        if (problem) |p| p.* = "an engine plugin can't stand in for others. Only a game's own can";
         return error.BadManifest;
-    };
+    }
     if (m.kind == .plugin and !validProvider(m.provider orelse "")) {
         if (problem) |p| p.* = "its provider should be native for a DLL, like Zig or C# compiled with NativeAOT, or clr, js or lua";
         return error.BadManifest;
@@ -496,7 +588,7 @@ test "written as the file, read back the same" {
         .apiVersion = api_version,
         .title = "Kai",
         .author = "",
-        .game = .{ .ids = &.{"steam-1"}, .exes = &.{"kai.exe"} },
+        .games = &.{.{ .ids = &.{"steam-1"}, .exes = &.{"kai.exe"} }},
         .autoLoad = false,
     };
     const text = try made.toJson(a);
@@ -515,8 +607,8 @@ test "manifest parsing" {
     defer arena.deinit();
     const m = try parse(arena.allocator(),
         \\{
-        \\    "id": "kai", "provider": "native", "kind": "plugin", "title": "Kai", "version": "1.0.0", "wraith": "0.2.0", "arches": ["x64"],
-        \\    "game": { "ids": ["steam-3316940", "gog-1"], "exes": ["Kai.exe", "kai_dx12.exe"], "builds": ["steam:5"] },
+        \\    "id": "kai", "provider": "native", "kind": "plugin", "title": "Kai", "version": "1.0.0", "wraith": "0.2.0",
+        \\    "games": [{ "ids": ["steam-3316940", "gog-1"], "exes": ["Kai.exe", "kai_dx12.exe"], "tested": ["steam:5"], "arch": "x64" }],
         \\    "autoLoad": false, "library": true, "from_the_future": 1
         \\}
     , null);
@@ -528,14 +620,13 @@ test "manifest parsing" {
     try std.testing.expect(m.isFor(.{ .exe = "D:\\Games\\kai.EXE" }));
     try std.testing.expect(m.isFor(.{ .exe = "kai_dx12.exe" }));
     try std.testing.expect(!m.isFor(.{ .id = "steam-2", .exe = "other.exe" }));
-    try std.testing.expect(m.builtFor(.x64));
-    try std.testing.expect(!m.builtFor(.x86));
+    try std.testing.expectEqual(Arch.x64, m.arch().?);
     try std.testing.expect(m.runsOn("0.10.0"));
     try std.testing.expect(!m.runsOn("0.1.9"));
 
     const any: Manifest = .{};
     try std.testing.expect(any.isFor(.{}));
-    try std.testing.expect(any.builtFor(.x86));
+    try std.testing.expectEqual(null, any.arch());
     try std.testing.expect(any.runsOn("0.0.0"));
     try std.testing.expect(m.runsOn(dev_version));
 }
@@ -573,10 +664,9 @@ test "the manifest has every field the hub's schema has, and no others" {
     defer parsed.deinit();
     const properties = parsed.value.object.get("properties").?.object;
     try expectFieldsMatch(Manifest, properties, &.{"$schema"});
-    try expectFieldsMatch(Game, properties.get("game").?.object.get("properties").?.object, &.{});
-    const engine = properties.get("gameEngine").?.object.get("properties").?.object;
-    try expectFieldsMatch(GameEngine, engine, &.{});
-    try expectFieldsMatch(EngineGame, engine.get("games").?.object.get("items").?.object.get("properties").?.object, &.{});
+    try expectFieldsMatch(Game, parsed.value.object.get("$defs").?.object.get("game").?.object.get("properties").?.object, &.{});
+    const engine = properties.get("engine").?.object.get("oneOf").?.array.items[1].object.get("properties").?.object;
+    try expectFieldsMatch(Engine, engine, &.{});
     try expectFieldsMatch(Permissions, properties.get("permissions").?.object.get("properties").?.object, &.{});
 }
 
@@ -594,11 +684,15 @@ test "bad manifests say why" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var problem: []const u8 = "";
-    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"game\": 3 }", &problem));
+    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"games\": 3 }", &problem));
     try std.testing.expect(problem.len > 0);
     problem = "";
-    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"game\": { \"builds\": [\"steam:1\"] } }", &problem));
+    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"games\": [{ \"tested\": [\"steam:1\"] }] }", &problem));
     try std.testing.expect(problem.len > 0);
+    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"engine\": \"unity\", \"supersedes\": [\"other\"] }", &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "engine plugin") != null);
+    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"games\": [{ \"name\": \"a\", \"exes\": [\"a.exe\"] }, { \"name\": \"a\", \"exes\": [\"b.exe\"] }] }", &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "two games named a") != null);
     try std.testing.expectError(error.BadId, parse(arena.allocator(), "{ \"id\": \"Kai Bones\" }", &problem));
     try std.testing.expectError(error.BadId, parse(arena.allocator(), "{}", null));
     // Plugins say what runs them
@@ -628,27 +722,32 @@ test "for every game of a game engine" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const m = try parse(arena.allocator(),
-        \\{ "id": "unity_tools", "provider": "native", "kind": "plugin", "gameEngine": { "id": "unity", "variants": ["IL2CPP"] } }
+        \\{ "id": "unity_tools", "provider": "native", "kind": "plugin", "engine": { "id": "unity", "variants": ["IL2CPP"] } }
     , null);
     try std.testing.expect(m.isFor(.{ .game_engine = "unity", .game_engine_variant = "il2cpp" }));
     try std.testing.expect(!m.isFor(.{ .game_engine = "unity", .game_engine_variant = "Mono" }));
     try std.testing.expect(!m.isFor(.{ .game_engine = "unreal" }));
     try std.testing.expect(!m.isFor(.{ .id = "steam-1" }));
     // Any variant without a list
-    const any: Manifest = .{ .gameEngine = .{ .id = "unity" } };
+    const any = try parse(arena.allocator(), "{ \"id\": \"unity\", \"provider\": \"native\", \"engine\": \"unity\" }", null);
     try std.testing.expect(any.isFor(.{ .game_engine = "unity" }));
+    try std.testing.expect(!any.forGames() and !any.anyGame());
+    // Written back the way it came
+    try std.testing.expect(std.mem.indexOf(u8, try any.toJson(arena.allocator()), "\"engine\": \"unity\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, try m.toJson(arena.allocator()), "\"variants\": [") != null);
     // Games it lists, where their files don't say
     const listed = try parse(arena.allocator(),
-        \\{ "id": "fdk", "provider": "native", "kind": "plugin", "gameEngine": { "id": "fdk", "games": [{ "exes": ["kai.exe"] }, { "ids": ["steam-2"] }] } }
+        \\{ "id": "fdk", "provider": "native", "kind": "plugin", "engine": "fdk", "games": [{ "exes": ["kai.exe"] }, { "ids": ["steam-2"] }] }
     , null);
     try std.testing.expect(listed.isFor(.{ .exe = "C:\\Games\\Kai.exe" }));
     try std.testing.expect(listed.isFor(.{ .id = "steam-2" }));
     try std.testing.expect(listed.isFor(.{ .game_engine = "fdk" }));
     try std.testing.expect(!listed.isFor(.{ .exe = "other.exe" }));
+    try std.testing.expect(!listed.forGames());
 }
 
 test "tested builds go by store" {
-    const game: Game = .{ .ids = &.{"steam-1"}, .builds = &.{ "steam:5", "steam:6" } };
+    const game: Game = .{ .ids = &.{"steam-1"}, .tested = &.{ "steam:5", "steam:6" } };
     try std.testing.expectEqual(true, game.testedOn(.{ .build = "steam:6" }));
     try std.testing.expectEqual(false, game.testedOn(.{ .build = "steam:7" }));
     try std.testing.expectEqual(null, game.testedOn(.{ .build = "gog:1" }));
@@ -656,12 +755,19 @@ test "tested builds go by store" {
 }
 
 test "tested hashes work for any copy" {
-    const game: Game = .{ .exes = &.{"kai.exe"}, .builds = &.{"steam:5"}, .hashes = &.{"AB12"} };
+    const game: Game = .{ .exes = &.{"kai.exe"}, .tested = &.{ "steam:5", "sha512:AB12" } };
     try std.testing.expectEqual(true, game.testedOn(.{ .sha512 = "ab12" }));
     try std.testing.expectEqual(true, game.testedOn(.{ .build = "gog:1", .sha512 = "ab12" }));
     try std.testing.expectEqual(false, game.testedOn(.{ .build = "gog:1", .sha512 = "cd34" }));
     try std.testing.expectEqual(true, game.testedOn(.{ .build = "steam:5", .sha512 = "cd34" }));
-    try std.testing.expectEqual(null, (Game{ .builds = &.{"steam:5"} }).testedOn(.{ .sha512 = "cd34" }));
+    try std.testing.expectEqual(null, (Game{ .tested = &.{"steam:5"} }).testedOn(.{ .sha512 = "cd34" }));
+}
+
+test "the builds a package needs, from its games" {
+    try std.testing.expectEqual(null, archesFor(&.{}));
+    try std.testing.expectEqual(Arch.x86, archesFor(&.{ .{ .arch = .x86 }, .{ .arch = .x86 } }).?);
+    try std.testing.expectEqual(null, archesFor(&.{ .{ .arch = .x86 }, .{ .arch = .x64 } }));
+    try std.testing.expectEqual(null, archesFor(&.{ .{ .arch = .x64 }, .{} }));
 }
 
 test "dependencies" {
@@ -727,6 +833,26 @@ test "version comparing" {
     try std.testing.expectEqual(.lt, compareVersions("1.0.0-beta.2", "1.0.0-beta.10"));
     try std.testing.expectEqual(.lt, compareVersions("1.0.0-alpha", "1.0.0-beta"));
     try std.testing.expectEqual(.gt, compareVersions("1.0.1-alpha", "1.0.0"));
+}
+
+test "each of a plugin's games by id first, then exe, with what it gives each" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const m = try parse(arena.allocator(),
+        \\{ "id": "ed8", "provider": "native", "provides": ["camera", "posing"], "games": [
+        \\  { "name": "cs1", "schema": "Cs1", "ids": ["steam-1"], "exes": ["ed8.exe"], "arch": "x86", "provides": ["camera"] },
+        \\  { "name": "cs3", "schema": "Cs3", "ids": ["steam-3"], "exes": ["ed8.exe", "ed8_3_PC.exe"] }
+        \\] }
+    , null);
+    try std.testing.expectEqualStrings("cs3", m.gameHere(.{ .id = "steam-3", .exe = "ed8.exe" }).?.name.?);
+    try std.testing.expectEqualStrings("cs1", m.gameHere(.{ .exe = "ED8.EXE" }).?.name.?);
+    try std.testing.expectEqual(Arch.x86, m.gameHere(.{ .id = "steam-1" }).?.arch.?);
+    try std.testing.expectEqual(1, m.providesHere(.{ .id = "steam-1" }).len);
+    try std.testing.expectEqual(2, m.providesHere(.{ .id = "steam-3" }).len);
+    try std.testing.expect(!m.isFor(.{ .exe = "other.exe" }));
+    const back = try parse(arena.allocator(), try m.toJson(arena.allocator()), null);
+    try std.testing.expectEqualStrings("Cs1", back.games[0].schema.?);
+    try std.testing.expectEqual(Arch.x86, back.games[0].arch.?);
 }
 
 test "a game's matched by its other ids the hub knows" {

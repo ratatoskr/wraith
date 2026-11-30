@@ -30,7 +30,7 @@
 namespace wraith {
 
 // Only changes when Wraith's native entry does
-inline constexpr uint32_t native_version = 2;
+inline constexpr uint32_t native_version = 3;
 
 // What the plugin gets as it starts
 struct Guest {
@@ -39,6 +39,9 @@ struct Guest {
     ::sal::Queue render_queue;
     // Only good during start
     ::sal::Slice<::Wraith::Plugin_Service> services;
+    // The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
+    ::sal::String game;
+    ::sal::String game_schema;
 };
 
 // What wraith_plugin gives
@@ -49,7 +52,7 @@ struct Entry {
     ::sal::Object (*service)(::sal::String trait);
 };
 
-static_assert(sizeof(Guest) == 7 * sizeof(void *), "Guest's size");
+static_assert(sizeof(Guest) == 11 * sizeof(void *), "Guest's size");
 static_assert(offsetof(Entry, start) == sizeof(void *), "Entry.start's offset");
 
 namespace detail {

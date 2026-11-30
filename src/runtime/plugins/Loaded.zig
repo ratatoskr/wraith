@@ -63,8 +63,8 @@ pub const Runner = struct {
 /// Who wins contested game parts: game plugin 2, engine plugin 1, else 0. See `host.ranked`.
 pub fn tier(self: *const Loaded) u8 {
     const m = self.manifest.value;
-    if (m.game != null) return 2;
-    if (m.gameEngine != null) return 1;
+    if (m.forGames()) return 2;
+    if (m.engine != null) return 1;
     return 0;
 }
 

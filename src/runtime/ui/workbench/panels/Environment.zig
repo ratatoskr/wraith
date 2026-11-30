@@ -57,7 +57,8 @@ pub fn draw(self: *Environment) void {
                 @memcpy(hex[0..128], &std.fmt.bytesToHex(game.digest, .lower));
                 hex[128] = 0;
                 ui.textDisabled("took {d:.0} ms", .{@as(f64, @floatFromInt(game.hash_ns)) / std.time.ns_per_ms});
-                ui.copyableText("##sha512", "{s}", .{hex[0..128]});
+                // As wraith.json's `tested` takes it
+                ui.copyableText("##sha512", "sha512:{s}", .{hex[0..128]});
             },
         }
     }

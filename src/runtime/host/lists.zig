@@ -663,7 +663,7 @@ const tests = struct {
 
         var engine: Loaded = undefined;
         engine.initForTest(testing.allocator, "unity");
-        engine.manifest.value.gameEngine = .{ .id = "unity" };
+        engine.manifest.value.engine = .{ .id = "unity" };
 
         sdk.Owner.attach(engine.root());
         const root = sdk.wraith.root().?;

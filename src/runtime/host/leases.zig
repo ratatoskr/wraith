@@ -262,10 +262,10 @@ test "the best placed claim holds a part, and it's handed on as they go" {
     const testing = std.testing;
     var engine: Loaded = undefined;
     engine.initForTest(testing.allocator, "unity");
-    engine.manifest.value.gameEngine = .{ .id = "unity" };
+    engine.manifest.value.engine = .{ .id = "unity" };
     var game: Loaded = undefined;
     game.initForTest(testing.allocator, "kai");
-    game.manifest.value.game = .{ .ids = &.{"kai"} };
+    game.manifest.value.games = &.{.{ .ids = &.{"kai"} }};
 
     const Told = struct {
         got: u32 = 0,

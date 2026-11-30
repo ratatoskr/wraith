@@ -1718,9 +1718,9 @@ const tests = struct {
     fn standIn(install: *Install) !void {
         const options = @import("test_options");
         try install.init(.{ .plugins = &.{ .{ "fixture", options.fixture_plugin }, .{ "kai", options.c_plugin } } });
-        try install.pluginManifest("fixture", "\"gameEngine\": { \"id\": \"unity\" }");
+        try install.pluginManifest("fixture", "\"engine\": \"unity\"");
         // Read before `fixture`, or after, it still stands in for it
-        try install.pluginManifest("kai", "\"game\": { \"ids\": [\"kai\"] }, \"supersedes\": [\"fixture\"]");
+        try install.pluginManifest("kai", "\"games\": [{ \"ids\": [\"kai\"] }], \"supersedes\": [\"fixture\"]");
         install.loader.game_id.set("kai");
         install.loader.game_engine.set("unity");
     }

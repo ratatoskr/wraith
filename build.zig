@@ -14,7 +14,7 @@ const wraith_build = @This();
 /// `[Instance("..")] struct T` gives `T.instance`, as `api.sal_options` has it.
 const instance_tag = "wraith.Instance=Sig";
 
-/// Builds a Zig plugin's DLLs against the SDK for each arch in `.arches`, or just -Dtarget's.
+/// Builds a Zig plugin's DLLs against the SDK: the one arch its games all say, else both, or just -Dtarget's.
 pub const Plugin = struct {
     name: []const u8,
     manifest: std.Build.LazyPath,
@@ -743,13 +743,14 @@ fn readArches(b: *std.Build, dir: std.Io.Dir, path: []const u8) ?[]const []const
         else => std.debug.panic("failed to read {s}: {t}", .{ path, err }),
     };
     const Arch = enum { x86, x64 };
+    // Just the one arch every game says, else both
     const manifest = std.json.parseFromSliceLeaky(struct {
-        arches: ?[]const Arch = null,
+        games: []const struct { arch: ?Arch = null } = &.{},
     }, b.allocator, source, .{ .ignore_unknown_fields = true }) catch |err| std.debug.panic("invalid {s}: {t}", .{ path, err });
-    const arches = manifest.arches orelse return null;
-    const names = b.allocator.alloc([]const u8, arches.len) catch @panic("OOM");
-    for (arches, names) |a, *n| n.* = @tagName(a);
-    return names;
+    if (manifest.games.len == 0) return null;
+    const first = manifest.games[0].arch orelse return null;
+    for (manifest.games[1..]) |g| if (g.arch != first) return null;
+    return b.allocator.dupe([]const u8, &.{@tagName(first)}) catch @panic("OOM");
 }
 
 const Modules = struct {
@@ -935,6 +936,7 @@ const Modules = struct {
             .{ .name = "tuft_arch", .module = tuft.module("tuft_arch") },
             .{ .name = "tuft_sys", .module = tuft.module("tuft_sys") },
             .{ .name = "tuft_mem", .module = tuft.module("tuft_mem") },
+            .{ .name = "tuft_schema", .module = tuft.module("tuft_schema") },
             .{ .name = "wraith_api", .module = api },
             .{ .name = "salamander_schema", .module = salamander_dep.module("salamander_schema") },
             .{ .name = "salamander_types", .module = salamander_dep.module("salamander_types") },
