@@ -345,6 +345,14 @@ pub fn cachedRevoked(arena: std.mem.Allocator, io: std.Io, cache_dir: []const u8
     return registry.cachedRevoked(arena, io, .{ .cache_dir = cache, .key = revoked_key }) catch &.{};
 }
 
+/// The cached index's other ids for game `ident`.
+pub fn cachedAlso(arena: std.mem.Allocator, io: std.Io, cache_dir: []const u8, ident: []const u8) []const []const u8 {
+    const cache = std.fs.path.join(arena, &.{ cache_dir, registry.cache_folder }) catch return &.{};
+    const index = registry.cached(arena, io, .{ .cache_dir = cache, .key = revoked_key }) catch return &.{};
+    const game = index.game(ident) orelse return &.{};
+    return game.idents;
+}
+
 /// Whether the copy in `mods_dir/name` is one the hub pulled. Only hub installs have a hash.
 pub fn installedRevoked(arena: std.mem.Allocator, io: std.Io, revoked: []const []const u8, mods_dir: []const u8, name: []const u8) bool {
     if (revoked.len == 0) return false;

@@ -21,6 +21,7 @@ pub const Game = struct {
 
     pub fn matches(self: Game, here: Here) bool {
         if (here.id) |have| for (self.ids) |want| if (std.mem.eql(u8, want, have)) return true;
+        for (here.also) |have| for (self.ids) |want| if (std.mem.eql(u8, want, have)) return true;
         if (here.exe) |have| for (self.exes) |want| if (std.ascii.eqlIgnoreCase(want, std.fs.path.basename(have))) return true;
         return false;
     }
@@ -54,6 +55,8 @@ pub const Copy = struct {
 /// The game Wraith's in.
 pub const Here = struct {
     id: ?[]const u8 = null,
+    /// Its other ids the hub knows, like its Steam one in an Epic copy.
+    also: []const []const u8 = &.{},
     exe: ?[]const u8 = null,
     /// Like `unity`, from the files beside its exe.
     game_engine: ?[]const u8 = null,
@@ -724,4 +727,10 @@ test "version comparing" {
     try std.testing.expectEqual(.lt, compareVersions("1.0.0-beta.2", "1.0.0-beta.10"));
     try std.testing.expectEqual(.lt, compareVersions("1.0.0-alpha", "1.0.0-beta"));
     try std.testing.expectEqual(.gt, compareVersions("1.0.1-alpha", "1.0.0"));
+}
+
+test "a game's matched by its other ids the hub knows" {
+    const game: Game = .{ .ids = &.{"steam-538680"} };
+    try std.testing.expect(!game.matches(.{ .id = "epic-abc" }));
+    try std.testing.expect(game.matches(.{ .id = "epic-abc", .also = &.{ "epic-abc", "steam-538680" } }));
 }

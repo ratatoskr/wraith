@@ -53,6 +53,9 @@ config_dir: []const u8,
 game_config_dir: []const u8,
 executable: Text(260) = .{},
 game_id: Text(64) = .{},
+/// The game's other ids, set before `start`.
+game_also: ?std.heap.ArenaAllocator = null,
+also_ids: []const []const u8 = &.{},
 /// Like `unity`, and its variant like `IL2CPP`. Empty if it's not one Wraith knows.
 game_engine: Text(32) = .{},
 game_engine_variant: Text(32) = .{},
@@ -73,6 +76,7 @@ pub fn here(self: *const PluginLoader) core.manifest.Here {
     }.of;
     return .{
         .id = nonEmpty(self.game_id.get()),
+        .also = self.also_ids,
         .exe = self.executable.get(),
         .game_engine = nonEmpty(self.game_engine.get()),
         .game_engine_variant = nonEmpty(self.game_engine_variant.get()),
@@ -115,7 +119,18 @@ fn coreClrReady(ctx: *anyopaque) void {
     _ = self.job(.wake, "") catch {};
 }
 
+/// The game's other ids from the cached index. Before `start`.
+pub fn learnAlso(self: *PluginLoader) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    const id = self.game_id.get();
+    self.also_ids = if (id.len > 0) discovery.cachedAlso(arena.allocator(), self.io, self.cache_dir, id) else &.{};
+    if (self.game_also) |*old| old.deinit();
+    self.game_also = arena;
+}
+
 pub fn deinit(self: *PluginLoader) void {
+    if (self.game_also) |*a| a.deinit();
+    self.game_also = null;
     self.dev_watch.stop();
     Managed.global.listen(self, null);
     self.load_queue.stop();
