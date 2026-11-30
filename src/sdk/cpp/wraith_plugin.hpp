@@ -17,6 +17,8 @@
 #define WRAITH_PLUGIN_HPP
 
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include "wraith.hpp"
@@ -30,7 +32,7 @@
 namespace wraith {
 
 // Only changes when Wraith's native entry does
-inline constexpr uint32_t native_version = 3;
+inline constexpr uint32_t native_version = 2;
 
 // What the plugin gets as it starts
 struct Guest {
@@ -39,9 +41,6 @@ struct Guest {
     ::sal::Queue render_queue;
     // Only good during start
     ::sal::Slice<::Wraith::Plugin_Service> services;
-    // The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
-    ::sal::String game;
-    ::sal::String game_schema;
 };
 
 // What wraith_plugin gives
@@ -52,7 +51,7 @@ struct Entry {
     ::sal::Object (*service)(::sal::String trait);
 };
 
-static_assert(sizeof(Guest) == 11 * sizeof(void *), "Guest's size");
+static_assert(sizeof(Guest) == 7 * sizeof(void *), "Guest's size");
 static_assert(offsetof(Entry, start) == sizeof(void *), "Entry.start's offset");
 
 namespace detail {
@@ -90,6 +89,54 @@ T service(std::string_view plugin) {
     }
     return T{};
 }
+
+// A plugin for each game of a schema family, written once over its games' types:
+//     template <class G> struct Parts { bool start(); void stop(); };  // G is like Cs3::types
+//     using Plugin = wraith::MultiGame<Parts, Ed8_games, Ed8_all>;
+//     WRAITH_PLUGIN(Plugin)
+// Wraith says which game it's in by its wraith.json `games`' `schema`.
+template <template <class> class Parts, class Games, const auto &All>
+class MultiGame;
+
+template <template <class> class Parts, const auto &All, class... Gs>
+class MultiGame<Parts, ::sal::TypeList<Gs...>, All> {
+    std::variant<std::monostate, Parts<Gs>...> parts_;
+
+    template <class G>
+    bool start_as() {
+        auto &p = parts_.template emplace<Parts<G>>();
+        if constexpr (std::is_same_v<decltype(p.start()), bool>) return p.start();
+        else {
+            p.start();
+            return true;
+        }
+    }
+
+public:
+    // False only if the game's parts didn't start. None for a game this build hasn't got says why.
+    bool start() {
+        const std::string schema(api().game().listedGame().schema.view());
+        bool found = false;
+        bool started = true;
+        ((!found && schema == Gs::name ? (found = true, started = start_as<Gs>()) : false), ...);
+        if (found) return started;
+        for (const auto &g : All) {
+            if (g.name != schema) continue;
+            const char *build = g.pointer_size == 4 ? "x86" : "x64";
+            api().log().warn(::sal::String::of(std::string(g.name) + " is only for the " + build + " build"));
+            return true;
+        }
+        api().log().warn(::sal::String::of(schema.empty() ? std::string("Wraith's in none of wraith.json's games with a schema, so there's nothing to start") : "wraith.json's schema " + schema + " isn't one of this build's games"));
+        return true;
+    }
+
+    void stop() {
+        std::visit([](auto &p) {
+            if constexpr (requires { p.stop(); }) p.stop();
+        }, parts_);
+        parts_ = std::monostate{};
+    }
+};
 
 // Whether a service call is asking for T
 template <class T>

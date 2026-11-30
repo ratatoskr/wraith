@@ -10,6 +10,14 @@ error GameError {
 }
 
 namespace Game {
+    // Which of the plugin's wraith.json `games` Wraith's in. Empty if none.
+    struct Listed {
+        // Like `cs3`
+        string name;
+        // Its namespace in the plugin's schema family, like `Cs3`
+        string schema;
+    }
+
     struct AntiCheat {
         // Like `easy_anti_cheat`
         string id;
@@ -56,6 +64,8 @@ namespace Game {
 trait Game {
     // Cheap. Fixed once taken, apart from the graphics API and window early on.
     Info gameInfo();
+    // Which of the calling plugin's wraith.json `games` Wraith's in, to pick its code by.
+    Listed listedGame();
     // The exe's SHA-512 in hex, as a manifest's `hashes` lists it. Worked out in the background at startup.
     async string!GameError sha512();
     // 1 is normal, 2 twice as fast.

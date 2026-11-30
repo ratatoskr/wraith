@@ -463,15 +463,13 @@ fn startKind(loader: *PluginLoader, known: *Known, loaded: *Loaded) anyerror!voi
     defer services.deinit(loader.allocator);
     for (depends.items) |d| try services.appendSlice(loader.allocator, d.services.items);
 
-    const game = loaded.manifest.value.gameHere(loader.here());
+    loaded.game = loaded.manifest.value.gameHere(loader.here());
     const guest: host.wraith.Guest = .{
         .name = loaded.name,
         .dir = loaded.copy_dir,
         .wraith = root.as(@FieldType(host.wraith.Guest, "wraith")),
         .schema = schema,
         .services = services.items,
-        .game = if (game) |g| g.name orelse "" else "",
-        .game_schema = if (game) |g| g.schema orelse "" else "",
     };
     k.plugin = k.kind.start(guest) catch return error.PluginStartFailed;
     if (k.plugin.table == null) return error.PluginStartFailed;

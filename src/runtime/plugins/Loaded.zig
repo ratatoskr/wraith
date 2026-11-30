@@ -16,6 +16,8 @@ const Manifest = @import("../Manifest.zig");
 name: []const u8,
 /// Its wraith.json, from the copy it runs. Empty for sessions and tests.
 manifest: Manifest = .{},
+/// Which of its manifest's `games` Wraith's in, set as it starts.
+game: ?*const core.manifest.Game = null,
 owner: Owner,
 copy_dir: []const u8,
 config_dir: []const u8,

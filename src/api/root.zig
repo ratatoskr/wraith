@@ -849,9 +849,6 @@ pub const NativeGuest = extern struct {
     render_queue: salamander.Queue,
     /// What the plugins it depends on offer.
     services: salamander.Slice(wraith_raw.Wraith_Plugin_Service),
-    /// The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none.
-    game: salamander.String,
-    game_schema: salamander.String,
 };
 
 /// A native plugin's `wraith_plugin` export. Only changes with `version`; the rest is `wraith.sal`.
@@ -864,7 +861,7 @@ pub const NativeEntry = extern struct {
     service: *const fn (trait: salamander.String) callconv(.c) salamander.AnyObject,
 };
 
-pub const native_version: u32 = 3;
+pub const native_version: u32 = 2;
 
 /// The kind that runs a plugin when its manifest doesn't say.
 pub const default_provider = "native";

@@ -1,0 +1,7 @@
+// A family, for checking MultiGame builds over its games
+family Pair { One, Two }
+
+struct Slot {
+    [One: 0x0, Two: 0x8]
+    u32 x;
+}

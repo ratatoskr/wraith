@@ -171,13 +171,10 @@ pub const Dll = struct {
             .configs = &self.configs,
             .windows = &self.windows,
             .drawing_windows = &self.drawing_windows,
-            // Only good during start, so they're copied
-            .game = copied(&self.game, guest.game.get()),
-            .game_schema = copied(&self.game_schema, guest.game_schema.get()),
         };
     }
 
-    fn copied(buf: []u8, text: []const u8) []const u8 {
+    pub fn copied(buf: []u8, text: []const u8) []const u8 {
         const n = @min(buf.len, text.len);
         @memcpy(buf[0..n], text[0..n]);
         return buf[0..n];
@@ -244,6 +241,10 @@ pub fn exportPlugin(comptime P: type) void {
 
         fn start(host: api.salamander.Host, guest: api.NativeGuest) callconv(.c) bool {
             context = dll.init(host, guest);
+            // Copied, since it's only good for the call
+            const listed = context.wraith.game().listedGame();
+            context.game = Dll.copied(&dll.game, listed.name);
+            context.game_schema = Dll.copied(&dll.game_schema, listed.schema);
             instance = .{};
             instance.start(&context) catch |err| {
                 // Cleaned up in `stop`, after the runtime stops whatever `start` got going

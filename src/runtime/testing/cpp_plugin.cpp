@@ -124,4 +124,13 @@ struct Plugin {
     }
 };
 
+// A plugin over each of a family's games, built to check MultiGame compiles for them
+template <class G>
+struct PairParts {
+    bool start() { return offsetof(typename G::Slot, x) < 16; }
+};
+using PairPlugin = wraith::MultiGame<PairParts, Pair_games, Pair_all>;
+[[maybe_unused]] static bool (PairPlugin::*pair_start)() = &PairPlugin::start;
+[[maybe_unused]] static void (PairPlugin::*pair_stop)() = &PairPlugin::stop;
+
 WRAITH_PLUGIN(Plugin)

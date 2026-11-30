@@ -1147,7 +1147,7 @@ const tests = struct {
             \\[Sig("B8 04 F0 57 7E")] i32 four(i32 x);
             \\[Sig("B8 05 F0 57 7E")] i32 five(i32 x);
             \\[Sig("B8 AB F0 57 7E C3", Offset(6))] static u32 answer;
-            \\struct Entity { usize vt; [Virtual(1)] void bump(); }
+            \\struct Entity { usize vt; [Virtual(1), Cdecl] void bump(); }
             \\struct Manager : Entity {
             \\    f32 health;
             \\    u32 level;

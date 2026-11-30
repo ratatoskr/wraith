@@ -17,7 +17,7 @@
 #include "wraith.h"
 
 /* Only changes when Wraith's native entry does. */
-#define WRAITH_NATIVE_VERSION 3u
+#define WRAITH_NATIVE_VERSION 2u
 
 /* What the plugin gets as it starts. */
 typedef struct wraith_Guest {
@@ -29,9 +29,6 @@ typedef struct wraith_Guest {
     sal_Queue render_queue;
     /* What the plugins it depends on offer. Only good during `start`. */
     Slice_Wraith_Plugin_Service services;
-    /* The game of its wraith.json's `games` Wraith's in, by `name` and `schema`. Empty if none. */
-    sal_string game;
-    sal_string game_schema;
 } wraith_Guest;
 
 /* What `wraith_plugin` gives. */
@@ -44,7 +41,7 @@ typedef struct wraith_Entry {
     sal_object (*service)(sal_string trait);
 } wraith_Entry;
 
-_Static_assert(sizeof(wraith_Guest) == 11 * sizeof(void *), "wraith_Guest's size");
+_Static_assert(sizeof(wraith_Guest) == 7 * sizeof(void *), "wraith_Guest's size");
 _Static_assert(offsetof(wraith_Entry, start) == sizeof(void *), "wraith_Entry.start's offset");
 
 static inline Wraith_Api wraith_root(wraith_Guest guest) {

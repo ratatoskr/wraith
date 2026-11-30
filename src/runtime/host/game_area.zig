@@ -205,6 +205,11 @@ pub const Impl = struct {
         return out;
     }
 
+    pub fn listedGame(loaded: *Loaded) W.Game.Listed {
+        const g = loaded.game orelse return .{ .name = "", .schema = "" };
+        return .{ .name = g.name orelse "", .schema = g.schema orelse "" };
+    }
+
     pub fn speed(_: *Loaded) f64 {
         return currentSpeed();
     }
@@ -316,6 +321,13 @@ test "a plugin asks about the game" {
     const hex = try game.sha512().wait();
     const expected = std.fmt.bytesToHex(GameInfo.global.hash().?.*, .lower);
     try testing.expectEqualStrings(&expected, hex);
+
+    // Which of its wraith.json's games it's in, once the loader's matched one
+    try testing.expectEqualStrings("", game.listedGame().schema);
+    const listed: core.manifest.Game = .{ .name = "cs3", .schema = "Cs3", .ids = &.{"steam-1"} };
+    loaded.game = &listed;
+    try testing.expectEqualStrings("cs3", game.listedGame().name);
+    try testing.expectEqualStrings("Cs3", game.listedGame().schema);
 
     loaded.deinitForTest();
     wraith.forget(&loaded);
