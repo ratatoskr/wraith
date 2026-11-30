@@ -647,6 +647,7 @@ pub fn open(self: *Workbench) void {
             .ini_path = self.ini_path,
             .floating = true,
             .icon = "WRAITH_ICON",
+            .app_id = "Ratatoskr.Wraith.Workbench",
         }) catch |err| {
             log.err("Couldn't open the workbench: {t}", .{err});
             self.panels.addresses.handOver(false);
@@ -794,9 +795,9 @@ pub fn draw(self: *Workbench) void {
     self.scripts.pump();
     DebugControl.readStops(self);
     var host = windowClass();
-    // A top level window of its own, with a taskbar button
+    // A top level window of its own, with a taskbar button and the OS frame, for minimize and maximize
     host.ParentViewportId = 0;
-    host.ViewportFlagsOverrideClear = c.ImGuiViewportFlags_NoTaskBarIcon;
+    host.ViewportFlagsOverrideClear = c.ImGuiViewportFlags_NoTaskBarIcon | c.ImGuiViewportFlags_NoDecoration;
     if (self.topmost()) host.ViewportFlagsOverrideSet = c.ImGuiViewportFlags_TopMost;
     c.ImGui_SetNextWindowClass(&host);
     c.ImGui_SetNextWindowPos(.{ .x = self.start[0], .y = self.start[1] }, c.ImGuiCond_FirstUseEver);
@@ -809,7 +810,7 @@ pub fn draw(self: *Workbench) void {
 
     var keep_open = true;
     var on_screen = false;
-    const flags = c.ImGuiWindowFlags_MenuBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking |
+    const flags = c.ImGuiWindowFlags_MenuBar | c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoResize | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking |
         c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse;
     // Edge to edge, so the dock space and status bar meet the window's sides
     c.ImGui_PushStyleVarImVec2(c.ImGuiStyleVar_WindowPadding, .{ .x = 0, .y = 0 });
@@ -864,7 +865,7 @@ const loading_frames_max = 2;
 fn drawLoading(self: *Workbench) void {
     self.loading_frames += 1;
     var keep_open = true;
-    const flags = c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse;
+    const flags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse;
     if (c.ImGui_Begin(@ptrCast(self.windowTitle()), &keep_open, flags)) {
         const viewport = c.ImGui_GetWindowViewport();
         // Shown, so the next frame can draw it all
