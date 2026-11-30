@@ -797,7 +797,8 @@ test "CoreCLR's C#, through the API" {
     try testing.expectEqualStrings("abc", concat3(.init("a"), .init("b"), .init("c")).get());
     const kept = try m.hold(made);
     defer m.release(kept);
-    const length: *const fn (usize) callconv(.c) i32 = @ptrFromInt(try schemas.address("CsString.length"));
+    // A struct's method takes `this` in ecx on x86, as schemas say by default
+    const length: *const fn (usize) callconv(srt.callingConvention(.thiscall)) i32 = @ptrFromInt(try schemas.address("CsString.length"));
     try testing.expectEqual(8, length(try m.heldAt(kept)));
     const parse: *const fn (srt.String) callconv(.c) i32 = @ptrFromInt(try schemas.address("parse"));
     try testing.expectEqual(42, parse(.init("42")));
