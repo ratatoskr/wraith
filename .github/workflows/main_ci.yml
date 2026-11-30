@@ -152,6 +152,8 @@ jobs:
 
       - name: typescript example
         working-directory: examples/typescript
+        env:
+          WRAITH_SCHEMA_FILE: ${{ github.workspace }}/src/core/wraith.schema.json
         run: |
           npm ci
           npm run build
