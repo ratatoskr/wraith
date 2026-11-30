@@ -265,7 +265,8 @@ test "the best placed claim holds a part, and it's handed on as they go" {
     engine.manifest.value.engine = .{ .id = "unity" };
     var game: Loaded = undefined;
     game.initForTest(testing.allocator, "kai");
-    game.manifest.value.games = &.{.{ .ids = &.{"kai"} }};
+    const listed: core.manifest.Game = .{ .ids = &.{"kai"} };
+    game.game = &listed;
 
     const Told = struct {
         got: u32 = 0,

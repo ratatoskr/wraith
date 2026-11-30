@@ -236,7 +236,7 @@ pub const Support = enum {
     revoked,
     /// It doesn't say which `apiVersion` it's for, or it's for one this Wraith doesn't load any more.
     outdated_api,
-    /// A game engine plugin the game's own plugin stands in for here, see `supersedes`.
+    /// A plugin another game plugin stands in for here, see `supersedes`.
     superseded,
 
     pub fn reason(self: Support) ?anyerror {
@@ -272,9 +272,7 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     loader.known.lock.lock();
     defer loader.known.lock.unlock();
     try known.setDepends(loader.allocator, manifest.value.depends);
-    try known.setSupersedes(loader.allocator, manifest.value.supersedesHere());
-    known.for_game = manifest.value.forGames();
-    known.for_engine = manifest.value.engine != null;
+    try known.setSupersedes(loader.allocator, manifest.value.supersedes);
     known.superseded_by = .{};
     known.about = .of(manifest);
     known.auto_load = manifest.value.autoLoad;
@@ -300,13 +298,14 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     return .yes;
 }
 
-/// The game plugin standing in for engine plugin `known`, if it's on or about to be. Needs the list's lock.
+/// The plugin standing in for `known`, if it's on or about to be. Needs the list's lock.
 pub fn supersederLocked(loader: *PluginLoader, known: *const Known) ?*Known {
-    if (!known.for_engine) return null;
     for (loader.known.items.items) |k| {
-        if (k == known or !k.for_game or !lists(k.supersedes, known.name)) continue;
+        if (k == known or !lists(k.supersedes, known.name)) continue;
         // Built on it, so it can't stand in for it
         if (k.dependsOn(known.name)) continue;
+        // Two that stand in for each other cancel out, rather than both going
+        if (lists(known.supersedes, k.name)) continue;
         const on = switch (k.state) {
             .loaded, .loading, .waiting => true,
             // Its manifest says it's for this game, or it'd be unsupported
@@ -318,12 +317,12 @@ pub fn supersederLocked(loader: *PluginLoader, known: *const Known) ?*Known {
     return null;
 }
 
-fn lists(names: []const []u8, name: []const u8) bool {
+pub fn lists(names: []const []u8, name: []const u8) bool {
     for (names) |n| if (std.ascii.eqlIgnoreCase(n, name)) return true;
     return false;
 }
 
-/// After every manifest's read, since a game plugin can come after its engine plugin. Needs `op_lock`.
+/// After every manifest's read, since a game plugin can come after what it stands in for. Needs `op_lock`.
 fn markSuperseded(loader: *PluginLoader) void {
     loader.known.lock.lock();
     defer loader.known.lock.unlock();

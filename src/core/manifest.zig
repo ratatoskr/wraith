@@ -206,7 +206,7 @@ pub const Manifest = struct {
     wraith: ?[]const u8 = null,
     /// The games it's for. With `engine`, games known to be made with it, for ones its files don't give away.
     games: []const Game = &.{},
-    /// Every game made with it too. That makes it an engine plugin, which a game's own can stand in for.
+    /// Every game made with it too, which Wraith tells from the game's files.
     engine: ?Engine = null,
     provider: ?[]const u8 = null,
     /// For `cs` plugins, see `ClrMode`.
@@ -214,7 +214,7 @@ pub const Manifest = struct {
     autoLoad: bool = true,
     library: bool = false,
     depends: []const []const u8 = &.{},
-    /// Engine plugins this game plugin replaces in its game, like `unity`. See `supersedesHere`.
+    /// Plugins it stands in for in its games, like `unity`, which aren't loaded there while it's on.
     supersedes: []const []const u8 = &.{},
     /// Features from the hub's list it gives the games it's for, like `posing`.
     provides: []const []const u8 = &.{},
@@ -223,16 +223,6 @@ pub const Manifest = struct {
     /// Markdown file used as `description`; inlined when packaged.
     descriptionFile: ?[]const u8 = null,
     permissions: Permissions = .{},
-
-    /// What it stands in for. Only a game's plugin can supersede.
-    pub fn supersedesHere(self: Manifest) []const []const u8 {
-        return if (self.forGames()) self.supersedes else &.{};
-    }
-
-    /// A game's plugin: for games it lists, not any game or a game engine's.
-    pub fn forGames(self: Manifest) bool {
-        return self.games.len > 0 and self.engine == null;
-    }
 
     /// For any game at all.
     pub fn anyGame(self: Manifest) bool {
@@ -530,10 +520,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8, problem: ?*[]const u8) 
             return error.BadManifest;
         };
     }
-    if (m.engine != null and m.supersedes.len > 0) {
-        if (problem) |p| p.* = "an engine plugin can't stand in for others. Only a game's own can";
-        return error.BadManifest;
-    }
+
     if (m.kind == .plugin and !validProvider(m.provider orelse "")) {
         if (problem) |p| p.* = "its provider should be native for a DLL, like Zig or C# compiled with NativeAOT, or clr, js or lua";
         return error.BadManifest;
@@ -689,8 +676,6 @@ test "bad manifests say why" {
     problem = "";
     try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"games\": [{ \"tested\": [\"steam:1\"] }] }", &problem));
     try std.testing.expect(problem.len > 0);
-    try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"engine\": \"unity\", \"supersedes\": [\"other\"] }", &problem));
-    try std.testing.expect(std.mem.indexOf(u8, problem, "engine plugin") != null);
     try std.testing.expectError(error.BadManifest, parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"games\": [{ \"name\": \"a\", \"exes\": [\"a.exe\"] }, { \"name\": \"a\", \"exes\": [\"b.exe\"] }] }", &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "two games named a") != null);
     try std.testing.expectError(error.BadId, parse(arena.allocator(), "{ \"id\": \"Kai Bones\" }", &problem));
@@ -731,19 +716,18 @@ test "for every game of a game engine" {
     // Any variant without a list
     const any = try parse(arena.allocator(), "{ \"id\": \"unity\", \"provider\": \"native\", \"engine\": \"unity\" }", null);
     try std.testing.expect(any.isFor(.{ .game_engine = "unity" }));
-    try std.testing.expect(!any.forGames() and !any.anyGame());
+    try std.testing.expect(!any.anyGame());
     // Written back the way it came
     try std.testing.expect(std.mem.indexOf(u8, try any.toJson(arena.allocator()), "\"engine\": \"unity\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, try m.toJson(arena.allocator()), "\"variants\": [") != null);
     // Games it lists, where their files don't say
     const listed = try parse(arena.allocator(),
-        \\{ "id": "fdk", "provider": "native", "kind": "plugin", "engine": "fdk", "games": [{ "exes": ["kai.exe"] }, { "ids": ["steam-2"] }] }
+        \\{ "id": "godot", "provider": "native", "kind": "plugin", "engine": "godot", "games": [{ "exes": ["kai.exe"] }, { "ids": ["steam-2"] }] }
     , null);
     try std.testing.expect(listed.isFor(.{ .exe = "C:\\Games\\Kai.exe" }));
     try std.testing.expect(listed.isFor(.{ .id = "steam-2" }));
-    try std.testing.expect(listed.isFor(.{ .game_engine = "fdk" }));
+    try std.testing.expect(listed.isFor(.{ .game_engine = "godot" }));
     try std.testing.expect(!listed.isFor(.{ .exe = "other.exe" }));
-    try std.testing.expect(!listed.forGames());
 }
 
 test "tested builds go by store" {

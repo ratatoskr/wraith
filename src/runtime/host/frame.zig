@@ -904,7 +904,8 @@ const tests = struct {
         a.init("a");
         var game: FakePlugin = undefined;
         game.init("game");
-        game.loaded.manifest.value.games = &.{.{}};
+        const listed: core.manifest.Game = .{ .ids = &.{"game"} };
+        game.loaded.game = &listed;
         {
             const acting = a.owner().enter();
             defer acting.end();
@@ -944,7 +945,8 @@ const tests = struct {
         engine.loaded.manifest.value.engine = .{ .id = "unity" };
         var game: FakePlugin = undefined;
         game.init("game");
-        game.loaded.manifest.value.games = &.{.{}};
+        const listed: core.manifest.Game = .{ .ids = &.{"game"} };
+        game.loaded.game = &listed;
 
         var order: Order = .{};
         const sub = blk: {

@@ -45,7 +45,7 @@ pub const Version = struct {
     arches: ?[]const Arch = null,
     provider: ?[]const u8 = null,
     depends: []const []const u8 = &.{},
-    /// Game engine plugins it stands in for in its game, if it's for one.
+    /// Plugins it stands in for in its games.
     supersedes: []const []const u8 = &.{},
     /// What's new in it, in Markdown.
     notes: ?[]const u8 = null,

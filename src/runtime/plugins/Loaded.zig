@@ -62,11 +62,11 @@ pub const Runner = struct {
     plugin: sal.Object(host_api.wraith.Plugin) = .{},
 };
 
-/// Who wins contested game parts: game plugin 2, engine plugin 1, else 0. See `host.ranked`.
+/// Who wins contested game parts, by how it came to be here: listing this game 2, by its engine 1,
+/// for any game 0. See `host.ranked`.
 pub fn tier(self: *const Loaded) u8 {
-    const m = self.manifest.value;
-    if (m.forGames()) return 2;
-    if (m.engine != null) return 1;
+    if (self.game != null) return 2;
+    if (self.manifest.value.engine != null) return 1;
     return 0;
 }
 
@@ -165,4 +165,18 @@ pub fn free(self: *Loaded) void {
 
 pub fn deinitForTest(self: *Loaded) void {
     self.owner.release();
+}
+
+test "a plugin ranks by how it came to be in the game, not what kind it is" {
+    var loaded: Loaded = undefined;
+    loaded.initForTest(std.testing.allocator, "godot");
+    defer loaded.deinitForTest();
+    try std.testing.expectEqual(0, loaded.tier());
+    // Here by the game's engine
+    loaded.manifest.value.engine = .{ .id = "godot" };
+    try std.testing.expectEqual(1, loaded.tier());
+    // Here as one of the games it lists, engine or not
+    const listed: core.manifest.Game = .{ .ids = &.{"steam-1"} };
+    loaded.game = &listed;
+    try std.testing.expectEqual(2, loaded.tier());
 }

@@ -143,7 +143,7 @@
       }
     },
     "supersedes": {
-      "description": "Plugins for games only, not engine plugins. Engine plugins this one stands in for in its games, like unity for a Unity game it can't run in. Wraith doesn't load or fetch them there while this one's on.",
+      "description": "Plugins only. Others this one stands in for where it runs, like unity in a Unity game it replaces. Wraith doesn't load or fetch them there while this one's on. Not ones it depends on, and two that name each other both run.",
       "type": "array",
       "minItems": 1,
       "maxItems": 8,
@@ -169,7 +169,7 @@
   "$defs": {
     "engineId": {
       "description": "The game engine, as Wraith names it.",
-      "enum": ["unity", "unreal", "godot", "gamemaker", "rpg_maker", "renpy", "source", "source2", "cryengine", "re_engine", "fna", "monogame", "xna", "love", "nwjs", "electron", "fdk"]
+      "enum": ["unity", "unreal", "godot", "gamemaker", "rpg_maker", "renpy", "source", "source2", "cryengine", "re_engine", "fna", "monogame", "xna", "love", "nwjs", "electron"]
     },
     "game": {
       "description": "A game it's for. Any of its ids or exes will do.",
@@ -224,9 +224,7 @@
       }
     }
   },
-  "dependentRequired": { "supersedes": ["games"] },
   "allOf": [
-    { "not": { "required": ["supersedes", "engine"] } },
     { "not": { "required": ["description", "descriptionFile"] } }
   ],
   "if": { "properties": { "kind": { "const": "project" } } },

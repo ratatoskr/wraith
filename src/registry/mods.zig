@@ -347,15 +347,17 @@ pub fn essentials(arena: std.mem.Allocator, io: std.Io, index: Index, where: Whe
     return out.items;
 }
 
-/// Whether `m`'s game has its own essential that supersedes engine plugin `id`.
+/// Whether another essential for `m`'s game supersedes plugin `id`.
 fn supersededIn(index: Index, id: []const u8, v: registry.Version, m: MadeWith, wraith: []const u8, arch: ?registry.Arch) bool {
-    if (v.engine == null) return false;
     packages: for (index.packages) |q| {
+        if (std.mem.eql(u8, q.id, id)) continue;
         if (!q.essential) continue;
         const qv = registry.latest(q, wraith, arch) orelse continue;
-        if (qv.games.len == 0 or qv.engine != null or !essentialIn(qv, m)) continue;
+        if (!essentialIn(qv, m)) continue;
         // Built on it, so it can't stand in for it
         for (qv.depends) |d| if (std.mem.eql(u8, core.manifest.Dependency.parse(d).name, id)) continue :packages;
+        // Two that stand in for each other cancel out
+        for (v.supersedes) |s| if (std.mem.eql(u8, s, q.id)) continue :packages;
         for (qv.supersedes) |s| if (std.mem.eql(u8, s, id)) return true;
     }
     return false;

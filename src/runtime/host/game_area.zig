@@ -405,7 +405,8 @@ test "a game's plugin gets the speed over its engine's, whichever came first, an
 
     var game_plugin: Loaded = undefined;
     game_plugin.initForTest(testing.allocator, "kai");
-    game_plugin.manifest.value.games = &.{.{ .ids = &.{"kai"} }};
+    const listed: core.manifest.Game = .{ .ids = &.{"kai"} };
+    game_plugin.game = &listed;
     var game_state: State = .{};
     sdk.Owner.attach(game_plugin.root());
     _ = try sdk.wraith.root().?.game().claimSpeed(W.Game.SpeedHandler.init(&game_state, State.handle), null);

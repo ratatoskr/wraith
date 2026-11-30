@@ -1739,6 +1739,31 @@ const tests = struct {
         try testing.expectEqual(null, loader.find("fixture"));
     }
 
+    test "any plugin can stand in for any other, and two that stand in for each other both load" {
+        const options = @import("test_options");
+        {
+            var install: Install = undefined;
+            try install.init(.{ .plugins = &.{ .{ "fixture", options.fixture_plugin }, .{ "kai", options.c_plugin } } });
+            defer install.deinit();
+            // Both just list the game, and the engine plugin's no different
+            try install.pluginManifest("fixture", "\"games\": [{ \"ids\": [\"kai\"] }]");
+            try install.pluginManifest("kai", "\"engine\": \"unity\", \"supersedes\": [\"fixture\"]");
+            install.loader.game_id.set("kai");
+            install.loader.game_engine.set("unity");
+            try install.loader.start(&.{});
+            try testing.expectEqualStrings("kai", install.info("fixture").?.superseded_by.get());
+        }
+        var install: Install = undefined;
+        try install.init(.{ .plugins = &.{ .{ "fixture", options.fixture_plugin }, .{ "kai", options.c_plugin } } });
+        defer install.deinit();
+        try install.pluginManifest("fixture", "\"games\": [{ \"ids\": [\"kai\"] }], \"supersedes\": [\"kai\"]");
+        try install.pluginManifest("kai", "\"games\": [{ \"ids\": [\"kai\"] }], \"supersedes\": [\"fixture\"]");
+        install.loader.game_id.set("kai");
+        try install.loader.start(&.{});
+        try testing.expectEqual(.loaded, install.info("fixture").?.state);
+        try testing.expectEqual(.loaded, install.info("kai").?.state);
+    }
+
     test "a game's plugin loaded later takes the engine plugin it stands in for off, till it goes" {
         var install: Install = undefined;
         try standIn(&install);

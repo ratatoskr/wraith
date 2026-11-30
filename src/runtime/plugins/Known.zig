@@ -109,11 +109,8 @@ clr_mode: core_manifest.ClrMode = .load,
 /// From its manifest, like `unity@1.2`.
 depends: [][]u8 = &.{},
 needs: Text(80) = .{},
-/// Game plugins only: the engine plugins it stands in for.
+/// The plugins it stands in for.
 supersedes: [][]u8 = &.{},
-/// Its manifest's `games` or `engine`, once it's read.
-for_game: bool = false,
-for_engine: bool = false,
 superseded_by: Text(64) = .{},
 
 /// Needs the list's lock held.

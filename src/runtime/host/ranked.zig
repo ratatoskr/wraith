@@ -1,5 +1,6 @@
-//! Who wins when plugins want the same part of the game, whoever asks first: a game's plugin over an
-//! engine's over the rest, then the later loaded (so it beats what it's built on), then the latest ask.
+//! Who wins when plugins want the same part of the game, whoever asks first: one listing this game over
+//! one here by its engine over the rest, then the later loaded (so it beats what it's built on), then
+//! the latest ask.
 //! Says, like whether speed can change, skip load order so the newest wins within a tier.
 
 const std = @import("std");

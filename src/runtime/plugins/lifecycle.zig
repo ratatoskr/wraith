@@ -160,7 +160,7 @@ fn pluginMade(loader: *PluginLoader, table: ?*const anyopaque) bool {
     return false;
 }
 
-/// Unloads engine plugins a game plugin stands in for before it starts, so they never run together. Needs `op_lock`.
+/// Unloads plugins a game plugin stands in for before it starts, so they never run together. Needs `op_lock`.
 fn unloadSuperseded(loader: *PluginLoader, known: *Known) void {
     // Only scans change `supersedes`, and those need `op_lock`, which we hold
     for (known.supersedes) |name| {
@@ -168,7 +168,7 @@ fn unloadSuperseded(loader: *PluginLoader, known: *Known) void {
             loader.known.lock.lockShared();
             defer loader.known.lock.unlockShared();
             const k = Known.find(&loader.known, name) orelse continue;
-            if (k.loaded == null or !k.for_engine or known.dependsOn(name)) continue;
+            if (k.loaded == null or known.dependsOn(name) or discovery.lists(k.supersedes, known.name)) continue;
             break :blk k;
         };
         log.info("Unloading plugin {s}: {s} stands in for it in this game", .{ k.name, known.name });
@@ -181,7 +181,7 @@ fn unloadSuperseded(loader: *PluginLoader, known: *Known) void {
     }
 }
 
-/// Lets engine plugins a gone game plugin stood in for be turned on again. Doesn't load them.
+/// Lets plugins a gone game plugin stood in for be turned on again. Doesn't load them.
 fn releaseSuperseded(loader: *PluginLoader, gone: *const Known) void {
     loader.known.lock.lock();
     defer loader.known.lock.unlock();
