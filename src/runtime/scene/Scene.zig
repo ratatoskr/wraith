@@ -1,7 +1,7 @@
 //! What's in the game, as an ECS: entities, and a `Table` per component type, shared ones here and
 //! systems' own from `add`. Values are immutable, so readers never wait; a `View` pins its epoch. An
 //! entity goes when removed, with its plugin, or after `stale_frames` of the plugin's without being
-//! set. Any thread, `advance` on the render thread.
+//! set, cameras and the rest counted apart. Any thread, `advance` on the render thread.
 
 const Scene = @This();
 
@@ -51,10 +51,14 @@ seen: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
 plugins: std.AutoHashMapUnmanaged(usize, Plugin) = .empty,
 
 const Plugin = struct {
-    /// Frames it's set something in
-    frames: u64 = 0,
+    /// Frames it's set something in, by `group`
+    frames: [2]u64 = @splat(0),
     /// Whether it has this frame
-    busy: bool = false,
+    busy: [2]bool = @splat(false),
+
+    fn group(e: Entity) usize {
+        return if (e.kind == .camera) 0 else 1;
+    }
 };
 
 /// A table of any type, for what every table does.
@@ -265,8 +269,9 @@ pub fn saw(self: *Scene, e: Entity) void {
     defer self.life_lock.unlock();
     const p = self.plugins.getOrPut(self.allocator, e.owner) catch return;
     if (!p.found_existing) p.value_ptr.* = .{};
-    p.value_ptr.busy = true;
-    self.seen.put(self.allocator, e, p.value_ptr.frames) catch {};
+    const g = Plugin.group(e);
+    p.value_ptr.busy[g] = true;
+    self.seen.put(self.allocator, e, p.value_ptr.frames[g]) catch {};
 }
 
 /// Once a render frame: moves the epoch on, reuses what no view holds, and takes out what's stale.
@@ -289,15 +294,15 @@ fn age(self: *Scene, epoch: u64) void {
         self.life_lock.lock();
         defer self.life_lock.unlock();
         var plugins = self.plugins.valueIterator();
-        while (plugins.next()) |p| if (p.busy) {
-            p.frames += 1;
-            p.busy = false;
+        while (plugins.next()) |p| for (&p.frames, &p.busy) |*frames, *busy| if (busy.*) {
+            frames.* += 1;
+            busy.* = false;
         };
         if (epoch % expire_every != 0) return;
         var it = self.seen.iterator();
         while (it.next()) |kv| {
             const p = self.plugins.get(kv.key_ptr.owner) orelse continue;
-            if (p.frames -% kv.value_ptr.* >= stale_frames) stale.append(self.allocator, kv.key_ptr.*) catch break;
+            if (p.frames[Plugin.group(kv.key_ptr.*)] -% kv.value_ptr.* >= stale_frames) stale.append(self.allocator, kv.key_ptr.*) catch break;
         }
     }
     for (stale.items) |e| self.remove(e);
@@ -441,6 +446,22 @@ test "an entity goes stale only in frames its plugin's setting things" {
     defer v.end();
     try testing.expect(v.get(components.Name, &s.name, kept) != null);
     try testing.expectEqual(null, v.get(components.Name, &s.name, left));
+}
+
+test "a plugin's cameras going on don't age its still world" {
+    const s = try testScene();
+    defer freeScene(s);
+    const posed: Entity = .{ .owner = 1, .kind = .character, .id = 1 };
+    const camera: Entity = .{ .owner = 1, .kind = .camera, .id = 0 };
+    try s.set(components.Name, &s.name, posed, .{ .text = "posed" });
+    // Tabbed out: only the camera's set
+    for (0..stale_frames * 3) |_| {
+        s.saw(camera);
+        s.advance();
+    }
+    const v = s.view();
+    defer v.end();
+    try testing.expect(v.get(components.Name, &s.name, posed) != null);
 }
 
 test "a plugin's entities go with it" {
