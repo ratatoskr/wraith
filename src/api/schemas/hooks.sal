@@ -30,6 +30,10 @@ namespace Hook {
         usize context;
         // Starts off rather than on
         bool disabled;
+        // A native detour's stack arg slots, past any in registers, when `stack_known`. Else it's
+        // passed as many as a hook can.
+        u32 stack_slots;
+        bool stack_known;
     }
 
     // What a native detour's `enter` gives, see `Hooks.NativeCalls`.
@@ -93,6 +97,8 @@ trait Hooks {
     Hook!HookError named(string name, keep object handler, Hook.Options options);
     // The context of the hook whose handler's running on this thread, or 0.
     usize context();
+    // Where a native detour's function was called from. Read it before anything that could enter a hook.
+    usize caller();
     // Sends calls at `target` to the native function at `detour`, which finds its hook through `nativeCalls`.
     Hook!HookError detourNative(usize target, usize detour, Hook.Options options);
     // The same for the function pointer at `slot`.

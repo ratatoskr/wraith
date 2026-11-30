@@ -69,6 +69,10 @@ pub const HooksImpl = struct {
         return host.hooks.runningContext();
     }
 
+    pub fn caller(_: *Loaded) usize {
+        return @import("tuft_hook").Hook.caller();
+    }
+
     pub fn detourNative(loaded: *Loaded, target: usize, to: usize, options: W.Hook.Options) sal.Plain(Hooks, "detourNative") {
         return native(loaded, target, false, to, options);
     }
@@ -116,7 +120,8 @@ pub const HooksImpl = struct {
 
 fn native(loaded: *Loaded, target: usize, slot: bool, to: usize, options: W.Hook.Options) sal.Plain(Hooks, "detourNative") {
     const t = wraith.tablesOf(loaded) orelse return error.Failed;
-    const h = (if (slot) host.hooks.createSlot(loaded, target, to, options.context) else host.hooks.createFn(loaded, target, to, options.context)) catch |err| return hookError(err);
+    const stack = if (options.stack_known) options.stack_slots else host.hooks.unknown_stack_slots;
+    const h = (if (slot) host.hooks.createSlot(loaded, target, to, options.context, stack) else host.hooks.createFn(loaded, target, to, options.context, stack)) catch |err| return hookError(err);
     if (!options.disabled) host.hooks.enable(nobody, h) catch |err| {
         host.hooks.destroy(nobody, h);
         return hookError(err);

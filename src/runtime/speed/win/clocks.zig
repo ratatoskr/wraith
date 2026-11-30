@@ -4,6 +4,7 @@ const std = @import("std");
 
 const core = @import("wraith_core");
 const Hook = @import("tuft_hook").Hook;
+const meta = @import("tuft_hook").meta;
 const module = @import("tuft_sys").module;
 
 const speed = @import("../root.zig");
@@ -32,7 +33,7 @@ fn Detour(comptime T: type, comptime clock: speed.Clock, comptime site: u8) type
         var hook: ?*Hook = null;
 
         fn detour() callconv(.winapi) T {
-            const from = @returnAddress();
+            const from = Hook.caller();
             const h = hook.?;
             const original: *const fn () callconv(.winapi) T = @ptrFromInt(h.trampoline_addr);
             if (inside) return original();
@@ -49,7 +50,7 @@ fn Detour(comptime T: type, comptime clock: speed.Clock, comptime site: u8) type
 }
 
 fn counterDetour(out: *i64) callconv(.winapi) u32 {
-    const from = @returnAddress();
+    const from = Hook.caller();
     const h = counter.?;
     const original: *const Counter = @ptrFromInt(h.trampoline_addr);
     if (inside) return original(out);
@@ -92,7 +93,7 @@ pub fn install() !void {
 
     const ntdll = module.findBase("ntdll.dll") orelse return error.NoClock;
     const qpc = module.findExport(ntdll, "RtlQueryPerformanceCounter") orelse return error.NoClock;
-    const h = try Hook.createFnRaw(qpc, @intFromPtr(&counterDetour), 0);
+    const h = try Hook.createFnRaw(qpc, @intFromPtr(&counterDetour), 0, meta.stackSlots(counterDetour));
     counter = h;
     real_counter = @ptrFromInt(h.trampoline_addr);
     h.enable() catch |err| {
@@ -146,7 +147,7 @@ pub fn uninstall() void {
 fn hookSite(base: usize, name: []const u8, detour: anytype, hooked: *[4]usize, n: *usize) ?*Hook {
     const at = module.findExport(base, name) orelse return null;
     for (hooked[0..n.*]) |seen| if (seen == at) return null;
-    const hk = Hook.createFnRaw(at, @intFromPtr(detour), 0) catch |err| {
+    const hk = Hook.createFnRaw(at, @intFromPtr(detour), 0, 0) catch |err| {
         log.warn("Game speed can't change {s}: {t}", .{ name, err });
         return null;
     };
@@ -157,7 +158,7 @@ fn hookSite(base: usize, name: []const u8, detour: anytype, hooked: *[4]usize, n
 
 fn winmmLoaded(_: ?*anyopaque, base: usize) void {
     const at = module.findExport(base, "timeGetTime") orelse return;
-    const hk = Hook.createFnRaw(at, @intFromPtr(&Multimedia.detour), 0) catch |err| {
+    const hk = Hook.createFnRaw(at, @intFromPtr(&Multimedia.detour), 0, 0) catch |err| {
         log.warn("Game speed can't change timeGetTime: {t}", .{err});
         return;
     };

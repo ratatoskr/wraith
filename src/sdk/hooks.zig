@@ -146,7 +146,7 @@ pub fn hookAtWith(comptime In: type, comptime name: @EnumLiteral(), target: anyt
 fn hookTyped(comptime In: type, comptime name: @EnumLiteral(), slot: bool, at: usize, comptime callback: anytype, context: anytype, options: Options) !Hook(In, name) {
     const T = @field(In.Fns, @tagName(name));
     const Bridge = FnBridge(T, callback, @TypeOf(context));
-    const h = try native(slot, at, @intFromPtr(&Bridge.detour), meta.addressFromAny(context), options);
+    const h = try native(slot, at, @intFromPtr(&Bridge.detour), meta.addressFromAny(context), meta.stackSlots(T), options);
     return .{ .object = h, .original_address = h.original() };
 }
 
@@ -156,7 +156,7 @@ pub fn createFn(comptime T: type, target: anytype, comptime callback: anytype, c
 
 pub fn createFnWith(comptime T: type, target: anytype, comptime callback: anytype, context: anytype, options: Options) !FnHook(T) {
     const Bridge = FnBridge(T, callback, @TypeOf(context));
-    const h = try native(false, try Address.from(target).unwrap(), @intFromPtr(&Bridge.detour), meta.addressFromAny(context), options);
+    const h = try native(false, try Address.from(target).unwrap(), @intFromPtr(&Bridge.detour), meta.addressFromAny(context), meta.stackSlots(T), options);
     return .{ .object = h, .original_address = h.original() };
 }
 
@@ -166,11 +166,18 @@ pub fn createSlot(comptime T: type, slot: anytype, comptime callback: anytype, c
 
 pub fn createSlotWith(comptime T: type, slot: anytype, comptime callback: anytype, context: anytype, options: Options) !FnHook(T) {
     const Bridge = FnBridge(T, callback, @TypeOf(context));
-    const h = try native(true, try Address.from(slot).unwrap(), @intFromPtr(&Bridge.detour), meta.addressFromAny(context), options);
+    const h = try native(true, try Address.from(slot).unwrap(), @intFromPtr(&Bridge.detour), meta.addressFromAny(context), meta.stackSlots(T), options);
     return .{ .object = h, .original_address = h.original() };
 }
 
-fn native(slot: bool, target: usize, detour: usize, context: usize, options: Options) Error!HookObject {
+/// Where the hooked function was called from, in a function hook's callback. A callback's own
+/// return address is the hook's. Read it before anything that could enter another hook.
+pub fn caller() usize {
+    const owner = Owner.current() orelse return 0;
+    return owner.root.hooks().caller();
+}
+
+fn native(slot: bool, target: usize, detour: usize, context: usize, stack_slots: u32, options: Options) Error!HookObject {
     const owner = Owner.current() orelse return error.HooksUnavailable;
     const hooks = owner.root.hooks();
     if (calls == null) {
@@ -178,7 +185,7 @@ fn native(slot: bool, target: usize, detour: usize, context: usize, options: Opt
         if (c.enter == 0 or c.leave == 0) return error.HooksUnavailable;
         calls = c;
     }
-    const hook_options: W.Hook.Options = .{ .context = context, .disabled = !options.enabled };
+    const hook_options: W.Hook.Options = .{ .context = context, .disabled = !options.enabled, .stack_slots = stack_slots, .stack_known = true };
     const h = (if (slot) hooks.detourSlotNative(target, detour, hook_options) else hooks.detourNative(target, detour, hook_options)) catch |err| return hookError(err);
     hook_table = h.table;
     return h;

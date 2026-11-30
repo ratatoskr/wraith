@@ -75,7 +75,7 @@ pub fn createTyped(loaded: *Loaded, target: usize, slot: bool, t: Typed, handler
         .context = context,
     };
     const detour = typed_detour.address();
-    record.engine = (if (slot) Hook.createSlotRaw(target, detour, @intFromPtr(record)) else Hook.createFnRaw(target, detour, @intFromPtr(record))) catch |err| {
+    record.engine = (if (slot) Hook.createSlotRaw(target, detour, @intFromPtr(record), Hook.unknown_stack_slots) else Hook.createFnRaw(target, detour, @intFromPtr(record), Hook.unknown_stack_slots)) catch |err| {
         allocator.destroy(record);
         return errorFor(err, target);
     };
@@ -124,12 +124,15 @@ pub fn countOf(loaded: *Loaded) u32 {
     return records.count(&loaded.owner);
 }
 
-pub fn createFn(loaded: *Loaded, target: usize, detour: usize, user_data: usize) api.HookError!*api.Hook {
-    return create(loaded, target, .{ .detour = detour }, user_data);
+/// For a native detour whose stack args aren't known.
+pub const unknown_stack_slots = Hook.unknown_stack_slots;
+
+pub fn createFn(loaded: *Loaded, target: usize, detour: usize, user_data: usize, stack_slots: u32) api.HookError!*api.Hook {
+    return create(loaded, target, .{ .detour = .{ .at = detour, .stack = stack_slots } }, user_data);
 }
 
-pub fn createSlot(loaded: *Loaded, slot: usize, detour: usize, user_data: usize) api.HookError!*api.Hook {
-    return create(loaded, slot, .{ .slot = detour }, user_data);
+pub fn createSlot(loaded: *Loaded, slot: usize, detour: usize, user_data: usize, stack_slots: u32) api.HookError!*api.Hook {
+    return create(loaded, slot, .{ .slot = .{ .at = detour, .stack = stack_slots } }, user_data);
 }
 
 /// Before the instruction at `target`, or replacing what `options` says. `handler`'s released if it fails.
@@ -176,13 +179,15 @@ pub fn createInject(loaded: *Loaded, target: usize, source: []const u8, options:
     return finish(record);
 }
 
-fn create(loaded: *Loaded, target: usize, kind: union(enum) { detour: usize, slot: usize, mid: struct { handler: MidHandler, replace: u8 } }, user_data: usize) api.HookError!*api.Hook {
+const Native = struct { at: usize, stack: u32 };
+
+fn create(loaded: *Loaded, target: usize, kind: union(enum) { detour: Native, slot: Native, mid: struct { handler: MidHandler, replace: u8 } }, user_data: usize) api.HookError!*api.Hook {
     const allocator = loaded.allocator;
     const record = try allocator.create(Record);
     record.* = .{ .engine = undefined, .loaded = loaded, .user_data = user_data };
     record.engine = switch (kind) {
-        .detour => |detour| Hook.createFnRaw(target, detour, @intFromPtr(record)),
-        .slot => |detour| Hook.createSlotRaw(target, detour, @intFromPtr(record)),
+        .detour => |d| Hook.createFnRaw(target, d.at, @intFromPtr(record), d.stack),
+        .slot => |d| Hook.createSlotRaw(target, d.at, @intFromPtr(record), d.stack),
         .mid => |mid| blk: {
             record.mid_handler = mid.handler;
             break :blk Hook.createMidRaw(target, midEntry, @intFromPtr(record), .{ .replace = mid.replace });
