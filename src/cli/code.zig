@@ -17,17 +17,49 @@ const Project = @import("sdk/project.zig");
 const log = core.log.scoped(.wraith_cli);
 
 pub const usage =
-    \\  code sig <exe> <address>...          the shortest unique signature for each address, like
+    \\  code sig [<lengths>] <exe> <address>...
+    \\                                       the shortest unique signature for each address, like
     \\                                       Ghidra's: there, or at code that points to it (Rip)
     \\  code str <exe> <text>...             the code that uses each text, the function it's in,
     \\                                       and whether it's the only one, for [Str("...")]
     \\  code sym <dll> <offset>...           the function and line at each offset, from the dll's
     \\                                       PDB, like the stacks the workbench copies
-    \\  code check [--schemas <dir>] [<exe>...]
+    \\  code check [--schemas <dir>] [<lengths>] [<exe>...]
     \\                                       every [Sig], [Str] and [VirtualTable] in the plugin's
-    \\                                       schemas, against each exe: found once, or not. With no
-    \\                                       exes, its wraith.json games' installed ones
+    \\                                       schemas, against each exe: found once, or not, and a
+    \\                                       shorter [Sig] where one's unique. With no exes, its
+    \\                                       wraith.json games' installed ones
+    \\
+    \\  <lengths> are how long a made signature can be, in bytes:
+    \\    --min-len <n>                      no shorter, since short ones match by chance after
+    \\                                       an update (3)
+    \\    --max-len <n>                      no longer, since long ones break sooner (256)
+    \\    --min-fixed <n>                    at least this many that aren't wildcards, since those
+    \\                                       are what tell it apart (0)
 ;
+
+/// How long the sig maker's can be, from `--min-len`, `--max-len` and `--min-fixed`.
+const Lengths = struct {
+    min: usize = 3,
+    max: usize = 256,
+    fixed: usize = 0,
+
+    /// Takes `arg`, and its value after it, if it's one of them. False if it isn't.
+    fn take(self: *Lengths, arg: []const u8, args: *cli.Args) !bool {
+        const which: *usize = if (std.mem.eql(u8, arg, "--min-len")) &self.min else if (std.mem.eql(u8, arg, "--max-len")) &self.max else if (std.mem.eql(u8, arg, "--min-fixed")) &self.fixed else return false;
+        const text = args.next() orelse return error.Usage;
+        which.* = std.fmt.parseInt(usize, text, 10) catch return error.Usage;
+        return true;
+    }
+
+    fn valid(self: Lengths) bool {
+        return self.min >= 1 and self.max >= self.min and self.max >= self.fixed;
+    }
+
+    fn options(self: Lengths, mode: insn.Mode) mem.sig_maker.Options {
+        return .{ .min_len = self.min, .max_len = self.max, .min_fixed = self.fixed, .mode = mode };
+    }
+};
 
 const Sub = enum { sig, str, sym, check };
 
@@ -35,7 +67,12 @@ pub fn run(ctx: ops.Context, args: *cli.Args) !u8 {
     const word = args.next() orelse return cli.usageError(usage);
     const sub = std.meta.stringToEnum(Sub, word) orelse return cli.unexpected(word, usage);
     if (sub == .check) return check(ctx, args);
-    const path = args.next() orelse return cli.usageError(usage);
+    var lengths: Lengths = .{};
+    var path = args.next() orelse return cli.usageError(usage);
+    while (sub == .sig and (lengths.take(path, args) catch return cli.usageError(usage))) {
+        path = args.next() orelse return cli.usageError(usage);
+    }
+    if (!lengths.valid()) return cli.usageError(usage);
     if (cli.isFlag(path)) return cli.unexpected(path, usage);
     const rest = args.rest();
     if (rest.len == 0) return cli.usageError(usage);
@@ -48,7 +85,7 @@ pub fn run(ctx: ops.Context, args: *cli.Args) !u8 {
         return 1;
     };
     return switch (sub) {
-        .sig => sigs(a, path, data, rest),
+        .sig => sigs(a, path, data, rest, lengths),
         .str => texts(a, path, data, rest),
         .sym => symbols(ctx, a, path, data, rest),
         .check => unreachable,
@@ -63,13 +100,17 @@ fn check(ctx: ops.Context, args: *cli.Args) !u8 {
     const a = arena_state.allocator();
     var dir: []const u8 = "schemas";
     var exes: std.ArrayList([]const u8) = .empty;
+    var lengths: Lengths = .{};
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--schemas")) {
             dir = args.next() orelse return cli.usageError(usage);
+        } else if (lengths.take(arg, args) catch return cli.usageError(usage)) {
+            continue;
         } else if (cli.isFlag(arg)) {
             return cli.unexpected(arg, usage);
         } else try exes.append(a, arg);
     }
+    if (!lengths.valid()) return cli.usageError(usage);
     const text = std.Io.Dir.cwd().readFileAlloc(ctx.io, core.manifest.file_name, a, .limited(1 << 20)) catch "";
     const manifest: ?core.manifest.Manifest = if (text.len > 0) core.manifest.parse(a, text, null) catch null else null;
     const games = if (manifest) |m| m.games else &.{};
@@ -82,7 +123,7 @@ fn check(ctx: ops.Context, args: *cli.Args) !u8 {
     }
     var failed = false;
     for (exes.items) |path| {
-        const ok = checkExe(ctx, a, path, games, dir) catch |err| blk: {
+        const ok = checkExe(ctx, a, path, games, dir, lengths) catch |err| blk: {
             log.err("{s}: {t}", .{ path, err });
             break :blk false;
         };
@@ -114,7 +155,7 @@ const Wanted = struct {
 };
 
 /// Each of `path`'s finds, or why not. False if any failed.
-fn checkExe(ctx: ops.Context, a: std.mem.Allocator, path: []const u8, games: []const core.manifest.Game, dir: []const u8) !bool {
+fn checkExe(ctx: ops.Context, a: std.mem.Allocator, path: []const u8, games: []const core.manifest.Game, dir: []const u8, lengths: Lengths) !bool {
     const data = try std.Io.Dir.cwd().readFileAlloc(ctx.io, path, a, .unlimited);
     const image = Image.map(a, data) catch return error.NotAnExe;
     const code = image.code() orelse return error.NoCode;
@@ -157,36 +198,141 @@ fn checkExe(ctx: ops.Context, a: std.mem.Allocator, path: []const u8, games: []c
     for (s.functions) |f| if (mine(s, parsed.source, own, ns, f.name, f.at)) try Add.add(&wanted, a, f.name, "Sig", f.annotations);
     for (s.statics) |v| if (mine(s, parsed.source, own, ns, v.name, v.at)) try Add.add(&wanted, a, v.name, "Sig", v.annotations);
 
-    var counts: [4]usize = @splat(0);
-    for (wanted.items) |w| {
+    // Scanned first, then the shorter ones looked for at once, then said in order
+    const outcomes = try a.alloc(Outcome, wanted.items.len);
+    for (wanted.items, outcomes) |w, *o| {
+        o.* = .{ .name = w.name, .what = undefined };
         const sig = (schema_sigs.alloc(a, w.annotations, "wraith", w.which) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
-            log.printLn("  bad        {s}: {s}", .{ w.name, schema_sigs.explain(@errorCast(err)) });
-            counts[3] += 1;
+            o.what = .{ .bad = schema_sigs.explain(@errorCast(err)) };
             continue;
         }).?;
         if (sig.module) |m| if (!std.ascii.eqlIgnoreCase(m, exe_name)) {
-            log.printLn("  skipped    {s}, in {s}", .{ w.name, m });
+            o.what = .{ .skipped = m };
             continue;
         };
         const found = try scan(a, image, code, datas, sig, mode);
         const key = try mem.Sig.key(sig, a);
-        if (found.count == 0) {
-            log.printLn("  missing    {s}  {s}", .{ w.name, key });
-            counts[1] += 1;
-        } else if (found.count > 1 and !sig.first_match) {
-            log.printLn("  {d: >2} found   {s}  {s}", .{ found.count, w.name, key });
-            counts[2] += 1;
-        } else if (found.at) |at| {
-            log.printLn("  ok         {s}  {x}  {s}+0x{x}", .{ w.name, at, exe_name, at - image.preferred });
-            counts[0] += 1;
-        } else |err| {
-            log.printLn("  found      {s}, but its steps fail: {t}", .{ w.name, err });
+        o.what = if (found.count == 0)
+            .{ .missing = key }
+        else if (found.count > 1 and !sig.first_match)
+            .{ .many = .{ .count = found.count, .key = key } }
+        else if (found.at) |at|
+            .{ .ok = .{ .at = at, .sig = sig } }
+        else |err|
+            .{ .broken = err };
+    }
+    var jobs: Shortening = .{ .image = image, .code = code, .datas = datas, .options = lengths.options(mode), .outcomes = outcomes };
+    try jobs.run(a);
+    defer jobs.deinit();
+
+    var counts: [4]usize = @splat(0);
+    var shorter: usize = 0;
+    for (outcomes) |o| switch (o.what) {
+        .bad => |why| {
+            log.printLn("  bad        {s}: {s}", .{ o.name, why });
             counts[3] += 1;
+        },
+        .skipped => |m| log.printLn("  skipped    {s}, in {s}", .{ o.name, m }),
+        .missing => |key| {
+            log.printLn("  missing    {s}  {s}", .{ o.name, key });
+            counts[1] += 1;
+        },
+        .many => |m| {
+            log.printLn("  {d: >2} found   {s}  {s}", .{ m.count, o.name, m.key });
+            counts[2] += 1;
+        },
+        .ok => |ok| {
+            log.printLn("  ok         {s}  {x}  {s}+0x{x}", .{ o.name, ok.at, exe_name, ok.at - image.preferred });
+            counts[0] += 1;
+            if (ok.shorter) |better| {
+                log.printLn("    shorter  Sig(\"{s}\"{s})", .{ better.pattern, if (better.rip) ", Rip" else "" });
+                shorter += 1;
+            }
+        },
+        .broken => |err| {
+            log.printLn("  found      {s}, but its steps fail: {t}", .{ o.name, err });
+            counts[3] += 1;
+        },
+    };
+    log.printLn("  {d} checked: {d} found, {d} missing, {d} not unique, {d} broken, {d} could be shorter", .{ wanted.items.len, counts[0], counts[1], counts[2], counts[3], shorter });
+    return counts[1] + counts[2] + counts[3] == 0;
+}
+
+/// What check found for one declaration.
+const Outcome = struct {
+    name: []const u8,
+    what: union(enum) {
+        bad: []const u8,
+        skipped: []const u8,
+        missing: []const u8,
+        many: struct { count: usize, key: []const u8 },
+        ok: struct { at: usize, sig: mem.Sig, shorter: ?Shorter = null },
+        broken: anyerror,
+    },
+};
+
+/// Looks for a shorter sig for each found one on a thread for each core. They only read the image,
+/// and each keeps what it makes in its own arena, so they share nothing else.
+const Shortening = struct {
+    image: Image,
+    code: mem.refs.Data,
+    datas: []const mem.refs.Data,
+    options: mem.sig_maker.Options,
+    outcomes: []Outcome,
+    next: std.atomic.Value(usize) = .init(0),
+    arenas: []std.heap.ArenaAllocator = &.{},
+
+    fn run(self: *Shortening, a: std.mem.Allocator) !void {
+        const cores = std.Thread.getCpuCount() catch 1;
+        const count = @max(1, @min(cores, self.outcomes.len));
+        self.arenas = try a.alloc(std.heap.ArenaAllocator, count);
+        for (self.arenas) |*arena| arena.* = .init(std.heap.smp_allocator);
+        const threads = try a.alloc(?std.Thread, count);
+        // This thread's the first worker
+        for (threads[1..], self.arenas[1..]) |*t, *arena| t.* = std.Thread.spawn(.{}, work, .{ self, arena }) catch null;
+        self.work(&self.arenas[0]);
+        for (threads[1..]) |t| if (t) |thread| thread.join();
+    }
+
+    fn deinit(self: *Shortening) void {
+        for (self.arenas) |*arena| arena.deinit();
+    }
+
+    fn work(self: *Shortening, arena: *std.heap.ArenaAllocator) void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .monotonic);
+            if (i >= self.outcomes.len) return;
+            const ok = switch (self.outcomes[i].what) {
+                .ok => |*ok| ok,
+                else => continue,
+            };
+            // Text's kept, since it outlasts code
+            if (ok.sig.refers != null) continue;
+            ok.shorter = shorterSig(arena.allocator(), self.image, self.code, self.datas, ok.sig, ok.at, self.options) catch null;
         }
     }
-    log.printLn("  {d} checked: {d} found, {d} missing, {d} not unique, {d} broken", .{ wanted.items.len, counts[0], counts[1], counts[2], counts[3] });
-    return counts[1] + counts[2] + counts[3] == 0;
+};
+
+const Shorter = struct { pattern: []const u8, rip: bool };
+
+/// The sig maker's for `target`, if it's shorter than `sig`'s pattern and unique in the whole image,
+/// as check scans it.
+fn shorterSig(a: std.mem.Allocator, image: Image, code: mem.refs.Data, datas: []const mem.refs.Data, sig: mem.Sig, target: usize, options: mem.sig_maker.Options) !?Shorter {
+    const mode = options.mode;
+    const made = (mem.sig_maker.make(a, code.bytes, code.base, target, options) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    }) orelse return null;
+    const old = mem.pattern.parseAlloc(a, sig.pattern) catch return null;
+    if (made.pattern.len >= old.len) return null;
+    const text = try mem.scans.formatAlloc(a, made.pattern);
+    // The maker looks in .text alone
+    const again = try scan(a, image, code, datas, .{ .pattern = text, .section = "", .resolve = made.resolve }, mode);
+    if (again.count != 1) return null;
+    const lands = again.at catch return null;
+    if (lands != target) return null;
+    return .{ .pattern = text, .rip = made.resolve.len > 0 };
 }
 
 /// The namespace of the family game called `name`, if this build has it.
@@ -252,7 +398,7 @@ fn resolveIn(image: Image, start: usize, steps: []const mem.Sig.Step, mode: insn
 
 // sig
 
-fn sigs(a: std.mem.Allocator, path: []const u8, data: []const u8, addresses: []const []const u8) u8 {
+fn sigs(a: std.mem.Allocator, path: []const u8, data: []const u8, addresses: []const []const u8, lengths: Lengths) u8 {
     const image = Image.map(a, data) catch {
         log.err("{s} isn't an exe or DLL with code", .{path});
         return 1;
@@ -268,7 +414,7 @@ fn sigs(a: std.mem.Allocator, path: []const u8, data: []const u8, addresses: []c
             failed = true;
             continue;
         };
-        const made = mem.sig_maker.make(a, code.bytes, code.base, target, .{ .mode = image.mode() }) catch |err| {
+        const made = mem.sig_maker.make(a, code.bytes, code.base, target, lengths.options(image.mode())) catch |err| {
             log.err("{x}: {t}", .{ target, err });
             failed = true;
             continue;
@@ -569,4 +715,23 @@ test "check counts each sig's matches, and runs a unique one's steps" {
     // Steps that lead nowhere say so
     const bad = try scan(a, image, code, &.{}, .{ .pattern = "F1 E2 D3 C4", .section = "", .first_match = true, .resolve = &.{.abs} }, .x86);
     try testing.expectError(error.NoAddressOperand, bad.at);
+}
+
+test "a shorter sig's offered only when it's shorter and lands on the same place" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 0x100);
+    @memset(bytes, 0xCC);
+    @memcpy(bytes[0x40..][0..6], &[_]u8{ 0xF1, 0xE2, 0xD3, 0xC4, 0xB5, 0xA6 });
+    const image: Image = .{ .bytes = bytes, .preferred = 0x400000, .sections = &.{}, .x86 = true };
+    const code: mem.refs.Data = .{ .bytes = bytes, .base = image.preferred };
+
+    const better = (try shorterSig(a, image, code, &.{}, .{ .pattern = "F1 E2 D3 C4 B5 A6", .section = "" }, 0x400040, .{ .mode = .x86 })).?;
+    try testing.expect(better.pattern.len < "F1 E2 D3 C4 B5 A6".len);
+    try testing.expect(!better.rip);
+    const again = try scan(a, image, code, &.{}, .{ .pattern = better.pattern, .section = "" }, .x86);
+    try testing.expectEqual(0x400040, try again.at);
+    // Already as short, so none
+    try testing.expectEqual(null, try shorterSig(a, image, code, &.{}, .{ .pattern = better.pattern, .section = "" }, 0x400040, .{ .mode = .x86 }));
 }
