@@ -17,8 +17,8 @@
             .hash = "salamander-0.0.1-6ZeDNm1aGQAE5L16xl-P7DstvqAHLMomWgzX7edCevE2",
         },
         .tuft = .{
-            .url = "git+https://github.com/ratatoskr/tuft.git#5407baa5e05196d459e2e936e30ba4ce6a8b0b12",
-            .hash = "tuft-0.0.0-DNo4ynZ3LQAHi-kauA-_xHBrsp5xSrRD7Jgjml8fj90t",
+            .url = "git+https://github.com/ratatoskr/tuft.git#fe152faab82dd287f987d2675531449217307d6e",
+            .hash = "tuft-0.0.0-DNo4yoWkLQDmVN76wgpLWnq32zA4JNttO74qZm9uTOLX",
         },
         .sqlite = .{
             .url = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
