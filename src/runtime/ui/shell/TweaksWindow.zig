@@ -75,8 +75,8 @@ pub fn draw(self: *TweaksWindow) void {
         ui.textDisabled("Tweaks need the game's folder, which Wraith doesn't have here.", .{});
         return;
     };
-    var arena: std.heap.ArenaAllocator = .init(shell.allocator);
-    defer arena.deinit();
+    // The shell's, which keeps its memory from frame to frame
+    const arena = &shell.frame;
     const list = tweaks.snapshot(arena.allocator()) catch return;
     ui.sameLine();
     const any_on = for (list) |*t| {
@@ -251,7 +251,8 @@ fn structKey(e: *const struct_tweaks.Summary) u64 {
 
 /// One row, that opens up into the game's values, edited as they're changed.
 fn drawStruct(self: *TweaksWindow, gpa: std.mem.Allocator, entry: *const Entry, e: *const struct_tweaks.Summary) void {
-    const scope = ui.id(e.type_name.ptr);
+    // By its text, since the snapshot's copy moves every frame and a click spans two
+    const scope = ui.id(e.type_name);
     defer scope.end();
     const key = structKey(e);
     const at = std.mem.indexOfScalar(u64, self.opened.items, key);
