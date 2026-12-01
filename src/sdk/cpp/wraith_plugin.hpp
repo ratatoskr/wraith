@@ -91,8 +91,8 @@ T service(std::string_view plugin) {
 }
 
 // A plugin for each game of a schema family, written once over its games' types:
-//     template <class G> struct Parts { bool start(); void stop(); };  // G is like Cs3::types
-//     using Plugin = wraith::MultiGame<Parts, Ed8_games, Ed8_all>;
+//     template <class G> struct Parts { bool start(); void stop(); };  // G is like Ed8::Cs3::types
+//     using Plugin = wraith::MultiGame<Parts, Ed8::games, Ed8::all>;
 //     WRAITH_PLUGIN(Plugin)
 // Wraith says which game it's in by its wraith.json `games`' `schema`.
 template <template <class> class Parts, class Games, const auto &All>

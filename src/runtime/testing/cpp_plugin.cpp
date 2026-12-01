@@ -129,7 +129,7 @@ template <class G>
 struct PairParts {
     bool start() { return offsetof(typename G::Slot, x) < 16; }
 };
-using PairPlugin = wraith::MultiGame<PairParts, Pair_games, Pair_all>;
+using PairPlugin = wraith::MultiGame<PairParts, Pair::games, Pair::all>;
 [[maybe_unused]] static bool (PairPlugin::*pair_start)() = &PairPlugin::start;
 [[maybe_unused]] static void (PairPlugin::*pair_stop)() = &PairPlugin::stop;
 
