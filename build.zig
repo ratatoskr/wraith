@@ -13,6 +13,8 @@ const wraith_build = @This();
 
 /// `[Instance("..")] struct T` gives `T.instance`, as `api.sal_options` has it.
 const instance_tag = "wraith.Instance=Sig";
+/// Like the namespace's groups in src/api/root.zig: a game's own `Sig` replaces a default `Str`.
+const sig_group = "wraith=Sig,Str";
 
 /// Builds a Zig plugin's DLLs against the SDK: the one arch its games all say, else both, or just -Dtarget's.
 pub const Plugin = struct {
@@ -205,6 +207,7 @@ pub const Plugin = struct {
                 .namespace = namespaceOf(b, if (options.schemas != null) options.name else options.depends[0].name),
                 .file_namespaces = file_namespaces,
                 .instances = &.{instance_tag},
+                .groups = &.{sig_group},
                 .with = std.mem.concat(b.allocator, Salamander.ZigOptions.With, &.{ &.{own}, rest }) catch @panic("OOM"),
                 .aliases = &.{.{ .prefix = "wraith/", .include = "wraith.h" }},
             }));
@@ -245,6 +248,7 @@ pub const Plugin = struct {
                 .namespace = namespaceOf(b, if (options.schemas != null) options.name else options.depends[0].name),
                 .file_namespaces = file_namespaces,
                 .instances = &.{instance_tag},
+                .groups = &.{sig_group},
                 .with = std.mem.concat(b.allocator, Salamander.ZigOptions.With, &.{ &.{own}, rest }) catch @panic("OOM"),
                 .aliases = &.{.{ .prefix = "wraith/", .include = "wraith.hpp" }},
             }));
@@ -433,6 +437,7 @@ pub const Plugin = struct {
                 .namespace = namespaceOf(b, if (schemas != null) options.name else depends[0].name),
                 .file_namespaces = file_namespaces,
                 .instances = &.{instance_tag},
+                .groups = &.{sig_group},
                 .with = with,
                 .aliases = aliases,
             }));
@@ -514,6 +519,7 @@ pub fn build(b: *std.Build) void {
             .uses = &.{"wraith"},
             .global_uses = &.{"Wraith"},
             .instances = &.{"wraith.Instance=Sig"},
+            .groups = &.{sig_group},
             // C#'s, see cli/sdk/cs.zig. The rest have their own namespaces already
             .lang_namespace = "Wraith",
             .class = "Constants",

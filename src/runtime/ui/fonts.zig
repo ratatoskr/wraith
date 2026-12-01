@@ -8,7 +8,7 @@ const tuft_imgui = @import("tuft_imgui");
 const wraith_platform = @import("wraith_platform");
 const ui = @import("wraith_ui");
 
-pub const icons = @import("icons.zig");
+pub const icons = @import("wraith_ui").icons;
 pub const brands = @import("brands.zig");
 
 const system_fonts = wraith_platform.fonts;

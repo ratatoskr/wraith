@@ -8,7 +8,7 @@ const ui = @import("wraith_ui");
 const Tweaks = @import("../Tweaks.zig");
 pub const Choice = @import("wraith_api").tweak.Choice;
 
-/// The shared searchable dropdown, Shift+click types a value in.
+/// The shared searchable dropdown, Ctrl+click types a value in.
 pub const choose = ui.choose;
 
 /// Each labeled, for a menu. `width` is unscaled.

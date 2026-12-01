@@ -96,6 +96,5 @@ test {
     _ = @import("sync_area.zig");
     _ = @import("hooks_area.zig");
     _ = @import("cpu.zig");
-    _ = @import("../ui/MenuItems.zig");
     _ = @import("../ui/Gizmos.zig");
 }

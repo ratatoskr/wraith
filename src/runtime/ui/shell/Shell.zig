@@ -504,7 +504,7 @@ fn draw(self: *Shell) void {
     self.windows.scene.takeWindowKey();
     self.windows.scene.hold.set(self.overlay, self.windows.scene.window.open);
     // What drew last frame is what's showing; a closed window drew nothing
-    inline for (.{ .settings, .scene_toolbar, .scene_inspector }) |slot| slots.settleSlot(slot);
+    inline for (.{ .settings, .scene_toolbar, .scene_inspector, .hub }) |slot| slots.settleSlot(slot);
     {
         const windows = core.timing.scope("shell windows");
         defer windows.end();

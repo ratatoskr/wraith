@@ -1,4 +1,4 @@
-//! A dropdown with a filter for long lists, and Shift+click to type an unlisted value.
+//! A dropdown with a filter for long lists, and Ctrl+click to type an unlisted value.
 
 const std = @import("std");
 
@@ -10,7 +10,7 @@ const filter_from = 12;
 /// Only one list is open at a time, so they share it.
 var filter: [64:0]u8 = @splat(0);
 
-/// The dropdown being typed into instead, after a Shift+click, by its ImGui id. One at a time.
+/// The dropdown being typed into instead, after a Ctrl+click, by its ImGui id. One at a time.
 var typing: ui.c.ImGuiID = 0;
 var typed: i64 = 0;
 /// Frames left for the box to take the keyboard. It goes back to a dropdown if it doesn't.
@@ -23,7 +23,7 @@ pub fn choiceText(buf: []u8, hex: bool, value: f64, label: ?[]const u8) [:0]cons
     return (if (hex) std.fmt.bufPrintSentinel(buf, "{s} (0x{X})", .{ l, id }, 0) else std.fmt.bufPrintSentinel(buf, "{s} ({d})", .{ l, id }, 0)) catch "";
 }
 
-/// The number box a Shift+clicked dropdown becomes. Enter or click away sets it, Escape cancels.
+/// The number box a Ctrl+clicked dropdown becomes. Enter or click away sets it, Escape cancels.
 fn typeIn(label: [:0]const u8, hex: bool) ?f64 {
     if (settling > 0) ui.focusNext();
     const fmt: [:0]const u8 = if (hex) "%llX" else "%lld";
@@ -51,7 +51,7 @@ pub fn choose(label: [:0]const u8, choices: anytype, value: f64, hex: bool) ?f64
     const preview = choiceText(&preview_buf, hex, value, current);
     const combo = ui.comboBegin(label, preview, .{ .large = true }) orelse return null;
     defer combo.end();
-    if (ui.getIO().KeyShift and ui.isWindowAppearing()) {
+    if (ui.getIO().KeyCtrl and ui.isWindowAppearing()) {
         ui.closePopup();
         typing = id;
         typed = std.math.lossyCast(i64, value);

@@ -109,8 +109,9 @@ namespace Window {
         bool no_close;
         // Esc doesn't close it
         bool keep_on_escape;
-        // An entry under the plugin's button on the overlay's bar that toggles it. Empty for none
-        string menu;
+        // A Lucide icon's name, like "user" (see lucide.dev/icons), for a tile on the overlay's bar that
+        // toggles it, through the `hub` slot. Empty for none
+        string icon;
         // The plugin's Settings button on the Mods page opens it
         bool settings;
     }
@@ -125,14 +126,6 @@ trait Window {
     // A dot in its title, for unsaved changes
     void setUnsaved(bool unsaved);
     // Fine to call twice, or from inside its draw.
-    void remove();
-}
-
-// An entry under the plugin's own button on the overlay's bar.
-trait MenuItem {
-    bool isOpen();
-    void setOpen(bool open);
-    // Fine to call twice.
     void remove();
 }
 
@@ -240,11 +233,9 @@ trait Ui {
     // Where a plugin can add to Wraith's UI, plugins' own slots too, and what each takes. Any thread.
     []Slot.Info slots();
 
-    // Drawn by `draw` while open; close, Esc, menu entry and Settings button all just work. Gone with
+    // Drawn by `draw` while open; close, Esc, its hub tile and Settings button all just work. Gone with
     // the plugin. Any thread.
     Window addWindow(Window.Options options, keep Window.Draw draw);
-    // Under the plugin's own button on the overlay's bar
-    MenuItem addMenuItem(string label);
     // What the plugin's Settings button on the Mods page does, else Wraith's Settings. Replaces any
     // earlier one. Gone with the plugin
     void onOpenSettings(keep OpenSettings open);

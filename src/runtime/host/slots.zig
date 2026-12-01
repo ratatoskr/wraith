@@ -26,6 +26,7 @@ pub const Slot = enum(u8) {
     settings,
     scene_toolbar,
     scene_inspector,
+    hub,
 
     pub fn def(s: Slot) *const Def {
         return defs.getPtrConst(s);
@@ -65,6 +66,7 @@ pub const defs: std.EnumArray(Slot, Def) = .init(.{
     .workbench = .{ .id = "workbench", .title = "Workbench", .help = "A tab of its own in the Workbench, at the top. Its `id` is how Wraith remembers where it was moved. `Ui.addWorkbenchPanel` can put it at the bottom or left. `parent` puts it inside another, by `plugin/id`, like `wraith/debug`.", .trait = "Wraith.WorkbenchTab", .thread = .workbench, .presentations = &.{.tab}, .nests = true },
     .settings = .{ .id = "settings", .title = "Settings", .help = "On the plugin's own page in Settings, after its settings.", .trait = "Wraith.SettingsSection", .presentations = &.{ .foldout, .@"inline" } },
     .scene_toolbar = .{ .id = "scene.toolbar", .title = "Photo Mode: toolbar", .help = "Buttons on Photo Mode's toolbar, like a clean shot.", .presentations = &.{.@"inline"} },
+    .hub = .{ .id = "hub", .title = "Hub", .help = "Tiles on the overlay's bar, after Wraith's own, like one opening a window of the plugin's. A window's `icon` gives it one.", .trait = "Wraith.HubButton", .presentations = &.{.@"inline"} },
     .scene_inspector = .{ .id = "scene.inspector", .title = "Photo Mode: inspector", .help = "Shown in Photo Mode for the picked entity, by the kind of component it has, like `camera`. The target's id is the entity's.", .presentations = &.{ .foldout, .@"inline" }, .kinds = true, .known_kinds = &scene_kinds },
 });
 
@@ -101,6 +103,10 @@ pub const Draw = union(enum) {
     panel: W.WorkbenchPanel.Draw,
     /// A Workbench tab's object, whose `draw` takes the target's `name` as its id
     tab: W.WorkbenchTab,
+    /// A plugin's tile on the hub
+    hub: W.HubButton,
+    /// A tile on the hub toggling this, like a plugin window's `open`, atomically
+    toggle: *bool,
     native: Native,
     /// Nothing of its own, like a node that only holds others
     none,
@@ -238,7 +244,8 @@ pub const Entry = struct {
             .photo => |d| d.release(),
             .panel => |d| d.release(),
             .tab => |t| t.release(),
-            .native, .none => {},
+            .hub => |h| h.release(),
+            .toggle, .native, .none => {},
         }
         // Last, since a waiting `free` destroys it once it's seen
         self.finished.store(true, .release);
@@ -351,7 +358,8 @@ fn releaseDraw(d: Draw) void {
         .photo => |f| f.release(),
         .panel => |f| f.release(),
         .tab => |t| t.release(),
-        .native, .none => {},
+        .hub => |h| h.release(),
+        .toggle, .native, .none => {},
     }
 }
 
@@ -521,7 +529,7 @@ pub fn draw(e: *Entry, target: Target) void {
     if (e.stopped()) return;
     e.drawn = true;
     switch (e.draw) {
-        .none => {},
+        .none, .hub, .toggle => {},
         .native => |n| n.func(n.ctx, target),
         .settings, .photo, .panel, .tab => {
             var call: Call = .{ .entry = e, .target = target };
@@ -557,8 +565,56 @@ const Call = struct {
             .photo => |d| d.draw(.{ .kind = self.target.kind, .id = self.target.id, .parent = self.target.parent, .name = self.target.name }),
             .panel => |d| d.invoke(.{}),
             .tab => |t| t.draw(self.target.name),
-            .native, .none => {},
+            .hub, .toggle, .native, .none => {},
         }
+    }
+};
+
+/// A hub tile's: whether it's lit. Only what `take` gave. Render thread.
+pub fn hubOpen(e: *Entry) bool {
+    if (e.stopped()) return false;
+    e.drawn = true;
+    return switch (e.draw) {
+        .toggle => |open| @atomicLoad(bool, open, .acquire),
+        .hub => blk: {
+            var call: HubCall = .{ .entry = e };
+            runHub(e, &call, HubCall.isOpen);
+            break :blk call.lit;
+        },
+        else => false,
+    };
+}
+
+/// A hub tile's, clicked. Only what `take` gave. Render thread.
+pub fn hubClick(e: *Entry) void {
+    if (e.stopped()) return;
+    switch (e.draw) {
+        .toggle => |open| @atomicStore(bool, open, !@atomicLoad(bool, open, .acquire), .release),
+        .hub => {
+            var call: HubCall = .{ .entry = e };
+            runHub(e, &call, HubCall.click);
+        },
+        else => {},
+    }
+}
+
+/// Not drawing, so not scoped like a draw. The object's calls enter its plugin themselves.
+fn runHub(_: *Entry, call: *HubCall, func: *const fn (?*anyopaque) callconv(.c) void) void {
+    func(call);
+}
+
+const HubCall = struct {
+    entry: *Entry,
+    lit: bool = false,
+
+    fn isOpen(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *HubCall = @ptrCast(@alignCast(ctx.?));
+        self.lit = self.entry.draw.hub.isOpen();
+    }
+
+    fn click(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *HubCall = @ptrCast(@alignCast(ctx.?));
+        self.entry.draw.hub.click();
     }
 };
 

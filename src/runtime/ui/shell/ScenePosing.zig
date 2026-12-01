@@ -7,7 +7,7 @@ const std = @import("std");
 const ui = @import("wraith_ui");
 const math = @import("tuft_math");
 
-const icons = @import("../icons.zig");
+const icons = @import("wraith_ui").icons;
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Posing = @import("../../posing/Posing.zig");

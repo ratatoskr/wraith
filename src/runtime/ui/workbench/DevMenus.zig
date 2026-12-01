@@ -4,6 +4,7 @@ const DevMenus = @This();
 
 const std = @import("std");
 
+const sys = @import("tuft_sys");
 const ui = @import("wraith_ui");
 
 show_demo: bool = false,
@@ -27,7 +28,8 @@ pub fn drawMenus(self: *DevMenus) void {
 
     if (ui.menu("Danger")) |menu| {
         defer menu.end();
-        if (ui.menuItem("Abort", .{})) std.process.abort();
+        // Ends it on the spot, running no one's shutdown code, like the crash window's
+        if (ui.menuItem("Abort", .{})) _ = sys.win.TerminateProcess(sys.win.GetCurrentProcess(), 3);
         if (ui.menuItem("Trigger Panic", .{})) @panic("Triggered panic from the workbench");
         if (ui.menuItem("Trigger Breakpoint", .{})) @breakpoint();
     }

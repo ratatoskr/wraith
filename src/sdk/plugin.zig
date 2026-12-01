@@ -6,6 +6,7 @@ const core = @import("wraith_core");
 const ui = @import("wraith_ui");
 
 const api = @import("wraith_api");
+const rt = @import("salamander_runtime");
 const Owner = @import("Owner.zig");
 const sdk_log = @import("log.zig");
 const overlay = @import("overlay.zig");
@@ -68,39 +69,47 @@ pub const Context = struct {
         self.owner.root.ui().onOpenSettings(.init(opened, Open.open));
     }
 
-    /// A toggle under the plugin's overlay bar button, synced with `opened`. The latest change wins.
-    pub fn menuItem(self: *Context, label: []const u8, opened: *bool) !void {
-        const Item = struct {
-            object: api.wraith.MenuItem,
+    /// A tile on the overlay's bar that toggles `opened`, lit while it's set, like a window's `open`.
+    /// `icon` is a Lucide icon's name, like "user" (see lucide.dev/icons). `opened` must not move.
+    pub fn hubButton(self: *Context, title: []const u8, icon: []const u8, opened: *bool) !void {
+        const W = api.wraith;
+        const Button = struct {
+            title: []u8,
+            icon: []u8,
             open: *bool,
-            seen: bool = false,
             allocator: std.mem.Allocator,
 
-            fn free(item: *@This()) void {
-                item.allocator.destroy(item);
+            pub fn describe(b: *@This()) W.HubButton.Info {
+                return .{ .title = b.title, .icon = b.icon };
             }
 
-            fn sync(item: *@This()) void {
-                const now = item.object.isOpen();
-                if (now != item.seen) {
-                    item.open.* = now;
-                    item.seen = now;
-                } else if (item.open.* != item.seen) {
-                    item.object.setOpen(item.open.*);
-                    item.seen = item.open.*;
-                }
+            pub fn isOpen(b: *@This()) bool {
+                return b.open.*;
+            }
+
+            pub fn click(b: *@This()) void {
+                b.open.* = !b.open.*;
+            }
+
+            fn free(b: *@This()) void {
+                b.allocator.free(b.title);
+                b.allocator.free(b.icon);
+                b.allocator.destroy(b);
             }
         };
-        const object = self.owner.root.ui().addMenuItem(label);
-        if (object.table == null) return error.OwnerGone;
-        const item = try self.allocator.create(Item);
-        item.* = .{ .object = object, .open = opened, .allocator = self.allocator };
+        const b = try self.allocator.create(Button);
+        errdefer self.allocator.destroy(b);
+        const owned_title = try self.allocator.dupe(u8, title);
+        errdefer self.allocator.free(owned_title);
+        const owned_icon = try self.allocator.dupe(u8, icon);
+        errdefer self.allocator.free(owned_icon);
+        b.* = .{ .title = owned_title, .icon = owned_icon, .open = opened, .allocator = self.allocator };
         // Freed with the plugin's configs, once its frames have stopped
-        self.configs.add(item, Item.free) catch |err| {
-            self.allocator.destroy(item);
+        self.configs.add(b, Button.free) catch |err| {
+            b.free();
             return err;
         };
-        _ = try self.onDraw(item, Item.sync);
+        _ = self.owner.root.ui().contributeTo("hub", .of(W.HubButton.init(b, rt.implement(W.HubButton, Button)))) catch return error.Failed;
     }
 
     /// `T` needs defaults on every field.

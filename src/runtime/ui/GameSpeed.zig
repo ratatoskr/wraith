@@ -9,7 +9,7 @@ const core = @import("wraith_core");
 const ui = @import("wraith_ui");
 
 const game_area = @import("../host/game_area.zig");
-const icons = @import("icons.zig");
+const icons = @import("wraith_ui").icons;
 
 const log = core.log.scoped(.wraith_ui);
 

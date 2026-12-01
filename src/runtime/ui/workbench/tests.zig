@@ -78,7 +78,7 @@ test "fonts and themes" {
     // Every font has the icons merged in, and still its own letters
     const fonts = c.ImGui_GetIO().*.Fonts.*.Fonts;
     try testing.expectEqual(3, fonts.Size);
-    const icons = @import("../icons.zig");
+    const icons = @import("wraith_ui").icons;
     for (fonts.Data[0..@intCast(fonts.Size)]) |font| {
         try testing.expect(c.ImFont_IsGlyphInFont(font, 'A'));
         // Lucide's are square. Inter's narrower letters at some of the same codepoints mustn't win

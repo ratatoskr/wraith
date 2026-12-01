@@ -427,16 +427,14 @@ const tests = struct {
                 \\// Outside a frame it does nothing
                 \\if (imgui.Begin("Early", null, 0) !== false) throw new Error("drew outside a frame");
                 \\if (ui.windowDrawList() !== null) throw new Error("a draw list outside a frame");
-                \\const item = ui.addMenuItem("Stats");
-                \\item.setOpen(true);
-                \\const settings = ui.addMenuItem("Settings");
-                \\ui.onOpenSettings(() => settings.setOpen(true));
+                \\const item = { open: true };
+                \\ui.onOpenSettings(() => { item.open = true; });
                 \\const open = { value: true };
                 \\const speed = { value: 1.5 };
                 \\let name = "bob";
                 \\let toasted = false;
                 \\threads.onDraw(() => {
-                \\    if (!item.isOpen()) return;
+                \\    if (!item.open) return;
                 \\    if (imgui.Begin("Stats", open, 0)) {
                 \\        imgui.TextUnformatted("hello");
                 \\        imgui.SliderFloat("speed", speed, 0, 10);
@@ -484,28 +482,18 @@ const tests = struct {
         try testing.expect(std.mem.indexOf(u8, layout, "Early") == null);
         try testing.expectEqual(1, rig.overlay.host.toasts.count());
 
-        // The Mods window's Settings button, and items under the plugin's own button on the bar
+        // The Mods window's Settings button
         const ui_area = @import("ui_area.zig");
-        const MenuItems = @import("../ui/MenuItems.zig");
         try testing.expect(ui_area.hasSettings("imgui_js") and ui_area.hasSettings("imgui_lua"));
         try testing.expect(!ui_area.hasSettings("nobody"));
         try testing.expect(ui_area.openSettings("imgui_js"));
         try testing.expect(ui_area.openSettings("imgui_lua"));
-        {
-            const items = MenuItems.read();
-            defer items.end();
-            const found = for (items.entries) |e| {
-                if (std.mem.eql(u8, e.item.label, "Settings")) break e.item;
-            } else return error.TestUnexpectedResult;
-            try testing.expect(found.open.*);
-            try testing.expectEqualStrings("imgui_js", found.menu);
-        }
         try (try loader.unload("imgui_js")).wait();
         try testing.expect(!ui_area.hasSettings("imgui_js"));
         try testing.expect(!ui_area.openSettings("imgui_js"));
     }
 
-    test "script plugins' windows open from their menu entry and Settings, and draw till removed" {
+    test "script plugins' windows open from their hub tile and Settings, and draw till removed" {
         var rig: @import("../testing/Rig.zig") = undefined;
         try rig.init(.{});
         defer rig.deinit();
@@ -523,9 +511,16 @@ const tests = struct {
             .{
                 "window_js", "js", "main.js",
                 \\import { Wraith } from "wraith";
+                \\import { implement } from "salamander";
                 \\const imgui = Wraith.imgui(), ui = Wraith.ui();
                 \\let draws = 0;
-                \\const w = ui.addWindow({ title: "Stats", menu: "Stats", settings: true }, () => {
+                \\let lit = false;
+                \\ui.contributeTo("hub", implement("Wraith.HubButton", {
+                \\  describe() { return { id: "own", title: "Own", icon: "" }; },
+                \\  isOpen() { return lit; },
+                \\  click() { lit = !lit; },
+                \\}));
+                \\const w = ui.addWindow({ title: "Stats", icon: "\u{e19f}", settings: true }, () => {
                 \\    draws++;
                 \\    imgui.TextUnformatted("hi");
                 \\    ui.toast({ style: "info", title: "", text: "drew", seconds: 0 });
@@ -560,27 +555,34 @@ const tests = struct {
         for (0..2) |_| rig.present();
         try testing.expectEqual(0, toasts.count());
         const ui_area = @import("ui_area.zig");
-        const MenuItems = @import("../ui/MenuItems.zig");
         try testing.expect(ui_area.openSettings("window_js"));
         rig.present();
         try testing.expectEqual(1, toasts.count());
+        const slots = host.slots;
         {
-            // Its menu entry shares its open flag
-            const items = MenuItems.read();
-            defer items.end();
-            const found = for (items.entries) |e| {
-                if (std.mem.eql(u8, e.item.label, "Stats")) break e.item;
-            } else return error.TestUnexpectedResult;
-            try testing.expect(found.open.*);
-            try testing.expectEqualStrings("window_js", found.menu);
+            // Its hub tile shares its open flag, beside the plugin's own tile
+            var held = slots.take(.hub);
+            defer held.end();
+            var stats: ?*slots.Entry = null;
+            var own: ?*slots.Entry = null;
+            for (held.items()) |e| {
+                if (std.mem.eql(u8, e.title, "Stats")) stats = e;
+                if (std.mem.eql(u8, e.title, "Own")) own = e;
+            }
+            try testing.expect(slots.hubOpen(stats orelse return error.TestUnexpectedResult));
+            try testing.expectEqualStrings("\u{e19f}", stats.?.icon);
+            const button = own orelse return error.TestUnexpectedResult;
+            try testing.expect(!slots.hubOpen(button));
+            slots.hubClick(button);
+            try testing.expect(slots.hubOpen(button));
         }
-        // Removed from inside its second draw
+        // Removed from inside its second draw, and its tile with it
         for (0..3) |_| rig.present();
         try testing.expectEqual(2, toasts.count());
         {
-            const items = MenuItems.read();
-            defer items.end();
-            for (items.entries) |e| try testing.expect(!std.mem.eql(u8, e.item.label, "Stats"));
+            var held = slots.take(.hub);
+            defer held.end();
+            for (held.items()) |e| try testing.expect(!std.mem.eql(u8, e.title, "Stats"));
         }
         const layout = std.mem.span(@as([*:0]const u8, @ptrCast(c.ImGui_SaveIniSettingsToMemory(null))));
         try testing.expect(std.mem.indexOf(u8, layout, "[Window][wraith/window_js/Stats]") != null);

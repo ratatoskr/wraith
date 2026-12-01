@@ -14,7 +14,6 @@ const wraith = @import("wraith.zig");
 const threads = @import("threads.zig");
 const imgui = @import("../ui/imgui.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
-const MenuItems = @import("../ui/MenuItems.zig");
 const Gizmos = @import("../ui/Gizmos.zig");
 const StructEditor = @import("../ui/StructEditor.zig");
 const struct_tweaks = @import("struct_tweaks.zig");
@@ -23,7 +22,6 @@ const c = imgui.c;
 const sal = api.salamander;
 const W = api.wraith;
 pub const Ui = W.Ui;
-pub const MenuItem = W.MenuItem;
 pub const Window = W.Window;
 pub const Gizmo = W.Gizmo;
 pub const WorkbenchPanel = W.WorkbenchPanel;
@@ -48,7 +46,6 @@ pub const State = struct {
     /// The same, for its Workbench panels. Workbench thread.
     workbench_inputs: std.StringHashMapUnmanaged(*Input) = .empty,
     lock: sync.RwLock = .{},
-    menus: std.ArrayList(*Menu) = .empty,
     gizmos: std.ArrayList(*Gizmos.Gizmo) = .empty,
 
     pub fn deinit(self: *State, a: std.mem.Allocator) void {
@@ -63,13 +60,6 @@ pub const State = struct {
             }
             inputs.deinit(a);
         }
-        for (self.menus.items) |m| {
-            if (!m.removed) MenuItems.remove(&m.item);
-            a.free(m.label);
-            a.free(m.menu);
-            a.destroy(m);
-        }
-        self.menus.deinit(a);
     }
 };
 
@@ -78,15 +68,6 @@ const Input = struct {
     buf: []u8,
     /// Typed in last frame, so its edit stays.
     active: bool = false,
-};
-
-pub const Menu = struct {
-    loaded: *Loaded,
-    label: []u8,
-    menu: []u8,
-    open: bool = false,
-    removed: bool = false,
-    item: MenuItems.Item,
 };
 
 fn stateOf(loaded: *Loaded) ?*State {
@@ -246,37 +227,6 @@ pub const UiImpl = struct {
         return .init(w, t.window);
     }
 
-    pub fn addMenuItem(loaded: *Loaded, label: []const u8) sal.Object(MenuItem) {
-        const t = wraith.tablesOf(loaded) orelse return .{};
-        const m = gpa.create(Menu) catch return .{};
-        const copy = gpa.dupe(u8, label) catch {
-            gpa.destroy(m);
-            return .{};
-        };
-        const menu = gpa.dupe(u8, loaded.displayName()) catch {
-            gpa.free(copy);
-            gpa.destroy(m);
-            return .{};
-        };
-        m.* = .{ .loaded = loaded, .label = copy, .menu = menu, .item = undefined };
-        m.item = .{ .label = copy, .menu = menu, .open = &m.open };
-        {
-            t.ui.lock.lock();
-            defer t.ui.lock.unlock();
-            t.ui.menus.append(gpa, m) catch {
-                gpa.free(copy);
-                gpa.free(menu);
-                gpa.destroy(m);
-                return .{};
-            };
-        }
-        MenuItems.add(&loaded.owner, &m.item) catch {
-            m.removed = true;
-            return .{};
-        };
-        return .init(m, t.menu_item);
-    }
-
     pub fn onOpenSettings(loaded: *Loaded, open: W.Ui.OpenSettings) void {
         const held = settings_handlers.lease(&loaded.owner) orelse return open.release();
         defer held.end();
@@ -344,6 +294,18 @@ pub const UiImpl = struct {
         }
         switch (slot) {
             .workbench => return UiImpl.addWorkbenchTab(loaded, obj.as(W.WorkbenchTab)),
+            .hub => {
+                const button = sal.host().adapt(W.HubButton, obj);
+                const info = button.describe();
+                const e = try host.slots.add(loaded, .{
+                    .slot = .hub,
+                    .id = info.id,
+                    .title = info.title,
+                    .icon = info.icon,
+                    .order = info.order,
+                }, .{ .hub = button });
+                return .init(e, t.contribution);
+            },
             .settings => {
                 const section = sal.host().adapt(W.SettingsSection, obj);
                 const info = section.describe();
@@ -488,21 +450,6 @@ pub fn hasSettings(name: []const u8) bool {
 pub fn openSettings(name: []const u8) bool {
     return settings_handlers.callAny(name, isPlugin, SettingsHandler.call);
 }
-
-pub const MenuItemImpl = struct {
-    pub fn isOpen(m: *Menu) bool {
-        return @atomicLoad(bool, &m.open, .acquire);
-    }
-
-    pub fn setOpen(m: *Menu, open: bool) void {
-        @atomicStore(bool, &m.open, open, .release);
-    }
-
-    pub fn remove(m: *Menu) void {
-        if (@atomicRmw(bool, &m.removed, .Xchg, true, .acq_rel)) return;
-        MenuItems.remove(&m.item);
-    }
-};
 
 /// Freed with the plugin, so a removed one's still safe to call.
 pub const GizmoImpl = struct {

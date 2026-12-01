@@ -88,7 +88,12 @@ fn draw(self: *Window) void {
     }
     ui.tooltip("Stop it in the debugger, with the game frozen. From there it can try again, skip what crashed, or still crash", .{});
     ui.sameLine();
-    if (ui.button("Close the game")) self.picked.store(&crash_choice, .release);
+    if (ui.button("Continue")) self.picked.store(&crash_choice, .release);
+    ui.tooltip("Hand it back to the game, which most likely still crashes or closes", .{});
+    ui.sameLine();
+    // Ends it on the spot, without the game's or anyone's shutdown code, which a crash can leave stuck
+    if (ui.button("Abort")) _ = sys.win.TerminateProcess(sys.win.GetCurrentProcess(), 3);
+    ui.tooltip("End the game right now, running nothing else", .{});
     ui.separator();
 
     if (ui.child("report", .{ 0, 0 }, .{ .border = true, .horizontal_scrollbar = true })) |region| {

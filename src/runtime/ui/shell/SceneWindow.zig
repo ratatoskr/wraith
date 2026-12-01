@@ -7,7 +7,7 @@ const std = @import("std");
 const core = @import("wraith_core");
 const ui = @import("wraith_ui");
 
-const icons = @import("../icons.zig");
+const icons = @import("wraith_ui").icons;
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Loaded = @import("../../PluginLoader.zig").Loaded;

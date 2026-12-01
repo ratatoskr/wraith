@@ -14,7 +14,7 @@ const Gizmos = @import("../Gizmos.zig");
 
 const Registry = @import("../../settings/Registry.zig");
 const Settings = @import("../../Settings.zig");
-const icons = @import("../icons.zig");
+const icons = @import("wraith_ui").icons;
 const toolButton = @import("buttons.zig").toolButton;
 const Selection = @import("Selection.zig");
 const ScenePosing = @import("ScenePosing.zig");

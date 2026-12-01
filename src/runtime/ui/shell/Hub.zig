@@ -7,7 +7,7 @@ const std = @import("std");
 
 const ui = @import("wraith_ui");
 
-const MenuItems = @import("../MenuItems.zig");
+const slots = @import("../../host/root.zig").slots;
 const icons = @import("../fonts.zig").icons;
 const Dim = @import("Dim.zig");
 const UiHold = @import("UiHold.zig");
@@ -181,7 +181,7 @@ fn drawBar(self: *Hub, shell: *Shell, fade: f32) void {
             ui.tooltip("{s}", .{b.label});
         };
     }
-    const plugins = self.pluginButtons(shell, shell.frame.allocator());
+    const plugins = self.slotButtons(shell.frame.allocator());
     divider();
     if (tile("workbench", icons.square_terminal, shell.workbench.isOpen(), 0)) shell.toggleWorkbench();
     var key_buf: [64]u8 = undefined;
@@ -226,7 +226,7 @@ fn tile(id: [:0]const u8, icon: []const u8, lit: bool, count: usize) bool {
     return clicked;
 }
 
-/// A plugin's tile, its first letter, since plugins have no icons yet.
+/// A tile showing the first letter of `name`, for one without an icon.
 fn letterTile(id: [:0]const u8, name: []const u8, lit: bool) bool {
     var buf: [4]u8 = undefined;
     const first = if (name.len > 0) std.ascii.toUpper(name[0]) else '?';
@@ -257,84 +257,25 @@ fn divider() void {
     ui.sameLine();
 }
 
-/// A button per plugin with menu items. One item and no settings opens straight away, else a list.
-/// The tiles in draw order, in `a`.
-fn pluginButtons(self: *Hub, shell: *Shell, a: std.mem.Allocator) []Tile {
-    // Asked first, since a plugin going away waits on `MenuItems`. Copied whole, so long names still match
-    const Plugin = struct { name: []const u8, title: []const u8, settings: bool = false };
-    var plugins: std.ArrayList(Plugin) = .empty;
-    {
-        const items = MenuItems.read();
-        defer items.end();
-        for (items.entries, 0..) |e, i| {
-            if (firstSeen(items.entries, i) != i) continue;
-            const name = a.dupe(u8, e.owner.name) catch break;
-            const title = a.dupe(u8, if (e.item.menu.len > 0) e.item.menu else e.owner.name) catch break;
-            plugins.append(a, .{ .name = name, .title = title }) catch break;
-        }
-    }
-    for (plugins.items) |*p| p.settings = shell.pluginHasSettings(p.name, p.title);
-
-    var settings_for: ?usize = null;
+/// The `hub` slot's tiles, plugins' own and their windows', after Wraith's. In draw order, in `a`.
+fn slotButtons(self: *Hub, a: std.mem.Allocator) []Tile {
+    var held = slots.take(.hub);
+    defer held.end();
+    const items = held.items();
     var tiles: std.ArrayList(Tile) = .empty;
-    {
-        const items = MenuItems.read();
-        defer items.end();
-        const all = items.entries;
-        for (all, 0..) |e, i| {
-            if (firstSeen(all, i) != i) continue;
-            tiles.append(a, .{ .id = tileId("plugin", e.owner.name), .index = i }) catch break;
-        }
-        self.order.arrange(Tile, tiles.items, Flat{});
-        for (tiles.items, 0..) |t, k| {
-            const i = t.index;
-            const e = all[i];
-            const plugin = for (plugins.items, 0..) |p, at| {
-                if (std.mem.eql(u8, p.name, e.owner.name)) break at;
-            } else null;
-            const with_settings = if (plugin) |at| plugins.items[at].settings else false;
-            if (k == 0) divider() else ui.sameLine();
-            const scope = ui.id(e.owner);
-            defer scope.end();
-            const name = if (e.item.menu.len > 0) e.item.menu else e.owner.name;
-            var count: usize = 0;
-            var any_open = false;
-            for (all[i..]) |item| if (item.owner == e.owner) {
-                count += 1;
-                if (item.item.open.*) any_open = true;
-            };
-            const it: ui.Reorder.Item = .{ .id = t.id, .parent = plugins_group, .label = name };
-            if (count == 1 and !with_settings) {
-                if (letterTile("##plugin", name, e.item.open.*)) e.item.open.* = !e.item.open.*;
-                self.reorder.item(it);
-                ui.tooltip("{s}", .{name});
-                continue;
-            }
-            if (letterTile("##plugin", name, any_open)) ui.openPopup("##items");
-            self.reorder.item(it);
-            ui.tooltip("{s}", .{name});
-            const list = ui.popup("##items") orelse continue;
-            defer list.end();
-            for (all[i..]) |item| {
-                if (item.owner != e.owner) continue;
-                const item_scope = ui.id(item.item);
-                defer item_scope.end();
-                const item_label = a.dupeSentinel(u8, item.item.label, 0) catch continue;
-                _ = ui.menuItem(item_label, .{ .checked = item.item.open });
-            }
-            if (with_settings) {
-                ui.separator();
-                if (ui.menuItem(icons.settings ++ "  Settings", .{})) settings_for = plugin;
-            }
-        }
+    var key_buf: [192]u8 = undefined;
+    for (items, 0..) |e, i| tiles.append(a, .{ .id = tileId("slot", e.key(&key_buf)), .index = i }) catch break;
+    self.order.arrange(Tile, tiles.items, Flat{});
+    for (tiles.items, 0..) |t, k| {
+        const e = items[t.index];
+        if (k == 0) divider() else ui.sameLine();
+        const scope = ui.id(e.label);
+        defer scope.end();
+        const lit = slots.hubOpen(e);
+        const clicked = if (e.icon.len > 0) tile("##slot", ui.iconOf(e.icon), lit, 0) else letterTile("##slot", e.title, lit);
+        if (clicked) slots.hubClick(e);
+        self.reorder.item(.{ .id = t.id, .parent = plugins_group, .label = e.title });
+        ui.tooltip("{s}", .{e.title});
     }
-    // Outside `MenuItems`, since it calls into the plugin
-    if (settings_for) |at| shell.openPluginSettings(plugins.items[at].name, plugins.items[at].title);
     return tiles.items;
-}
-
-/// Where the owner of `all[i]` first shows up.
-fn firstSeen(all: []const MenuItems.Entry, i: usize) usize {
-    for (all[0..i], 0..) |before, j| if (before.owner == all[i].owner) return j;
-    return i;
 }

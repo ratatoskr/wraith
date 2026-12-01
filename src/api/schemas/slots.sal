@@ -139,6 +139,29 @@ trait ScenePart {
     void draw(Slot.Target target);
 }
 
+namespace HubButton {
+    struct Info {
+        // Unique for the plugin on the hub, which remembers where it was dragged by it. Can be empty
+        string id;
+        // Its tooltip. Defaults to the plugin's name
+        string title;
+        // A Lucide icon's name, like "user" (see lucide.dev/icons), or its glyph from Wraith's icon
+        // font. Empty shows the title's first letter
+        string icon;
+        // Lower comes first, after Wraith's own tiles
+        i32 order;
+    }
+}
+
+// A tile on the overlay's bar, after Wraith's own: `Ui.contributeTo("hub", button)`. Render thread.
+trait HubButton {
+    // Asked once, as it's added
+    HubButton.Info describe();
+    // Lit with a dot under it, like an open window's
+    bool isOpen();
+    void click();
+}
+
 // A slot a plugin defined with `Ui.defineSlot`, for other plugins to add objects of its trait to.
 trait Slot {
     // What's in it now, in the order added, each an object of its trait. Kept till the next call; one

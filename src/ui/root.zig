@@ -7,7 +7,37 @@ const tuft_ui = @import("tuft_ui");
 pub const WindowSystem = @import("WindowSystem.zig");
 pub const Window = WindowSystem.Window;
 pub const Clip = @import("Clip.zig");
-/// A searchable dropdown that Shift+click types a value into.
+/// Lucide's icons, in Wraith's fonts, like `icons.user ++ "  Party"`.
+pub const icons = @import("icons.zig");
+
+/// A Lucide icon's glyph by its name, like "user" or "arrow-up", else `given` as it is, for a glyph.
+pub fn iconOf(given: []const u8) []const u8 {
+    const map = comptime blk: {
+        @setEvalBranchQuota(2_000_000);
+        const decls = std.meta.declarations(icons);
+        var kvs: [decls.len]struct { []const u8, []const u8 } = undefined;
+        var n: usize = 0;
+        for (decls) |name| {
+            const value = @field(icons, name);
+            if (@TypeOf(value) != *const [3:0]u8) continue;
+            kvs[n] = .{ name, value };
+            n += 1;
+        }
+        break :blk std.StaticStringMap([]const u8).initComptime(kvs[0..n]);
+    };
+    var buf: [64]u8 = undefined;
+    if (given.len > buf.len) return given;
+    const name = buf[0..given.len];
+    for (name, given) |*o, ch| o.* = if (ch == '-') '_' else ch;
+    return map.get(name) orelse given;
+}
+
+test iconOf {
+    try std.testing.expectEqualStrings(icons.user, iconOf("user"));
+    try std.testing.expectEqualStrings(icons.arrow_up, iconOf("arrow-up"));
+    try std.testing.expectEqualStrings(icons.user, iconOf(icons.user));
+}
+/// A searchable dropdown that Ctrl+click types a value into.
 pub const choose = @import("choose.zig").choose;
 pub const choiceText = @import("choose.zig").choiceText;
 /// What copying is on unless it's been changed, in the Workbench's views and plugins' panels.

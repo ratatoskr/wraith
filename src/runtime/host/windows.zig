@@ -12,7 +12,6 @@ const host = @import("root.zig");
 const frame = @import("frame.zig");
 const ui_area = @import("ui_area.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
-const MenuItems = @import("../ui/MenuItems.zig");
 
 const W = api.wraith;
 const gpa = core.heap.main;
@@ -21,10 +20,8 @@ pub const Window = struct {
     loaded: *Loaded,
     /// Its ImGui name, unique across plugins
     label: [:0]u8,
-    menu_label: []u8,
-    menu_under: []u8,
-    item: MenuItems.Item = undefined,
-    in_menu: bool = false,
+    /// Its tile on the hub, from its `icon`
+    tile: ?*host.slots.Entry = null,
     size: ?ui.Vec2,
     min_size: ?ui.Vec2,
     max_size: ?ui.Vec2,
@@ -33,7 +30,7 @@ pub const Window = struct {
     close_on_escape: bool,
     draw: W.Window.Draw,
     subscription: ?frame.Subscription = null,
-    /// Shared with its menu entry. Any thread, atomically.
+    /// Shared with its hub tile. Any thread, atomically.
     open: bool = false,
     raise: Atomic(bool) = .init(false),
     unsaved: Atomic(bool) = .init(false),
@@ -62,7 +59,7 @@ pub const Window = struct {
     /// No more draws. Waits for one under way on another thread, but not its own.
     pub fn stop(self: *Window) void {
         if (self.stopped.swap(true, .acq_rel)) return;
-        if (self.in_menu) MenuItems.remove(&self.item);
+        if (self.tile) |t| t.remove();
         if (self.subscription) |s| s.unsubscribe();
         if (drawing == self) {
             self.release_after = true;
@@ -74,8 +71,6 @@ pub const Window = struct {
     pub fn free(self: *Window) void {
         self.stop();
         gpa.free(self.label);
-        gpa.free(self.menu_label);
-        gpa.free(self.menu_under);
         gpa.destroy(self);
     }
 
@@ -164,13 +159,17 @@ pub fn add(loaded: *Loaded, options: W.Window.Options, draw: W.Window.Draw) ?*Wi
         return null;
     };
     // Owned frees it with the plugin from here on, so failing just stops it
-    if (options.menu.len > 0) {
-        w.item = .{ .label = w.menu_label, .menu = w.menu_under, .open = &w.open };
-        MenuItems.add(&loaded.owner, &w.item) catch {
+    if (options.icon.len > 0) {
+        const title = w.label[0 .. std.mem.indexOf(u8, w.label, "###") orelse w.label.len];
+        // Its identity, as a slot id takes it
+        var id_buf: [64]u8 = undefined;
+        const identity = w.label[if (std.mem.lastIndexOfScalar(u8, w.label, '/')) |at| at + 1 else 0..];
+        const id = id_buf[0..@min(identity.len, id_buf.len)];
+        for (id, identity[0..id.len]) |*o, ch| o.* = if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '.') ch else '_';
+        w.tile = host.slots.add(loaded, .{ .slot = .hub, .id = id, .title = title, .icon = options.icon }, .{ .toggle = &w.open }) catch {
             w.stop();
             return null;
         };
-        w.in_menu = true;
     }
     if (options.settings) ui_area.UiImpl.onOpenSettings(loaded, .init(w, Window.openFromSettings));
     return w;
@@ -185,14 +184,9 @@ fn make(loaded: *Loaded, options: W.Window.Options, draw: W.Window.Draw) !*Windo
     const title = name[0 .. std.mem.indexOf(u8, name, "##") orelse name.len];
     const label = try std.fmt.allocPrintSentinel(gpa, "{s}###wraith/{s}/{s}", .{ title, loaded.name, identity }, 0);
     errdefer gpa.free(label);
-    const menu_label = try gpa.dupe(u8, options.menu);
-    errdefer gpa.free(menu_label);
-    const menu_under = try gpa.dupe(u8, loaded.displayName());
     w.* = .{
         .loaded = loaded,
         .label = label,
-        .menu_label = menu_label,
-        .menu_under = menu_under,
         .size = sizeOf(options.size),
         .min_size = sizeOf(options.min_size),
         .max_size = sizeOf(options.max_size),
