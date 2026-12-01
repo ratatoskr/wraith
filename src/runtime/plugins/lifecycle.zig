@@ -390,7 +390,7 @@ fn instantiate(loader: *PluginLoader, known: *Known, runner: Loaded.Runner) !*Lo
     const manifest = try Manifest.read(allocator, loader.io, copy_dir) orelse return error.NoManifest;
     errdefer manifest.deinit();
 
-    const schemas = try loadSchemas(loader, known, copy_dir);
+    const schemas = try loadSchemas(loader, known, copy_dir, manifest.value.gameHere(loader.here()));
     errdefer if (schemas) |s| s.destroy();
 
     const loaded = try allocator.create(Loaded);
@@ -406,6 +406,8 @@ fn instantiate(loader: *PluginLoader, known: *Known, runner: Loaded.Runner) !*Lo
         .allocator = allocator,
         .schemas = schemas,
     };
+    // Before its tweaks are listed, which are only this game's
+    loaded.game = loaded.manifest.value.gameHere(loader.here());
     host.shared_schemas.publish(loaded);
     // Before it starts, since that's when it asks for things
     loaded.load_order = next_load_order;
@@ -440,11 +442,16 @@ fn dependencies(loader: *PluginLoader, known: *Known, out: *std.ArrayList(*Loade
 }
 
 /// Wraith's schemas, its own and its dependencies'.
-fn loadSchemas(loader: *PluginLoader, known: *Known, dir: []const u8) !?*host.schemas.Schemas {
+/// Its and its dependencies' families have just the game each is in, `game` for its own.
+fn loadSchemas(loader: *PluginLoader, known: *Known, dir: []const u8, game: ?*const core.manifest.Game) !?*host.schemas.Schemas {
     var depends: std.ArrayList(*Loaded) = .empty;
     defer depends.deinit(loader.allocator);
     try dependencies(loader, known, &depends);
-    return host.schemas.load(loader.io, known.name, dir, depends.items) catch |err| {
+    var games: std.ArrayList(host.schemas.PluginGame) = .empty;
+    defer games.deinit(loader.allocator);
+    if (game) |g| if (g.schema) |s| try games.append(loader.allocator, .{ .plugin = known.name, .game = s });
+    for (depends.items) |d| if (d.game) |g| if (g.schema) |s| try games.append(loader.allocator, .{ .plugin = d.name, .game = s });
+    return host.schemas.load(loader.io, known.name, dir, depends.items, games.items) catch |err| {
         log.err("Plugin {s}'s schemas can't be used: {t}", .{ known.name, err });
         return err;
     };
@@ -463,7 +470,6 @@ fn startKind(loader: *PluginLoader, known: *Known, loaded: *Loaded) anyerror!voi
     defer services.deinit(loader.allocator);
     for (depends.items) |d| try services.appendSlice(loader.allocator, d.services.items);
 
-    loaded.game = loaded.manifest.value.gameHere(loader.here());
     const guest: host.wraith.Guest = .{
         .name = loaded.name,
         .dir = loaded.copy_dir,

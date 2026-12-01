@@ -25,6 +25,12 @@ const allocator = core.heap.main;
 pub const Area = api.wraith.Schema;
 pub const File = salamander_schema.File;
 
+/// The game a plugin's in, by its wraith.json `schema`, like `Kuro`. Its families keep only that game.
+pub const PluginGame = struct {
+    plugin: []const u8,
+    game: []const u8,
+};
+
 /// The biggest `.sal` a plugin can have.
 const max_file = 4 << 20;
 
@@ -49,21 +55,33 @@ pub const Schemas = struct {
     lock: sync.RwLock = .{},
     found: std.StringHashMapUnmanaged(usize) = .empty,
     typed: std.StringHashMapUnmanaged(Typed) = .empty,
+    /// What it was made for, to make it again with. In `arena`.
+    plugin_games: []const PluginGame = &.{},
 
     pub fn schema(self: *const Schemas) SalSchema {
         return self.parsed.schema;
     }
 
-    /// Takes `text` and `files` if it works. What's wrong goes in `diag`.
-    fn create(text: []u8, files: []File, diag: *SalSchema.Diagnostic) error{ OutOfMemory, InvalidSchema }!*Schemas {
+    /// Takes `text` and `files` if it works. A family declared in a plugin's files keeps just that plugin's
+    /// game in `games`, if it has one. What's wrong goes in `diag`.
+    fn create(text: []u8, files: []File, games: []const PluginGame, diag: *SalSchema.Diagnostic) error{ OutOfMemory, InvalidSchema }!*Schemas {
         var arena: std.heap.ArenaAllocator = .init(allocator);
         errdefer arena.deinit();
-        const options = try optionsFor(arena.allocator(), files);
+        const a = arena.allocator();
+        var options = try optionsFor(a, files);
         var parsed = try salamander_schema.parse(allocator, text, options, diag);
         errdefer parsed.deinit();
+        const keep = try keptGames(a, parsed, games);
+        if (keep.len > 0) {
+            parsed.deinit();
+            options.games = keep;
+            parsed = try salamander_schema.parse(allocator, text, options, diag);
+        }
         try checkAnnotations(parsed.schema, parsed.source, diag);
+        const owned = try a.alloc(PluginGame, games.len);
+        for (games, owned) |g, *o| o.* = .{ .plugin = try a.dupe(u8, g.plugin), .game = try a.dupe(u8, g.game) };
         const self = try allocator.create(Schemas);
-        self.* = .{ .text = text, .parsed = parsed, .files = files, .options = options, .arena = arena };
+        self.* = .{ .text = text, .parsed = parsed, .files = files, .options = options, .arena = arena, .plugin_games = owned };
         return self;
     }
 
@@ -209,6 +227,20 @@ pub const Schemas = struct {
     }
 };
 
+/// Each family's game to keep: the game of the plugin whose files declare it. In `arena`.
+fn keptGames(arena: std.mem.Allocator, parsed: salamander_schema.Parsed, games: []const PluginGame) error{OutOfMemory}![]const salamander_schema.KeepGame {
+    var keep: std.ArrayList(salamander_schema.KeepGame) = .empty;
+    for (parsed.schema.families) |f| {
+        const file = SalSchema.fileOf(parsed.source, f.at);
+        const slash = std.mem.indexOfScalar(u8, file, '/') orelse continue;
+        for (games) |g| if (std.mem.eql(u8, g.plugin, file[0..slash])) {
+            try keep.append(arena, .{ .family = try arena.dupe(u8, f.name), .game = try arena.dupe(u8, g.game) });
+            break;
+        };
+    }
+    return keep.items;
+}
+
 /// Each plugin's files in its namespace, and every file using them all with Wraith's, like its build.
 fn optionsFor(arena: std.mem.Allocator, files: []const File) error{OutOfMemory}!salamander_schema.Options {
     var o = api.sal_options;
@@ -230,7 +262,8 @@ fn optionsFor(arena: std.mem.Allocator, files: []const File) error{OutOfMemory}!
 }
 
 /// How a script parses bundle `text`, matching `Schemas`, with namespace `home` first. In `arena`.
-pub fn scriptOptions(arena: std.mem.Allocator, text: []const u8, home: []const u8) error{OutOfMemory}!salamander_schema.Options {
+/// `games` are the ones its `Schemas` kept, see `Schemas.options`.
+pub fn scriptOptions(arena: std.mem.Allocator, text: []const u8, home: []const u8, games: []const salamander_schema.KeepGame) error{OutOfMemory}!salamander_schema.Options {
     var files: std.ArrayList(File) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
@@ -241,6 +274,9 @@ pub fn scriptOptions(arena: std.mem.Allocator, text: []const u8, home: []const u
     }
     var o = try optionsFor(arena, files.items);
     o.namespace = try arena.dupe(u8, home);
+    const keep = try arena.alloc(salamander_schema.KeepGame, games.len);
+    for (games, keep) |g, *k| k.* = .{ .family = try arena.dupe(u8, g.family), .game = try arena.dupe(u8, g.game) };
+    o.games = keep;
     return o;
 }
 
@@ -432,7 +468,7 @@ pub fn wraithOnly() error{ OutOfMemory, InvalidSchema }!*Schemas {
     const text = try allocator.dupe(u8, api.wraith_sal);
     errdefer allocator.free(text);
     var diag: SalSchema.Diagnostic = .{};
-    const s = Schemas.create(text, &.{}, &diag) catch |err| {
+    const s = Schemas.create(text, &.{}, &.{}, &diag) catch |err| {
         if (err == error.InvalidSchema) log.err("{s}", .{diag.message()});
         return err;
     };
@@ -445,8 +481,9 @@ pub fn of(loaded: *Loaded) error{ OutOfMemory, InvalidSchema }!*Schemas {
     return loaded.schemas orelse wraithOnly();
 }
 
-/// Its `schemas` folder's files with its dependencies'. Null if there are none.
-pub fn load(io: std.Io, name: []const u8, dir: []const u8, depends: []const *Loaded) !?*Schemas {
+/// Its `schemas` folder's files with its dependencies'. Null if there are none. `games` are where it and
+/// they are, so their families have only those games.
+pub fn load(io: std.Io, name: []const u8, dir: []const u8, depends: []const *Loaded, games: []const PluginGame) !?*Schemas {
     var files: std.ArrayList(File) = .empty;
     defer {
         freeFiles(files.items);
@@ -465,7 +502,7 @@ pub fn load(io: std.Io, name: []const u8, dir: []const u8, depends: []const *Loa
     try readFolder(allocator, io, name, dir, &files);
     if (files.items.len == 0) return null;
     var diag: SalSchema.Diagnostic = .{};
-    const made = fromFilesWhy(files.items, &diag) catch |err| {
+    const made = fromFilesFor(files.items, games, &diag) catch |err| {
         if (err == error.InvalidSchema) log.err("{s}", .{diag.message()});
         return err;
     };
@@ -481,6 +518,11 @@ pub fn fromFiles(files: []const File) error{ OutOfMemory, InvalidSchema }!*Schem
 
 /// Like `fromFiles`, saying what's wrong in `diag`.
 pub fn fromFilesWhy(files: []const File, diag: *SalSchema.Diagnostic) error{ OutOfMemory, InvalidSchema }!*Schemas {
+    return fromFilesFor(files, &.{}, diag);
+}
+
+/// Like `fromFilesWhy`, with families keeping only `games`.
+pub fn fromFilesFor(files: []const File, games: []const PluginGame, diag: *SalSchema.Diagnostic) error{ OutOfMemory, InvalidSchema }!*Schemas {
     const rest = salamander_schema.bundle(allocator, files) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidFileName => error.InvalidSchema,
@@ -498,7 +540,7 @@ pub fn fromFilesWhy(files: []const File, diag: *SalSchema.Diagnostic) error{ Out
         o.* = .{ .name = n, .text = try allocator.dupe(u8, f.text) };
         done += 1;
     }
-    return Schemas.create(text, owned, diag);
+    return Schemas.create(text, owned, games, diag);
 }
 
 var adding: sync.RwLock = .{};
@@ -517,7 +559,8 @@ pub fn addFile(loaded: *Loaded, name: []const u8, text: []const u8) SchemaError!
     };
     files.append(allocator, .{ .name = full, .text = text }) catch return error.OutOfMemory;
     var diag: SalSchema.Diagnostic = .{};
-    const made = fromFilesWhy(files.items, &diag) catch |err| return switch (err) {
+    const games = if (loaded.schemas) |old| old.plugin_games else &.{};
+    const made = fromFilesFor(files.items, games, &diag) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidSchema => sal.host().explain(error.Invalid, "{s}", .{diag.message()}),
     };
@@ -636,4 +679,25 @@ test "[Managed] and [Icall] are checked as the schemas load" {
     try testing.expect(try good.address("Player.Update") != 0);
     try testing.expectError(error.NotFound, good.address("deltaTime"));
     try testing.expectEqual(1, good.found.count());
+}
+
+test "a plugin's family keeps only the game it's in, and a dependency's the one it's in" {
+    const testing = std.testing;
+    const files = [_]File{
+        .{ .name = "fdk/family.sal", .text = "family Fdk { Kai, Kuro }\n[Tweak(\"Camera\"), Instance(\"90\")] struct Camera { [Kai: 0x10, Kuro: 0x20] f32 fov; }" },
+        .{ .name = "trails/family.sal", .text = "family Trails { Kai, Kuro }\n[Tweak(\"Money\"), Instance(\"90\")] struct Save { u32 mira; }" },
+    };
+    var diag: SalSchema.Diagnostic = .{};
+    const s = try fromFilesFor(&files, &.{ .{ .plugin = "trails", .game = "Kuro" }, .{ .plugin = "fdk", .game = "Kai" } }, &diag);
+    defer s.destroy();
+    const schema = s.schema();
+    try testing.expect(schema.findType("Trails.Kuro.Save") != null);
+    try testing.expect(schema.findType("Trails.Kai.Save") == null);
+    try testing.expect(schema.findType("Fdk.Kai.Camera") != null);
+    try testing.expect(schema.findType("Fdk.Kuro.Camera") == null);
+    // Scripts parse the same way
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const options = try scriptOptions(arena.allocator(), s.text, "Trails", s.options.games);
+    try testing.expectEqual(2, options.games.len);
 }

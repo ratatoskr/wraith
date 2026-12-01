@@ -53,8 +53,10 @@ const Running = struct {
         r.lanes = try Lanes.create();
         const schema = if (guest.schema.len > 0) guest.schema else api.wraith_sal;
         var home: [core.manifest.namespace_max]u8 = undefined;
+        // Its families' games, the same as its schemas kept
+        const games = if (@import("native.zig").loadedOf(guest)) |l| if (l.schemas) |s| s.options.games else &.{} else &.{};
         errdefer r.exposed.deinit();
-        r.script = try r.exposed.create(language, allocator, .{ .ctx = r, .resolve = resolve, .read = read }, .{ .ctx = r, .f = report }, r.lanes, schema, core.manifest.namespaceOf(&home, guest.name));
+        r.script = try r.exposed.create(language, allocator, .{ .ctx = r, .resolve = resolve, .read = read }, .{ .ctx = r, .f = report }, r.lanes, schema, core.manifest.namespaceOf(&home, guest.name), games);
         errdefer r.script.deinit();
         // Before main, which can await too
         try r.lanes.start(r.script, r.owner);
@@ -166,11 +168,11 @@ pub const Exposed = struct {
     language: hosts.Language = .js,
 
     /// A script whose memory and names go through Wraith. `self` has to stay put, `lanes` outlives it.
-    /// Text names are looked for in namespace `home` first.
-    pub fn create(self: *Exposed, language: hosts.Language, gpa: std.mem.Allocator, resolver: hosts.Resolver, report: hosts.Report, lanes: ?*Lanes, schema: []const u8, home: []const u8) !hosts.Script {
+    /// Text names are looked for in namespace `home` first, and families have only `games`.
+    pub fn create(self: *Exposed, language: hosts.Language, gpa: std.mem.Allocator, resolver: hosts.Resolver, report: hosts.Report, lanes: ?*Lanes, schema: []const u8, home: []const u8, games: []const @import("salamander_schema").KeepGame) !hosts.Script {
         self.arena = .init(allocator);
         self.language = language;
-        const options = try host.schemas.scriptOptions(self.arena.?.allocator(), schema, home);
+        const options = try host.schemas.scriptOptions(self.arena.?.allocator(), schema, home, games);
         return hosts.create(language, .{
             .gpa = gpa,
             .resolver = resolver,

@@ -630,8 +630,9 @@ fn makeLive(self: *Sessions, session: *Session, project: []const u8) !*Live {
     const lanes = try scripts.Lanes.create();
     const schema = if (live.loaded.schemas) |s| s.text else api.wraith_sal;
     const home = if (live.loaded.schemas) |s| s.options.namespace else "";
+    const games = if (live.loaded.schemas) |s| s.options.games else &.{};
     errdefer live.exposed.deinit();
-    live.script = try live.exposed.create(session.language, gpa, .{ .ctx = live, .resolve = resolve, .read = read }, .{ .ctx = session, .f = thrownLater }, lanes, schema, home);
+    live.script = try live.exposed.create(session.language, gpa, .{ .ctx = live, .resolve = resolve, .read = read }, .{ .ctx = session, .f = thrownLater }, lanes, schema, home, games);
     errdefer live.script.deinit();
     try lanes.start(live.script, host.salamander.owner(&live.loaded) orelse return error.OutOfMemory);
     const wraith = host.wraith.root(&live.loaded).as(@FieldType(host.wraith.Guest, "wraith"));
