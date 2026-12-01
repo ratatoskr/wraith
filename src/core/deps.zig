@@ -29,14 +29,23 @@ pub fn listed(arena: std.mem.Allocator, io: std.Io, dir: []const u8) !Listed {
         error.FileNotFound => return .{},
         else => return err,
     };
+    // Every game's too, since a build has all of them
     const M = struct {
         depends: []const []const u8 = &.{},
+        games: []const struct { depends: []const []const u8 = &.{} } = &.{},
         devDepends: std.json.ArrayHashMap([]const u8) = .{},
     };
     const m = std.json.parseFromSliceLeaky(M, arena, text, .{ .ignore_unknown_fields = true }) catch return error.BadManifest;
-    const out = try arena.alloc(manifest.Dependency, m.depends.len);
-    for (m.depends, out) |d, *o| o.* = .parse(d);
-    return .{ .depends = out, .paths = m.devDepends };
+    var out: std.ArrayList(manifest.Dependency) = .empty;
+    for (m.depends) |d| try out.append(arena, .parse(d));
+    for (m.games) |g| for (g.depends) |d| {
+        const dep: manifest.Dependency = .parse(d);
+        const seen = for (out.items) |o| {
+            if (std.mem.eql(u8, o.name, dep.name)) break true;
+        } else false;
+        if (!seen) try out.append(arena, dep);
+    };
+    return .{ .depends = out.items, .paths = m.devDepends };
 }
 
 /// Where to look.
@@ -109,6 +118,16 @@ test "devDepends goes first and takes any version" {
 
     const plugin = try std.fs.path.join(a, &.{ root, "games", "kai" });
     const list = try listed(a, io, plugin);
+
+    // A game's depends are built with too
+    try tmp.dir.createDirPath(io, "games/trails");
+    try tmp.dir.writeFile(io, .{ .sub_path = "games/trails/wraith.json", .data =
+        \\{ "id": "trails", "depends": ["base"], "games": [{ "exes": ["kai.exe"], "depends": ["fdk"] }, { "exes": ["cs4.exe"], "depends": ["ed8", "fdk"] }] }
+    });
+    const trails = try listed(a, io, try std.fs.path.join(a, &.{ root, "games", "trails" }));
+    try testing.expectEqual(3, trails.depends.len);
+    try testing.expectEqualStrings("fdk", trails.depends[1].name);
+    try testing.expectEqualStrings("ed8", trails.depends[2].name);
     try testing.expectEqual(1, list.depends.len);
     const places: Places = .{ .root = plugin, .mods = try std.fs.path.join(a, &.{ root, "mods" }) };
     const found = (try find(a, io, places, list, list.depends[0])).?;

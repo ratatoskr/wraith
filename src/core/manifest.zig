@@ -25,6 +25,8 @@ pub const Game = struct {
     arch: ?Arch = null,
     /// What the package gives this game, instead of its `provides`.
     provides: ?[]const []const u8 = null,
+    /// What it needs in this game only, as well as its `depends`, like `fdk` for one engine's games.
+    depends: []const []const u8 = &.{},
 
     pub fn matches(self: Game, here: Here) bool {
         return self.matchesId(here) or self.matchesExe(here);
@@ -240,6 +242,32 @@ pub const Manifest = struct {
         return gameIn(self.games, here);
     }
 
+    /// What it needs in the game Wraith's in: its `depends`, then that game's. In `gpa`.
+    pub fn dependsHere(self: Manifest, gpa: std.mem.Allocator, here: Here) error{OutOfMemory}![]const []const u8 {
+        const game = self.gameHere(here) orelse return gpa.dupe([]const u8, self.depends);
+        return joinDepends(gpa, self.depends, &.{game.*});
+    }
+
+    /// What it needs in any of its games, for installing and building. In `gpa`.
+    pub fn allDepends(self: Manifest, gpa: std.mem.Allocator) error{OutOfMemory}![]const []const u8 {
+        return joinDepends(gpa, self.depends, self.games);
+    }
+
+    /// `top`, then each game's that's not there already by name.
+    fn joinDepends(gpa: std.mem.Allocator, top: []const []const u8, games: []const Game) error{OutOfMemory}![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        errdefer out.deinit(gpa);
+        try out.appendSlice(gpa, top);
+        for (games) |g| for (g.depends) |d| {
+            const name = Dependency.parse(d).name;
+            const seen = for (out.items) |o| {
+                if (std.mem.eql(u8, Dependency.parse(o).name, name)) break true;
+            } else false;
+            if (!seen) try out.append(gpa, d);
+        };
+        return out.toOwnedSlice(gpa);
+    }
+
     /// What it gives the game Wraith's in: that game's own list, else its `provides`.
     pub fn providesHere(self: Manifest, here: Here) []const []const u8 {
         if (self.gameHere(here)) |g| if (g.provides) |p| return p;
@@ -332,6 +360,7 @@ pub const Manifest = struct {
         tested: ?[]const []const u8 = null,
         arch: ?Arch = null,
         provides: ?[]const []const u8 = null,
+        depends: ?[]const []const u8 = null,
     };
 
     /// Most games a manifest writes.
@@ -348,6 +377,7 @@ pub const Manifest = struct {
             .tested = list(g.tested),
             .arch = g.arch,
             .provides = g.provides,
+            .depends = list(g.depends),
         };
         return buf[0..games.len];
     }
@@ -763,6 +793,34 @@ test "dependencies" {
     try std.testing.expect(min.fits("1.2.0") and min.fits("1.10.0"));
     try std.testing.expect(!min.fits("1.1.9"));
     try std.testing.expect(min.fits(""));
+}
+
+test "a game's depends add to the plugin's, in that game only" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const m = try parse(a,
+        \\{ "id": "trails", "provider": "native", "depends": ["base"], "games": [
+        \\  { "name": "kai", "exes": ["kai.exe"], "depends": ["fdk@1.2"] },
+        \\  { "name": "cs4", "exes": ["ed8_4.exe"], "depends": ["ed8", "base"] },
+        \\  { "name": "other", "exes": ["other.exe"] }
+        \\] }
+    , null);
+    const kai = try m.dependsHere(a, .{ .exe = "kai.exe" });
+    try std.testing.expectEqual(2, kai.len);
+    try std.testing.expectEqualStrings("base", kai[0]);
+    try std.testing.expectEqualStrings("fdk@1.2", kai[1]);
+    // Named again by a game, it's still the once
+    try std.testing.expectEqual(2, (try m.dependsHere(a, .{ .exe = "ed8_4.exe" })).len);
+    try std.testing.expectEqual(1, (try m.dependsHere(a, .{ .exe = "other.exe" })).len);
+    try std.testing.expectEqual(1, (try m.dependsHere(a, .{ .exe = "elsewhere.exe" })).len);
+    const all = try m.allDepends(a);
+    try std.testing.expectEqual(3, all.len);
+    try std.testing.expectEqualStrings("ed8", all[2]);
+    // Written back out with its game
+    const text = try m.toJson(a);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"fdk@1.2\"") != null);
+    try std.testing.expectEqualStrings("fdk@1.2", (try parse(a, text, null)).games[0].depends[0]);
 }
 
 test "devDepends is kept, but left out of packages" {

@@ -269,9 +269,13 @@ pub fn readManifest(loader: *PluginLoader, known: *Known) !Support {
     const provider = try loader.allocator.dupe(u8, manifest.providerName());
     errdefer loader.allocator.free(provider);
 
+    // Its own, and what it needs in this game
+    const depends = try manifest.value.dependsHere(loader.allocator, loader.here());
+    defer loader.allocator.free(depends);
+
     loader.known.lock.lock();
     defer loader.known.lock.unlock();
-    try known.setDepends(loader.allocator, manifest.value.depends);
+    try known.setDepends(loader.allocator, depends);
     try known.setSupersedes(loader.allocator, manifest.value.supersedes);
     known.superseded_by = .{};
     known.about = .of(manifest);
