@@ -11,6 +11,8 @@ const Owner = @import("tuft_event").Owner;
 
 const GameInfo = @import("../GameInfo.zig");
 const speed_ = @import("../speed/root.zig");
+const C = @import("../scene/components.zig");
+const sync = @import("tuft_sys").sync;
 const OnGone = @import("Owned.zig").OnGone;
 const host = @import("root.zig");
 const scratch = @import("scratch.zig");
@@ -176,7 +178,52 @@ pub fn currentSpeed() f64 {
     return wanted;
 }
 
+/// How the game's world is laid out, and whose it is, from `setWorld`. Under `world_lock`.
+var world_lock: sync.Mutex = .{};
+var world_now: ?C.World = null;
+var world_owner: usize = 0;
+var world_cleanup: OnGone(.closing, worldOwnerGone) = .{};
+
+fn worldOwnerGone(owner: *Owner) void {
+    world_lock.lock();
+    defer world_lock.unlock();
+    if (world_owner != @intFromPtr(owner)) return;
+    world_now = null;
+    world_owner = 0;
+}
+
+/// How the game's world is laid out, if a plugin's said. Any thread.
+pub fn world() ?C.World {
+    world_lock.lock();
+    defer world_lock.unlock();
+    return world_now;
+}
+
+/// Game units per metre, 1 if nobody's said, for sizing distances like how far a drag moves.
+pub fn metre() f32 {
+    const w = world() orelse return 1;
+    return if (w.metre > 0) w.metre else 1;
+}
+
+fn axisOf(a: W.Game.Axis) ?C.Axis {
+    return switch (a) {
+        _ => null,
+        inline else => |k| @field(C.Axis, @tagName(k)),
+    };
+}
+
 pub const Impl = struct {
+    pub fn setWorld(loaded: *Loaded, w: W.Game.World) void {
+        const lease = world_cleanup.lease(&loaded.owner) orelse return;
+        defer lease.end();
+        const up = axisOf(w.up) orelse return;
+        const look = axisOf(w.look) orelse return;
+        world_lock.lock();
+        defer world_lock.unlock();
+        world_now = .{ .up = up, .look = look, .left_handed = w.left_handed, .metre = w.metre };
+        world_owner = @intFromPtr(&loaded.owner);
+    }
+
     pub fn gameInfo(_: *Loaded) W.Game.Info {
         const g = &GameInfo.global;
         const a = scratch.begin();

@@ -1,5 +1,5 @@
 //! The scene window's posing: freezing, resetting, pose files, the bone tree with the active bone's
-//! edit, and blend shapes, for everything picked. Render thread.
+//! edit and IK, and blend shapes, for everything picked. Render thread.
 
 const ScenePosing = @This();
 
@@ -17,6 +17,7 @@ const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
 const SceneKeys = @import("../SceneKeys.zig");
 const Selection = @import("Selection.zig");
+const SceneIk = @import("SceneIk.zig");
 
 const C = Scene.components;
 const Entity = Scene.Entity;
@@ -33,6 +34,8 @@ changed_only: bool = false,
 /// The degrees shown for `shown_turn`, kept while it's the same turn, since one turn has many.
 shown_degrees: math.Vec3 = .zero,
 shown_turn: math.Quat = .identity,
+/// The Bones tab's IK
+ik: SceneIk = .{},
 /// For saying how saving and loading went. Null till Shell sets it.
 toasts: ?*ui.Toasts = null,
 
@@ -139,7 +142,7 @@ fn drawTools(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
         for (all) |c| any = any or p.hasEdits(c);
         const none = ui.disabled(!any);
         defer none.end();
-        if (buttons.toolButton(icons.rotate_ccw ++ "##posing_reset", false, "{s} back to {s} animation, every bone and shape", .{ if (several) "The characters picked" else "It", if (several) "their" else "its" })) {
+        if (buttons.toolButton(icons.rotate_ccw ++ "##posing_reset", false, "{s} back to {s} animation, every bone, shape and IK chain", .{ if (several) "The characters picked" else "It", if (several) "their" else "its" })) {
             for (all) |c| p.reset(c);
             s.undo.snapshot(s);
         }
@@ -172,13 +175,19 @@ fn savePose(self: *ScenePosing, p: *Posing, e: Entity) void {
 
 /// The picked bone's edit, then the bones as a tree.
 fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, sel: *Selection) void {
-    const edits = v.get(own.BoneEdits, &p.edits, e);
+    const edits = v.get(Posing.BoneEdits, &p.edits, e);
+    var active: ?[]const u8 = null;
     if (sel.activeBone(e)) |name| {
-        if (Posing.boneIndex(bones, name) != null) self.drawEdit(s, p, e, name, sel) else ui.textDisabled("That bone's gone.", .{});
+        if (Posing.boneIndex(bones, name) != null) {
+            self.drawEdit(a, s, p, e, name, sel);
+            active = name;
+        } else ui.textDisabled("That bone's gone.", .{});
     } else ui.textDisabled("Pick a bone to pose it. Ctrl-click picks more, Shift-click those between.", .{});
+    self.ik.draw(a, s, v, p, e, bones, active, sel);
     const last = self.order.items;
     var next: std.ArrayList(u32) = .empty;
-    const rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a };
+    const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
+    const rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains };
 
     ui.setNextItemWidth(ui.fill);
     _ = ui.inputTextHint("##bone_filter", "Filter bones", &self.filter);
@@ -208,6 +217,13 @@ const Rows = struct {
     last: []const u32,
     next: *std.ArrayList(u32),
     a: std.mem.Allocator,
+    /// The character's IK chains, whose tips are marked
+    chains: []const own.IkChain = &.{},
+
+    fn isTip(rows: Rows, name: []const u8) bool {
+        for (rows.chains) |c| if (std.mem.eql(u8, c.tip, name)) return true;
+        return false;
+    }
 };
 
 /// Each bone's children, from the parents, which come first.
@@ -241,8 +257,8 @@ fn branch(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, tree: *c
 fn bone(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, i: usize, leaf: bool) ui.PickNode {
     const name = bones[i].name;
     rows.next.append(rows.a, @intCast(i)) catch {};
-    const edited = if (edits) |got| got.value.find(name) != null else false;
-    const node = ui.pickNode(ui.format("{s}{s}##{d}", .{ name, if (edited) "  *" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0 });
+    const edited = if (edits) |got| got.value.find("", name) != null else false;
+    const node = ui.pickNode(ui.format("{s}{s}{s}##{d}", .{ name, if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0 });
     if (node.clicked) clickBone(rows, e, bones, @intCast(i));
     if (ui.contextMenu(ui.format("##bone{d}", .{i}))) |m| {
         defer m.end();
@@ -273,8 +289,9 @@ fn clickBone(rows: Rows, e: Entity, bones: []const C.Bone, i: u32) void {
 }
 
 /// The picked bone's change from its animation, in its own axes, as boxes.
-fn drawEdit(self: *ScenePosing, s: *Scene, p: *Posing, e: Entity, name: []const u8, sel: *Selection) void {
-    var current: Posing.Local = p.boneEdit(e, name) orelse .{};
+fn drawEdit(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, p: *Posing, e: Entity, name: []const u8, sel: *Selection) void {
+    const edited: Edited = .of(p, e, name, a);
+    var current = edited.local;
     const before = current;
     var bones_picked: usize = 0;
     for (sel.picks.items) |*pk| bones_picked += @intFromBool(pk.bone() != null);
@@ -284,18 +301,19 @@ fn drawEdit(self: *ScenePosing, s: *Scene, p: *Posing, e: Entity, name: []const 
         self.shown_turn = current.rotation;
     }
     var changed = false;
-    if (ui.drag("Rotation##bone", &self.shown_degrees, 0.25)) {
+    if (ui.drag(if (edited.targetRotation()) "IK target rotation##bone" else "Rotation##bone", &self.shown_degrees, 0.25)) {
         current.rotation = transform_.euler(self.shown_degrees);
         self.shown_turn = current.rotation;
         changed = true;
     }
     actionDone(s);
-    changed = ui.drag("Position##bone", &current.position, 0.002) or changed;
+    // A couple of millimetres a pixel, in the game's units
+    changed = ui.drag(if (edited.chain != null) "IK target##bone" else "Position##bone", &current.position, 0.002 * host.game.metre()) or changed;
     actionDone(s);
     changed = ui.drag("Scale##bone", &current.scale, 0.002) or changed;
     actionDone(s);
     if (changed) {
-        p.setBone(e, name, current);
+        edited.put(p, e, name, current);
         changePicked(s, p, sel, e, name, before, current);
     }
     var any = false;
@@ -311,19 +329,58 @@ fn drawEdit(self: *ScenePosing, s: *Scene, p: *Posing, e: Entity, name: []const 
         }
     }
     ui.sameLine();
-    ui.textDisabled("The change from its animation, in the bone's own axes. Double-click a box to type.", .{});
+    if (edited.chain != null)
+        ui.textDisabled("IK puts it on its target. Rotation and scale are its own change, in its own axes.", .{})
+    else
+        ui.textDisabled("The change from its animation, in the bone's own axes. Double-click a box to type.", .{});
 }
 
-/// The active bone's change, `before` to `after`, put on every other bone picked, in its own axes.
+/// What a bone's boxes edit: its own change, or at the tip of a chain that's on, its target.
+pub const Edited = struct {
+    local: Posing.Local,
+    /// The live chain it ends, strings in the caller's allocator
+    chain: ?Posing.IkChain = null,
+
+    pub fn of(p: *Posing, e: Entity, bone_name: []const u8, a: std.mem.Allocator) Edited {
+        var l: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
+        const c = p.chainFor(e, bone_name, a) orelse return .{ .local = l };
+        if (!c.enabled) return .{ .local = l };
+        l.position = c.target.position;
+        if (c.match_rotation) l.rotation = c.target.rotation;
+        return .{ .local = l, .chain = c };
+    }
+
+    pub fn targetRotation(ed: Edited) bool {
+        return if (ed.chain) |c| c.match_rotation else false;
+    }
+
+    /// Puts `l` back where each part of it came from.
+    pub fn put(ed: Edited, p: *Posing, e: Entity, bone_name: []const u8, l: Posing.Local) void {
+        var c = ed.chain orelse return p.setBone(e, bone_name, l);
+        var mine: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
+        c.target.position = l.position;
+        if (c.match_rotation) c.target.rotation = l.rotation else mine.rotation = l.rotation;
+        mine.scale = l.scale;
+        p.setBone(e, bone_name, mine);
+        p.setChain(e, c);
+        if (c.auto_bake) _ = p.bake(e, bone_name);
+    }
+};
+
+/// The active bone's change, `before` to `after`, put on every other bone picked, or its IK target.
 pub fn changePicked(s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8, before: Posing.Local, after: Posing.Local) void {
     if (sel.picks.items.len < 2) return;
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
     const change: transform_.Change = .between(before, after);
     for (sel.picks.items) |*pk| {
         const b = pk.bone() orelse continue;
         if (pk.is(e, name)) continue;
-        var l: Posing.Local = p.boneEdit(pk.entity, b) orelse .{};
-        change.apply(&l, carried(s, sel, pk.entity, b));
-        p.setBone(pk.entity, b, l);
+        const ed: Edited = .of(p, pk.entity, b, arena.allocator());
+        var l = ed.local;
+        // A target isn't carried by the bones above
+        change.apply(&l, ed.chain == null and carried(s, sel, pk.entity, b));
+        ed.put(p, pk.entity, b, l);
     }
 }
 

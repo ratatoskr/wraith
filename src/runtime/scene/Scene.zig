@@ -16,6 +16,7 @@ pub const Table = @import("Table.zig").Table;
 pub const Stats = @import("Table.zig").Stats;
 pub const Undo = @import("Undo.zig");
 pub const Live = @import("Live.zig").Live;
+pub const edit_kinds = @import("edits.zig");
 
 /// Frames its plugin sets something in, before an entity it's stopped setting goes.
 pub const stale_frames = 120;
@@ -34,12 +35,13 @@ transform: Table(components.Transform),
 skeleton: Table(components.Skeleton),
 attachment: Table(components.Attachment),
 camera: Table(components.Camera),
-space: Table(components.Space),
 shapes: Table(components.Shapes),
 
 /// Every table, so removing an entity reaches them all. Under `tables_lock`.
 tables_lock: sync.RwLock = .{},
 tables: std.ArrayList(AnyTable) = .empty,
+/// The player's edits, every kind, for what's the same whatever the kind. Under `tables_lock`.
+edit_tables: std.ArrayList(edit_kinds.AnyEdits) = .empty,
 
 /// The epochs views are open in, and how many in each. Under `views_lock`.
 views_lock: sync.Mutex = .{},
@@ -149,7 +151,6 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
         .skeleton = .init(allocator),
         .attachment = .init(allocator),
         .camera = .init(allocator),
-        .space = .init(allocator),
         .shapes = .init(allocator),
     };
     errdefer self.tables.deinit(allocator);
@@ -159,7 +160,6 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
     try self.add(components.Skeleton, &self.skeleton);
     try self.add(components.Attachment, &self.attachment);
     try self.add(components.Camera, &self.camera);
-    try self.add(components.Space, &self.space);
     try self.add(components.Shapes, &self.shapes);
 }
 
@@ -171,10 +171,10 @@ pub fn deinit(self: *Scene) void {
     self.skeleton.deinit();
     self.attachment.deinit();
     self.camera.deinit();
-    self.space.deinit();
     self.shapes.deinit();
     self.undo.deinit();
     self.tables.deinit(self.allocator);
+    self.edit_tables.deinit(self.allocator);
     self.views.deinit(self.allocator);
     self.seen.deinit(self.allocator);
     self.plugins.deinit(self.allocator);
@@ -198,10 +198,62 @@ pub fn drop(self: *Scene, t: *anyopaque) void {
     self.undo.forgetTable(t);
     self.tables_lock.lock();
     defer self.tables_lock.unlock();
+    for (self.edit_tables.items, 0..) |a, i| if (a.ctx == t) {
+        _ = self.edit_tables.orderedRemove(i);
+        break;
+    };
     for (self.tables.items, 0..) |a, i| if (a.ctx == t) {
         _ = self.tables.orderedRemove(i);
         return;
     };
+}
+
+/// A kind of the player's edits, by the name it's saved under. `drop` it before the table goes.
+pub fn addEdits(self: *Scene, comptime K: type, name: []const u8, t: *Table(edit_kinds.Edits(K))) error{OutOfMemory}!void {
+    self.tables_lock.lock();
+    defer self.tables_lock.unlock();
+    try self.edit_tables.ensureUnusedCapacity(self.allocator, 1);
+    // Shown by its name, since its type's the same as other kinds'
+    var any: AnyTable = .of(edit_kinds.Edits(K), t);
+    any.name = name;
+    try self.tables.append(self.allocator, any);
+    self.edit_tables.appendAssumeCapacity(.of(K, name, t));
+}
+
+/// The edit tables, copied so they can be used without the lock.
+fn editTables(self: *Scene, buf: []edit_kinds.AnyEdits) []edit_kinds.AnyEdits {
+    self.tables_lock.lockShared();
+    defer self.tables_lock.unlockShared();
+    const n = @min(buf.len, self.edit_tables.items.len);
+    @memcpy(buf[0..n], self.edit_tables.items[0..n]);
+    return buf[0..n];
+}
+
+const max_edit_tables = 16;
+
+/// Whether the player's edited `e` in any way.
+pub fn hasEdits(self: *Scene, e: Entity) bool {
+    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
+    for (self.editTables(&buf)) |t| if (t.has(t.ctx, self, e)) return true;
+    return false;
+}
+
+/// Every edit of `e`'s off, undoably.
+pub fn clearEdits(self: *Scene, e: Entity) void {
+    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
+    for (self.editTables(&buf)) |t| t.clear(t.ctx, self, e);
+}
+
+/// Every edit of `e`'s, by table, with what they point at in `a`.
+pub fn saveEdits(self: *Scene, e: Entity, a: std.mem.Allocator, out: *std.ArrayList(edit_kinds.Saved)) error{OutOfMemory}!void {
+    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
+    for (self.editTables(&buf)) |t| try t.save(t.ctx, t.name, self, e, a, out);
+}
+
+/// `saved` in place of `e`'s edits, each into its table by name. Undoably.
+pub fn loadEdits(self: *Scene, e: Entity, saved: []const edit_kinds.Saved) error{OutOfMemory}!void {
+    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
+    for (self.editTables(&buf)) |t| try t.load(t.ctx, t.name, self, e, saved);
 }
 
 /// Gives `e` a value in `table`. Undoable tables journal it.

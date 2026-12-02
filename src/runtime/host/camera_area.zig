@@ -14,6 +14,7 @@ const wraith = @import("wraith.zig");
 const Owner = @import("tuft_event").Owner;
 const frame = @import("frame.zig");
 const scene_area = @import("scene_area.zig");
+const game_area = @import("game_area.zig");
 const Scene = @import("../scene/Scene.zig");
 const Entity = Scene.Entity;
 
@@ -55,11 +56,7 @@ pub const CameraImpl = struct {
         lock.lockShared();
         defer lock.unlockShared();
         const c = camera orelse return;
-        if (scene_area.scene) |s| {
-            const v = s.view();
-            defer v.end();
-            if (v.get(Scene.components.Space, &s.space, e)) |space| c.world(space.value.*);
-        }
+        if (game_area.world()) |w| c.world(w);
         c.camera(entity, state);
     }
 

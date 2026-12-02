@@ -16,13 +16,14 @@ const Scene = @import("../scene/Scene.zig");
 const C = Scene.components;
 const Entity = Scene.Entity;
 const own = @import("components.zig");
+const kinds = Scene.edit_kinds;
 const Mat4 = @import("tuft_math").Mat4;
 
 const Posing = api.wraith.Posing;
 pub const PoseFile = Posing.PoseFile;
 
-/// Goes up when what's in a file changes.
-pub const version = 1;
+/// Goes up when what's in a file changes. 2 added IK chains, 3 every kind of edit as `changes`.
+pub const version = 3;
 pub const extension = ".pose";
 
 const log = core.log.scoped(.wraith_runtime);
@@ -47,27 +48,80 @@ pub fn capture(arena: std.mem.Allocator, posing: *PosingSystem, e: Entity) error
         const local = if (p >= 0 and p < i) (if (w[@intCast(p)].inverse()) |up| w[i].mul(up) else w[i]) else w[i];
         b.* = .{ .name = try arena.dupe(u8, skeleton[i].name), .transform = transformOf(.of(local)) };
     }
-    var edits: std.ArrayList(Posing.BonePose) = .empty;
-    if (v.get(own.BoneEdits, &posing.edits, e)) |got| for (got.value.edits) |ed| {
-        try edits.append(arena, .{ .name = try arena.dupe(u8, ed.bone), .transform = transformOf(ed.local) });
-    };
     var shapes: std.ArrayList(Posing.ShapePose) = .empty;
     if (v.get(C.Shapes, &s.shapes, e)) |got| for (got.value.shapes, 0..) |sh, i| {
         if (i >= weights.items.len) break;
         try shapes.append(arena, .{ .mesh = try arena.dupe(u8, sh.mesh), .name = try arena.dupe(u8, sh.name), .weight = weights.items[i] });
     };
-    var shape_edits: std.ArrayList(Posing.ShapePose) = .empty;
-    if (v.get(own.ShapeEdits, &posing.shape_edits, e)) |got| for (got.value.edits) |ed| {
-        try shape_edits.append(arena, .{ .mesh = try arena.dupe(u8, ed.mesh), .name = try arena.dupe(u8, ed.shape), .weight = ed.weight });
+    var saved: std.ArrayList(kinds.Saved) = .empty;
+    try s.saveEdits(e, arena, &saved);
+    const changes = try arena.alloc(Posing.Edit, saved.items.len);
+    for (changes, saved.items) |*c, sv| c.* = .{
+        .table = sv.table,
+        .scope = sv.scope,
+        .key = sv.key,
+        .mode = switch (sv.mode) {
+            .relative => .relative,
+            .absolute => .absolute,
+        },
+        .value = switch (sv.value) {
+            .transform => |t| .{ .transform = transformOf(t) },
+            .weight => |w| .{ .weight = w },
+        },
     };
+    var chains: std.ArrayList(Posing.IkChain) = .empty;
+    if (v.get(own.IkChains, &posing.chains, e)) |got| for (got.value.chains) |c| try chains.append(arena, try chainPose(arena, c));
     const name = if (v.get(C.Name, &s.name, e)) |n| n.value.text else "pose";
     return .{
         .version = version,
         .actor = try arena.dupe(u8, name),
         .bones = bones,
-        .edits = edits.items,
+        .edits = &.{},
         .shapes = shapes.items,
-        .shape_edits = shape_edits.items,
+        .shape_edits = &.{},
+        .ik = chains.items,
+        .changes = changes,
+    };
+}
+
+fn chainPose(a: std.mem.Allocator, c: own.IkChain) error{OutOfMemory}!Posing.IkChain {
+    return .{
+        .tip = try a.dupe(u8, c.tip),
+        .bones = c.bones,
+        .solver = try a.dupe(u8, c.solver),
+        .target = transformOf(c.target),
+        .space = switch (c.space) {
+            .character => .character,
+            .world => .world,
+        },
+        .has_pole = c.pole != null,
+        .pole = c.pole orelse .zero,
+        .weight = c.weight,
+        .enabled = c.enabled,
+        .auto_bake = c.auto_bake,
+        .match_rotation = c.match_rotation,
+        .iterations = c.iterations,
+        .tolerance = c.tolerance,
+        .options = try a.dupe(u8, c.options),
+    };
+}
+
+/// Pointing into `c`.
+fn chainOf(c: Posing.IkChain) own.IkChain {
+    return .{
+        .tip = c.tip,
+        .bones = c.bones,
+        .solver = c.solver,
+        .target = localOf(c.target),
+        .space = if (c.space == .world) .world else .character,
+        .pole = if (c.has_pole) c.pole else null,
+        .weight = c.weight,
+        .enabled = c.enabled,
+        .auto_bake = c.auto_bake,
+        .match_rotation = c.match_rotation,
+        .iterations = c.iterations,
+        .tolerance = c.tolerance,
+        .options = c.options,
     };
 }
 
@@ -82,7 +136,7 @@ fn localOf(t: Posing.Transform) transform.Local {
 pub const LoadAs = enum {
     /// Each bone's difference from where it is now to where the file has it, as edits
     diff,
-    /// The file's edits as they are
+    /// The file's edits and IK chains as they are
     on_top,
 };
 
@@ -91,25 +145,26 @@ pub const Applied = struct { matched: usize, total: usize };
 
 /// Puts `file` on `e`, in place of its edits, as an edit to undo. Render thread.
 pub fn apply(posing: *PosingSystem, e: Entity, file: PoseFile, as: LoadAs, scratch: std.mem.Allocator) error{OutOfMemory}!Applied {
-    const shapes_from = if (as == .diff) file.shapes else file.shape_edits;
-    const bones_from = if (as == .diff) file.bones else file.edits;
+    // The bones it has, by name, to say how many this one has
+    var names: std.ArrayList([]const u8) = .empty;
     switch (as) {
         .diff => {
-            const bones = try scratch.alloc(PosingSystem.PoseBone, bones_from.len);
-            for (bones, bones_from) |*d, b| d.* = .{ .name = b.name, .local = localOf(b.transform).matrix() };
-            const shapes = try scratch.alloc(PosingSystem.PoseShape, shapes_from.len);
-            for (shapes, shapes_from) |*d, sh| d.* = .{ .mesh = sh.mesh, .name = sh.name, .weight = sh.weight };
+            const bones = try scratch.alloc(PosingSystem.PoseBone, file.bones.len);
+            for (bones, file.bones) |*d, b| d.* = .{ .name = b.name, .local = localOf(b.transform).matrix() };
+            const shapes = try scratch.alloc(PosingSystem.PoseShape, file.shapes.len);
+            for (shapes, file.shapes) |*d, sh| d.* = .{ .mesh = sh.mesh, .name = sh.name, .weight = sh.weight };
             try posing.loadPose(e, bones, shapes);
+            for (file.bones) |b| try names.append(scratch, b.name);
         },
         .on_top => {
             const s = posing.scene;
             posing.reset(e);
-            const edits = try scratch.alloc(own.BoneEdit, bones_from.len);
-            for (edits, bones_from) |*d, b| d.* = .{ .bone = b.name, .local = localOf(b.transform) };
-            if (edits.len > 0) try s.set(own.BoneEdits, &posing.edits, e, .{ .edits = edits });
-            const shapes = try scratch.alloc(own.ShapeEdit, shapes_from.len);
-            for (shapes, shapes_from) |*d, sh| d.* = .{ .mesh = sh.mesh, .shape = sh.name, .weight = sh.weight };
-            if (shapes.len > 0) try s.set(own.ShapeEdits, &posing.shape_edits, e, .{ .edits = shapes });
+            const saved = try savedOf(file, scratch);
+            try s.loadEdits(e, saved);
+            for (saved) |sv| if (std.mem.eql(u8, sv.table, "bones")) try names.append(scratch, sv.key);
+            const chains = try scratch.alloc(own.IkChain, file.ik.len);
+            for (chains, file.ik) |*d, c| d.* = chainOf(c);
+            if (chains.len > 0) try s.set(own.IkChains, &posing.chains, e, .{ .chains = chains });
             s.undo.snapshot(s);
         },
     }
@@ -117,10 +172,34 @@ pub fn apply(posing: *PosingSystem, e: Entity, file: PoseFile, as: LoadAs, scrat
     const s = posing.scene;
     const v = s.view();
     defer v.end();
-    if (v.get(C.Skeleton, &s.skeleton, e)) |sk| for (bones_from) |b| {
-        matched += @intFromBool(PosingSystem.boneIndex(sk.value.bones, b.name) != null);
+    if (v.get(C.Skeleton, &s.skeleton, e)) |sk| for (names.items) |name| {
+        matched += @intFromBool(PosingSystem.boneIndex(sk.value.bones, name) != null);
     };
-    return .{ .matched = matched, .total = bones_from.len };
+    return .{ .matched = matched, .total = names.items.len };
+}
+
+/// Its edits as the scene keeps them, from `changes`, or before version 3 its bones' and shapes'.
+fn savedOf(file: PoseFile, a: std.mem.Allocator) error{OutOfMemory}![]kinds.Saved {
+    var out: std.ArrayList(kinds.Saved) = .empty;
+    if (file.version >= 3) {
+        for (file.changes) |c| try out.append(a, .{
+            .table = c.table,
+            .scope = c.scope,
+            .key = c.key,
+            .mode = switch (c.mode) {
+                .absolute => .absolute,
+                else => .relative,
+            },
+            .value = switch (c.value) {
+                .transform => |t| .{ .transform = localOf(t) },
+                .weight => |w| .{ .weight = w },
+            },
+        });
+        return out.items;
+    }
+    for (file.edits) |b| try out.append(a, .{ .table = "bones", .key = b.name, .mode = .relative, .value = .{ .transform = localOf(b.transform) } });
+    for (file.shape_edits) |sh| try out.append(a, .{ .table = "shapes", .scope = sh.mesh, .key = sh.name, .mode = .absolute, .value = .{ .weight = sh.weight } });
+    return out.items;
 }
 
 /// A dialog's open, or a file's being written.
@@ -293,6 +372,7 @@ test "a character as posed, its edits, and loaded onto another as a diff or on t
     try scene.set(C.Name, &scene.name, kai, .{ .text = "Kai" });
     try scene.set(C.Skeleton, &scene.skeleton, mira, .{ .bones = &bones });
     posing.setBone(kai, "arm", .{ .position = .{ .y = 2 } });
+    posing.setChain(kai, .{ .tip = "arm", .solver = "wraith.look_at", .weight = 0, .pole = .{ .z = 1 }, .options = "+y" });
     var matrices = [_]Mat4{ Mat4.translation(.{ .x = 1 }), Mat4.translation(.{ .x = 3 }) };
     posing.pose(kai, &matrices);
 
@@ -302,12 +382,16 @@ test "a character as posed, its edits, and loaded onto another as a diff or on t
     // Relative to its parent, with the edit in it
     try testing.expectApproxEqAbs(2, file.bones[1].transform.position.x, 1e-5);
     try testing.expectApproxEqAbs(2, file.bones[1].transform.position.y, 1e-5);
-    try testing.expectEqual(1, file.edits.len);
-    try testing.expectEqualStrings("arm", file.edits[0].name);
+    try testing.expectEqual(1, file.changes.len);
+    try testing.expectEqualStrings("bones", file.changes[0].table);
+    try testing.expectEqualStrings("arm", file.changes[0].key);
     // As JSON and back
     const text = try sal.json.stringifyAlloc(a, file, .{});
     const back = try sal.json.parseLeaky(PoseFile, a, text);
     try testing.expectEqualStrings("arm", back.bones[1].name);
+    try testing.expectEqual(1, back.ik.len);
+    try testing.expectEqualStrings("+y", back.ik[0].options);
+    try testing.expect(back.ik[0].has_pole);
 
     // Another character, animated somewhere else
     const live = [_]Mat4{ Mat4.translation(.{ .z = 4 }), Mat4.translation(.{ .x = 2, .z = 4 }) };
@@ -319,8 +403,11 @@ test "a character as posed, its edits, and loaded onto another as a diff or on t
     try testing.expect(next[0].getTranslation().approxEql(.{ .x = 1 }, 1e-4));
     try testing.expect(next[1].getTranslation().approxEql(.{ .x = 3, .y = 2 }, 1e-4));
 
-    // On top: the edit as it was made, on its own animation
+    try testing.expect(!posing.hasChains(mira));
+
+    // On top: the edit as it was made, on its own animation, and the chain
     _ = try apply(&posing, mira, file, .on_top, a);
+    try testing.expect(posing.hasChains(mira));
     next = live;
     posing.pose(mira, &next);
     try testing.expect(next[0].getTranslation().approxEql(.{ .z = 4 }, 1e-4));

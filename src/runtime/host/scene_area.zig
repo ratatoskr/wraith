@@ -200,7 +200,6 @@ pub const Impl = struct {
             .skeleton => |bones| s.set(C.Skeleton, &s.skeleton, e, .{ .bones = @ptrCast(bones) }),
             .attachment => |bone| s.set(C.Attachment, &s.attachment, e, .{ .bone = bone }),
             .camera => |cam| s.set(C.Camera, &s.camera, e, .{ .projection = cam.projection, .fov = cam.fov, .near = cam.near, .far = cam.far }),
-            .space => |sp| s.set(C.Space, &s.space, e, .{ .up = axisOf(sp.up) orelse return, .look = axisOf(sp.look) orelse return, .left_handed = sp.left_handed, .metre = sp.metre }),
             // The same fields, a name, a mesh then a toggle
             .shapes => |list| s.set(C.Shapes, &s.shapes, e, .{ .shapes = @ptrCast(list) }),
         };
@@ -217,7 +216,6 @@ pub const Impl = struct {
             .skeleton => s.clear(C.Skeleton, &s.skeleton, e),
             .attachment => s.clear(C.Attachment, &s.attachment, e),
             .camera => s.clear(C.Camera, &s.camera, e),
-            .space => s.clear(C.Space, &s.space, e),
             .shapes => s.clear(C.Shapes, &s.shapes, e),
             // One from a newer API this Wraith doesn't know
             _ => {},
@@ -247,14 +245,6 @@ pub const Impl = struct {
         };
     }
 };
-
-/// Null for one from a newer API this Wraith doesn't know.
-fn axisOf(a: W.Scene.Axis) ?C.Axis {
-    return switch (a) {
-        _ => null,
-        inline else => |k| @field(C.Axis, @tagName(k)),
-    };
-}
 
 comptime {
     // `set` hands the API's bones on as the scene's

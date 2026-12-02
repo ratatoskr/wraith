@@ -30,6 +30,7 @@ pub const overlay = @import("overlay.zig");
 pub const slots = @import("slots.zig");
 pub const threads = @import("threads.zig");
 pub const display = @import("display.zig");
+pub const game = @import("game.zig");
 pub const scene = @import("scene.zig");
 pub const Lease = @import("lease.zig").Lease;
 pub const tasks = @import("tasks.zig");

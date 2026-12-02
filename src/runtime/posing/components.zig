@@ -1,125 +1,104 @@
-//! Posing's components: a character's edits, and whether it's frozen. Undoable.
+//! Posing's own undoable components: IK chains and frozen. Edits are the scene's, see `Scene.edit_kinds`.
 
 const std = @import("std");
+const math = @import("tuft_math");
 const transform = @import("../scene/transform.zig");
-const pose = @import("pose.zig");
 
 pub const Local = transform.Local;
 
-pub const BoneEdit = struct { bone: []const u8, local: Local };
+pub const Space = enum(u8) { character, world };
 
-/// Each edited bone's change from its animation, in the bone's own axes, by name.
-pub const BoneEdits = struct {
-    edits: []const BoneEdit,
+/// Bones turned so the tip reaches a target, solved each frame after the edits. One per tip.
+pub const IkChain = struct {
+    tip: []const u8,
+    /// The tip and those above it
+    bones: u32 = 2,
+    solver: []const u8 = "wraith.ccd",
+    /// In `space`. Its scale's not used, and its rotation only with `match_rotation`
+    target: Local = .{},
+    space: Space = .character,
+    /// Where a bend points, in `space`
+    pole: ?math.Vec3 = null,
+    weight: f32 = 1,
+    enabled: bool = true,
+    /// Not solved live; moving the target bakes it into the edits instead
+    auto_bake: bool = false,
+    match_rotation: bool = false,
+    iterations: u32 = 16,
+    tolerance: f32 = 1e-3,
+    /// The solver's own settings
+    options: []const u8 = "",
 
-    pub fn find(v: *const BoneEdits, bone: []const u8) ?Local {
-        for (v.edits) |e| if (std.mem.eql(u8, e.bone, bone)) return e.local;
-        return null;
+    /// Solved each frame.
+    pub fn live(c: *const IkChain) bool {
+        return c.enabled and !c.auto_bake and c.weight > 0;
     }
 
-    pub fn copy(v: BoneEdits, a: std.mem.Allocator) error{OutOfMemory}!BoneEdits {
-        const out = try a.alloc(BoneEdit, v.edits.len);
-        var done: usize = 0;
-        errdefer {
-            for (out[0..done]) |e| a.free(e.bone);
-            a.free(out);
+    fn copy(c: IkChain, a: std.mem.Allocator) error{OutOfMemory}!IkChain {
+        var out = c;
+        out.tip = try a.dupe(u8, c.tip);
+        errdefer a.free(out.tip);
+        out.solver = try a.dupe(u8, c.solver);
+        errdefer a.free(out.solver);
+        out.options = try a.dupe(u8, c.options);
+        return out;
+    }
+
+    fn free(c: IkChain, a: std.mem.Allocator) void {
+        a.free(c.tip);
+        a.free(c.solver);
+        a.free(c.options);
+    }
+
+    fn eql(x: IkChain, y: IkChain) bool {
+        var xs = x;
+        var ys = y;
+        // The same slice in both, so the rest compares by value
+        const none: []const u8 = &.{};
+        inline for (.{ "tip", "solver", "options" }) |f| {
+            if (!std.mem.eql(u8, @field(x, f), @field(y, f))) return false;
+            @field(xs, f) = none;
+            @field(ys, f) = none;
         }
-        for (v.edits, out) |e, *o| {
-            o.* = .{ .bone = try a.dupe(u8, e.bone), .local = e.local };
-            done += 1;
-        }
-        return .{ .edits = out };
-    }
-
-    pub fn free(v: BoneEdits, a: std.mem.Allocator) void {
-        for (v.edits) |e| a.free(e.bone);
-        a.free(v.edits);
-    }
-
-    pub fn eql(x: BoneEdits, y: BoneEdits) bool {
-        if (x.edits.len != y.edits.len) return false;
-        for (x.edits, y.edits) |a, b| {
-            if (!std.mem.eql(u8, a.bone, b.bone) or !std.meta.eql(a.local, b.local)) return false;
-        }
-        return true;
-    }
-
-    pub fn summary(v: *const BoneEdits, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{d} bones edited", .{v.edits.len}) catch buf;
+        return std.meta.eql(xs, ys);
     }
 };
 
-/// A blend shape's weight, set outright. With no mesh it's every mesh's shape of that name.
-pub const ShapeEdit = struct {
-    /// Empty for every mesh
-    mesh: []const u8,
-    /// The whole name for one mesh, or `shapeKey` of it for every mesh
-    shape: []const u8,
-    weight: f32,
+pub const IkChains = struct {
+    chains: []const IkChain,
 
-    fn fits(e: ShapeEdit, mesh: []const u8, shape: []const u8) bool {
-        if (e.mesh.len == 0) return std.mem.eql(u8, e.shape, pose.shapeKey(shape));
-        return std.mem.eql(u8, e.mesh, mesh) and std.mem.eql(u8, e.shape, shape);
-    }
-};
-
-pub const ShapeEdits = struct {
-    edits: []const ShapeEdit,
-
-    /// What goes on a shape: its mesh's own edit, else one for every mesh.
-    pub fn weightFor(v: *const ShapeEdits, mesh: []const u8, shape: []const u8) ?f32 {
-        var every: ?f32 = null;
-        for (v.edits) |e| {
-            if (!e.fits(mesh, shape)) continue;
-            if (e.mesh.len > 0) return e.weight;
-            every = e.weight;
-        }
-        return every;
-    }
-
-    /// Exactly this one, by mesh, empty for every mesh, and shape.
-    pub fn exact(v: *const ShapeEdits, mesh: []const u8, shape: []const u8) ?f32 {
-        for (v.edits) |e| if (std.mem.eql(u8, e.mesh, mesh) and std.mem.eql(u8, e.shape, shape)) return e.weight;
+    pub fn find(v: *const IkChains, tip: []const u8) ?*const IkChain {
+        for (v.chains) |*c| if (std.mem.eql(u8, c.tip, tip)) return c;
         return null;
     }
 
-    pub fn copy(v: ShapeEdits, a: std.mem.Allocator) error{OutOfMemory}!ShapeEdits {
-        const out = try a.alloc(ShapeEdit, v.edits.len);
+    pub fn copy(v: IkChains, a: std.mem.Allocator) error{OutOfMemory}!IkChains {
+        const out = try a.alloc(IkChain, v.chains.len);
         var done: usize = 0;
         errdefer {
-            for (out[0..done]) |e| {
-                a.free(e.mesh);
-                a.free(e.shape);
-            }
+            for (out[0..done]) |c| c.free(a);
             a.free(out);
         }
-        for (v.edits, out) |e, *o| {
-            const mesh = try a.dupe(u8, e.mesh);
-            errdefer a.free(mesh);
-            o.* = .{ .mesh = mesh, .shape = try a.dupe(u8, e.shape), .weight = e.weight };
+        for (v.chains, out) |c, *o| {
+            o.* = try c.copy(a);
             done += 1;
         }
-        return .{ .edits = out };
+        return .{ .chains = out };
     }
 
-    pub fn free(v: ShapeEdits, a: std.mem.Allocator) void {
-        for (v.edits) |e| {
-            a.free(e.mesh);
-            a.free(e.shape);
-        }
-        a.free(v.edits);
+    pub fn free(v: IkChains, a: std.mem.Allocator) void {
+        for (v.chains) |c| c.free(a);
+        a.free(v.chains);
     }
 
-    pub fn eql(x: ShapeEdits, y: ShapeEdits) bool {
-        if (x.edits.len != y.edits.len) return false;
-        for (x.edits, y.edits) |a, b| {
-            if (a.weight != b.weight or !std.mem.eql(u8, a.mesh, b.mesh) or !std.mem.eql(u8, a.shape, b.shape)) return false;
-        }
+    pub fn eql(x: IkChains, y: IkChains) bool {
+        if (x.chains.len != y.chains.len) return false;
+        for (x.chains, y.chains) |a, b| if (!a.eql(b)) return false;
         return true;
     }
 
-    pub fn summary(v: *const ShapeEdits, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{d} shapes edited", .{v.edits.len}) catch buf;
+    pub fn summary(v: *const IkChains, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{d} IK chains", .{v.chains.len}) catch buf;
     }
 };
 
@@ -134,22 +113,13 @@ pub const Frozen = struct {
 
 const testing = std.testing;
 
-test "a shape edit for every mesh goes on each that has it, and a mesh's own wins" {
-    const edits: ShapeEdits = .{ .edits = &.{
-        .{ .mesh = "", .shape = "blink", .weight = 1 },
-        .{ .mesh = "Lashes", .shape = "Lashes.blink", .weight = 0.5 },
-    } };
-    try testing.expectEqual(1, edits.weightFor("Face", "Face.blink").?);
-    try testing.expectEqual(0.5, edits.weightFor("Lashes", "Lashes.blink").?);
-    try testing.expectEqual(null, edits.weightFor("Face", "smile"));
-}
-
-test "edits copy whole, names and all" {
-    var name = "head".*;
-    const v: BoneEdits = .{ .edits = &.{.{ .bone = &name, .local = .{ .position = .init(0, 1, 0) } }} };
+test "IK chains copy whole and compare by value" {
+    var tip = "hand".*;
+    const v: IkChains = .{ .chains = &.{.{ .tip = &tip, .bones = 3, .solver = "wraith.two_bone", .pole = .init(0, 1, 0) }} };
     const kept = try v.copy(testing.allocator);
     defer kept.free(testing.allocator);
-    name[0] = 'x';
-    try testing.expect(kept.find("head") != null);
+    try testing.expect(kept.eql(v));
+    tip[0] = 'x';
     try testing.expect(!kept.eql(v));
+    try testing.expect(kept.find("hand") != null);
 }

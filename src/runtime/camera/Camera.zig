@@ -203,7 +203,7 @@ presses: std.EnumArray(Press, PressKey) = .init(.{
 /// Whether it's on, for any thread.
 on_flag: Atomic(bool) = .init(false),
 /// Where the editor put each camera, in the scene so it can be undone. Null without a scene.
-placements: ?SceneStore.Table(Placement) = null,
+placements: ?SceneStore.Table(Views) = null,
 in_scene: ?*SceneStore = null,
 /// Everything it added to the registry, to take out again.
 added: [40]*Registry.Setting = undefined,
@@ -233,16 +233,9 @@ want_toggle: Atomic(bool) = .init(false),
 followed: ?struct { e: SceneStore.Entity, generation: u64 } = null,
 
 /// A camera as the editor placed it, and its field of view in radians, 0 for the game's.
-pub const Placement = struct {
-    world: math.Mat4,
-    fov: f32,
-
-    pub fn summary(v: *const Placement, buf: []u8) []const u8 {
-        var at: [64]u8 = undefined;
-        const where = SceneStore.components.positionOf(v.world, &at);
-        return std.fmt.bufPrint(buf, "{s}, {d:.0} degrees", .{ where, std.math.radiansToDegrees(v.fov) }) catch buf;
-    }
-};
+pub const Placement = SceneStore.edit_kinds.View.Value;
+/// Each camera's, as the scene's edits, in place of the game's.
+pub const Views = SceneStore.edit_kinds.Edits(SceneStore.edit_kinds.View);
 
 /// Keep it where it is, since its keys point at it.
 pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Keybinds) !void {
@@ -251,7 +244,7 @@ pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Ke
     if (scene_area.scene) |s| {
         self.placements = .init(core.heap.main);
         self.placements.?.undoable = true;
-        try s.add(Placement, &self.placements.?);
+        try s.addEdits(SceneStore.edit_kinds.View, "camera", &self.placements.?);
         self.in_scene = s;
     }
     errdefer self.leaveScene();
@@ -327,8 +320,9 @@ fn followPlacement(self: *Camera) void {
     const got: ?struct { Placement, u64 } = blk: {
         const v = s.view();
         defer v.end();
-        const got = v.get(Placement, table, e) orelse break :blk null;
-        break :blk .{ got.value.*, got.generation };
+        const got = v.get(Views, table, e) orelse break :blk null;
+        const one = got.value.find("", "") orelse break :blk null;
+        break :blk .{ one.value, got.generation };
     };
     const known = if (self.followed) |f| std.meta.eql(f.e, e) else false;
     if (got) |g| if (known and self.followed.?.generation != g[1]) {
@@ -336,10 +330,11 @@ fn followPlacement(self: *Camera) void {
         return self.place(g[0]);
     };
     const now = self.placementNow() orelse return;
-    s.setQuiet(Placement, table, e, now) catch return;
+    const one = [_]Views.One{.{ .value = now }};
+    s.setQuiet(Views, table, e, .{ .edits = &one }) catch return;
     const v = s.view();
     defer v.end();
-    if (v.get(Placement, table, e)) |after| self.followed = .{ .e = e, .generation = after.generation };
+    if (v.get(Views, table, e)) |after| self.followed = .{ .e = e, .generation = after.generation };
 }
 
 /// Straight to `p`, turning on.
@@ -381,8 +376,8 @@ fn number(self: *Camera, comptime id: []const u8, name: []const u8, help: []cons
 
 // The API, from game and engine plugins, on any thread
 
-/// The camera's space, from its entity in the scene.
-pub fn world(self: *Camera, w: @import("../scene/components.zig").Space) void {
+/// How the game's world is laid out, from `Game.setWorld`.
+pub fn world(self: *Camera, w: @import("../scene/components.zig").World) void {
     self.shared.acquire();
     defer self.shared.release();
     self.shared.basis = .init(@fromBackingInt(@intCast(@backingInt(w.up))), @fromBackingInt(@intCast(@backingInt(w.look))), w.left_handed);

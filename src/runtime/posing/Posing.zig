@@ -1,6 +1,5 @@
-//! Posing: the player's edits to bones and blend shapes, put on each character as the game hands it
-//! over, and freezing. Edits are undoable components; this frame's posed bones are live ones. Any
-//! thread, but editing's on the render thread.
+//! Posing: the player's edits, then IK chains, put on each character as the game hands it over.
+//! Any thread, but editing's on the render thread.
 
 const Posing = @This();
 
@@ -15,24 +14,44 @@ const C = Scene.components;
 const Entity = Scene.Entity;
 const own = @import("components.zig");
 const pose_ = @import("pose.zig");
+const ik = @import("ik.zig");
+pub const Solvers = @import("Solvers.zig");
 
 const Mat4 = math.Mat4;
+const Quat = math.Quat;
 pub const Local = own.Local;
-pub const BoneEdit = own.BoneEdit;
-pub const ShapeEdit = own.ShapeEdit;
+const kinds = Scene.edit_kinds;
+/// Each bone's change from its animation, keyed by bone name
+pub const BoneEdits = kinds.Edits(kinds.Transform);
+pub const BoneEdit = BoneEdits.One;
+/// Each shape's weight, by its mesh, or for every mesh's of that `shapeKey`, which a mesh's own wins over
+pub const ShapeEdits = kinds.Edits(kinds.Weight);
+pub const ShapeEdit = ShapeEdits.One;
+/// Where the player's moved it from where the game has it, unkeyed
+pub const Placements = kinds.Edits(kinds.Transform);
+pub const IkChain = own.IkChain;
+pub const IkChains = own.IkChains;
+pub const max_chain = ik.max_bones;
 pub const shapeKey = pose_.shapeKey;
 
 allocator: std.mem.Allocator,
 scene: *Scene,
-edits: Scene.Table(own.BoneEdits),
-shape_edits: Scene.Table(own.ShapeEdits),
+edits: Scene.Table(BoneEdits),
+shape_edits: Scene.Table(ShapeEdits),
 frozen: Scene.Table(own.Frozen),
+chains: Scene.Table(own.IkChains),
+placements: Scene.Table(Placements),
 /// As posed this frame, in the bones' space
 posed: Scene.Live(Mat4),
 weights: Scene.Live(f32),
 /// What a frozen character's held at, from before its edits
 frozen_bones: Scene.Live(Mat4),
 frozen_weights: Scene.Live(f32),
+/// Before the edits, for characters with IK chains, so baking builds on what they're animated to
+animated: Scene.Live(Mat4),
+/// Where the game has each entity its plugin can move, this frame, before the player's move
+game_placed: Scene.Live(Mat4),
+solvers: Solvers,
 /// When the editor last showed characters, by `core.timing.now`, so the game hands them over.
 watched_at: Atomic(u64) = .init(0),
 /// For what follows, since characters are posed on any of the game's threads.
@@ -46,6 +65,8 @@ placed: std.ArrayList(pose_.Placed) = .empty,
 inside: std.ArrayList(bool) = .empty,
 parents: std.ArrayList(i32) = .empty,
 scratch: std.ArrayList(Mat4) = .empty,
+chain_world: std.ArrayList(Mat4) = .empty,
+chain_names: std.ArrayList([]const u8) = .empty,
 
 /// A bone of a loaded pose, relative to its parent.
 pub const PoseBone = struct { name: []const u8, local: Mat4 };
@@ -74,22 +95,33 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
         .edits = .init(allocator),
         .shape_edits = .init(allocator),
         .frozen = .init(allocator),
+        .chains = .init(allocator),
+        .placements = .init(allocator),
         .posed = .init(allocator),
         .weights = .init(allocator),
         .frozen_bones = .init(allocator),
         .frozen_weights = .init(allocator),
+        .animated = .init(allocator),
+        .game_placed = .init(allocator),
+        .solvers = .init(allocator),
     };
     self.edits.undoable = true;
     self.shape_edits.undoable = true;
     self.frozen.undoable = true;
+    self.chains.undoable = true;
+    self.placements.undoable = true;
     errdefer self.leave();
-    try scene.add(own.BoneEdits, &self.edits);
-    try scene.add(own.ShapeEdits, &self.shape_edits);
+    try scene.addEdits(kinds.Transform, "bones", &self.edits);
+    try scene.addEdits(kinds.Weight, "shapes", &self.shape_edits);
+    try scene.addEdits(kinds.Transform, "placement", &self.placements);
     try scene.add(own.Frozen, &self.frozen);
+    try scene.add(own.IkChains, &self.chains);
     try scene.addLive(Mat4, &self.posed, "Posed bones");
     try scene.addLive(f32, &self.weights, "Posed weights");
     try scene.addLive(Mat4, &self.frozen_bones, "Frozen bones");
     try scene.addLive(f32, &self.frozen_weights, "Frozen weights");
+    try scene.addLive(Mat4, &self.animated, "Animated bones");
+    try scene.addLive(Mat4, &self.game_placed, "Game placements");
 }
 
 /// Once nothing poses through it any more.
@@ -102,6 +134,13 @@ pub fn deinit(self: *Posing) void {
     self.weights.deinit();
     self.frozen_bones.deinit();
     self.frozen_weights.deinit();
+    self.chains.deinit();
+    self.placements.deinit();
+    self.animated.deinit();
+    self.game_placed.deinit();
+    self.solvers.deinit();
+    self.chain_world.deinit(self.allocator);
+    self.chain_names.deinit(self.allocator);
     for (self.pending.items) |p| p.free(self.allocator);
     self.pending.deinit(self.allocator);
     self.picked.deinit(self.allocator);
@@ -113,7 +152,7 @@ pub fn deinit(self: *Posing) void {
 
 fn leave(self: *Posing) void {
     const s = self.scene;
-    inline for (.{ "edits", "shape_edits", "frozen", "posed", "weights", "frozen_bones", "frozen_weights" }) |f| s.drop(&@field(self, f));
+    inline for (.{ "edits", "shape_edits", "frozen", "chains", "placements", "posed", "weights", "frozen_bones", "frozen_weights", "animated", "game_placed" }) |f| s.drop(&@field(self, f));
 }
 
 // From the game's threads, through the API
@@ -121,7 +160,7 @@ fn leave(self: *Posing) void {
 /// Worth the game handing characters over: the editor's showing them, or someone's posed.
 pub fn active(self: *Posing) bool {
     if (self.watched()) return true;
-    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.frozen.count() > 0;
+    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
 }
 
 /// `matrices` has one per bone of `e`'s skeleton, changed in place to its pose.
@@ -139,9 +178,25 @@ pub fn pose(self: *Posing, e: Entity, matrices: [*]Mat4) void {
     defer self.lock.unlock();
     if (v.get(own.Frozen, &self.frozen, e) != null) hold(Mat4, &self.frozen_bones, e, world);
     self.settle(e, bones, world);
+    const chains = v.get(own.IkChains, &self.chains, e);
+    if (chains != null) self.animated.write(e, world) catch {};
     // After settling, which may have changed them
-    if (v.get(own.BoneEdits, &self.edits, e)) |got| self.applyEdits(bones, world, got.value.edits);
+    if (v.get(BoneEdits, &self.edits, e)) |got| self.applyEdits(bones, world, got.value.edits);
+    if (chains) |got| self.solveChains(bones, world, got.value.chains, toWorld(v, s, e), null);
     self.posed.write(e, world) catch {};
+}
+
+/// `to_world`, where the game has `e`, changed in place to where the player's moved it. True if moved.
+pub fn place(self: *Posing, e: Entity, to_world: *Mat4) bool {
+    const s = self.scene;
+    s.saw(e);
+    self.game_placed.write(e, &.{to_world.*}) catch {};
+    const v = s.view();
+    defer v.end();
+    const got = v.get(Placements, &self.placements, e) orelse return false;
+    const moved = got.value.find("", "") orelse return false;
+    to_world.* = moved.on(to_world.*);
+    return true;
 }
 
 /// `weights` has one per shape in `e`'s shapes, changed in place.
@@ -156,10 +211,11 @@ pub fn shapes(self: *Posing, e: Entity, weights: [*]f32) void {
     defer self.lock.unlock();
     if (v.get(own.Frozen, &self.frozen, e) != null) hold(f32, &self.frozen_weights, e, w);
     self.settleShapes(e, list, w);
-    if (v.get(own.ShapeEdits, &self.shape_edits, e)) |got| for (list, w) |sh, *weight| {
-        const edit = got.value.weightFor(sh.mesh, sh.name) orelse continue;
+    if (v.get(ShapeEdits, &self.shape_edits, e)) |got| for (list, w) |sh, *weight| {
+        const edit = shapeEditOf(got.value, sh.mesh, sh.name) orelse continue;
+        const want = edit.on(weight.*);
         // An on or off one is either, whatever was asked
-        weight.* = if (sh.toggle) (if (edit >= 0.5) 1 else 0) else edit;
+        weight.* = if (sh.toggle) (if (want >= 0.5) 1 else 0) else want;
     };
     self.weights.write(e, w) catch {};
 }
@@ -190,18 +246,127 @@ fn hold(comptime T: type, live: *Scene.Live(T), e: Entity, values: []T) void {
     if (!h.ok) live.write(e, values) catch {};
 }
 
+/// What goes on a shape: its mesh's own edit, else one for every mesh's of its `shapeKey`.
+fn shapeEditOf(v: *const ShapeEdits, mesh: []const u8, shape: []const u8) ?ShapeEdit {
+    return v.find(mesh, shape) orelse v.find("", pose_.shapeKey(shape));
+}
+
 /// Under the lock.
-fn applyEdits(self: *Posing, bones: []const C.Bone, world: []Mat4, edits: []const own.BoneEdit) void {
+fn applyEdits(self: *Posing, bones: []const C.Bone, world: []Mat4, edits: []const BoneEdit) void {
     const a = self.allocator;
     self.placed.clearRetainingCapacity();
+    const parents = self.parentsOf(bones) orelse return;
     for (edits) |ed| {
-        const b = boneIndex(bones, ed.bone) orelse continue;
-        self.placed.append(a, .{ .bone = b, .matrix = ed.local.matrix() }) catch return;
+        const b = boneIndex(bones, ed.key) orelse continue;
+        const matrix = switch (ed.mode) {
+            .relative => ed.value.matrix(),
+            // Its own place on its parent outright, as a change from what it's animated to
+            .absolute => blk: {
+                const p = parents[b];
+                const local = if (p >= 0 and p < b) world[b].mul(world[@intCast(p)].inverse() orelse continue) else world[b];
+                break :blk ed.value.matrix().mul(local.inverse() orelse continue);
+            },
+        };
+        self.placed.append(a, .{ .bone = b, .matrix = matrix }) catch return;
     }
     if (self.placed.items.len == 0) return;
-    const parents = self.parentsOf(bones) orelse return;
     self.inside.resize(a, bones.len) catch return;
     pose_.apply(parents, world, self.placed.items, self.inside.items);
+}
+
+fn toWorld(v: Scene.View, s: *Scene, e: Entity) Mat4 {
+    return if (v.get(C.Transform, &s.transform, e)) |t| t.value.world else Mat4.identity;
+}
+
+/// Solving one chain to bake it: its changes, each in its bone's own axes.
+const Baking = struct { tip: []const u8, out: *std.ArrayList(pose_.Placed), a: std.mem.Allocator };
+
+/// The live ones in order on `world`, after the edits. Baking, up to and including its chain. Under the lock.
+fn solveChains(self: *Posing, bones: []const C.Bone, world: []Mat4, chains: []const own.IkChain, to_world: Mat4, baking: ?Baking) void {
+    const parents = self.parentsOf(bones) orelse return;
+    self.inside.resize(self.allocator, bones.len) catch return;
+    const from_world = to_world.inverse() orelse Mat4.identity;
+    for (chains) |*c| {
+        const this = if (baking) |b| std.mem.eql(u8, b.tip, c.tip) else false;
+        if (!this and !c.live()) continue;
+        self.solveChain(bones, parents, world, c, from_world, if (this) baking else null);
+        if (this) return;
+    }
+}
+
+/// The chain's bones by index, root first: the tip and up to `count - 1` above it.
+pub fn chainOf(bones: []const C.Bone, tip: u32, count: u32, out: *[max_chain]u32) []u32 {
+    var n: usize = 0;
+    var b: i32 = @intCast(tip);
+    while (b >= 0 and b < bones.len and n < @min(count, max_chain)) {
+        out[n] = @intCast(b);
+        n += 1;
+        const p = bones[@intCast(b)].parent;
+        // Parents come first, so this ends
+        if (p >= b) break;
+        b = p;
+    }
+    std.mem.reverse(u32, out[0..n]);
+    return out[0..n];
+}
+
+/// Turns `c`'s bones as its solver says, weighted, carrying what hangs off them. Under the lock.
+fn solveChain(self: *Posing, bones: []const C.Bone, parents: []const i32, world: []Mat4, c: *const own.IkChain, from_world: Mat4, baking: ?Baking) void {
+    const a = self.allocator;
+    const tip = boneIndex(bones, c.tip) orelse return;
+    var buf: [max_chain]u32 = undefined;
+    const idx = chainOf(bones, tip, c.bones, &buf);
+    if (idx.len == 0) return;
+    self.chain_world.resize(a, idx.len) catch return;
+    self.chain_names.resize(a, idx.len) catch return;
+    const solved = self.chain_world.items;
+    for (idx, solved, self.chain_names.items) |b, *m, *name| {
+        m.* = world[b];
+        name.* = bones[b].name;
+    }
+    const space = if (c.space == .world) from_world else Mat4.identity;
+    const target = Mat4.transform(c.target.position, c.target.rotation, .one).mul(space);
+    const req: ik.Request = .{
+        .target = target.getTranslation(),
+        .pole = if (c.pole) |p| space.transformPoint(p) else null,
+        .iterations = c.iterations,
+        .tolerance = c.tolerance,
+        .options = c.options,
+    };
+    if (!self.solvers.solve(c.solver, &req, self.chain_names.items, solved)) return;
+    if (c.match_rotation) {
+        const last = &solved[solved.len - 1];
+        last.* = .transform(last.getTranslation(), target.rotation(), Local.of(last.*).scale);
+    }
+    const w = std.math.clamp(c.weight, 0, 1);
+    for (idx, solved) |b, want| {
+        const undo = world[b].inverse() orelse continue;
+        var change: Local = .of(want.mul(undo));
+        if (!finite(change)) continue;
+        if (w < 1) change = weighted(change, w);
+        const m = change.matrix();
+        if (baking) |bk| bk.out.append(bk.a, .{ .bone = b, .matrix = m }) catch {};
+        var one = [_]pose_.Placed{.{ .bone = b, .matrix = m }};
+        pose_.apply(parents, world, &one, self.inside.items);
+    }
+}
+
+/// `w` of the way from no change to `l`.
+fn weighted(l: Local, w: f32) Local {
+    return .{
+        .rotation = Quat.identity.slerp(l.rotation, w).normalize(),
+        .position = l.position.scale(w),
+        .scale = math.Vec3.one.lerp(l.scale, w),
+    };
+}
+
+/// A solver that went wrong can hand back NaNs.
+fn finite(l: Local) bool {
+    const r = l.rotation;
+    for ([_]f32{ r.x, r.y, r.z, r.w, l.position.x, l.position.y, l.position.z, l.scale.x, l.scale.y, l.scale.z }) |x| {
+        if (!std.math.isFinite(x)) return false;
+    }
+    return true;
 }
 
 fn parentsOf(self: *Posing, bones: []const C.Bone) ?[]const i32 {
@@ -276,7 +441,7 @@ fn settle(self: *Posing, e: Entity, bones: []const C.Bone, world: []const Mat4) 
     const parents = self.parentsOf(bones) orelse return;
     const now = self.scratch.items;
     @memcpy(now, world);
-    var made: std.ArrayList(own.BoneEdit) = .empty;
+    var made: std.ArrayList(BoneEdit) = .empty;
     defer made.deinit(a);
     for (0..n) |b| {
         const local = for (p.bones) |pb| {
@@ -288,13 +453,13 @@ fn settle(self: *Posing, e: Entity, bones: []const C.Bone, world: []const Mat4) 
         const change: Local = .of(target.mul(undo));
         // Already where the file has it, so it's left to its animation
         if (pose_.nearlyNothing(change)) continue;
-        made.append(a, .{ .bone = bones[b].name, .local = change }) catch return;
+        made.append(a, .{ .key = bones[b].name, .value = change }) catch return;
         // What's stored, which may lose a shear, so the bones after build on what's applied
         var one = [_]pose_.Placed{.{ .bone = @intCast(b), .matrix = change.matrix() }};
         pose_.apply(parents, now, &one, self.inside.items);
     }
     if (made.items.len == 0) return;
-    self.scene.set(own.BoneEdits, &self.edits, e, .{ .edits = made.items }) catch {};
+    self.scene.set(BoneEdits, &self.edits, e, .{ .edits = made.items }) catch {};
     self.scene.undo.snapshot(self.scene);
 }
 
@@ -304,17 +469,17 @@ fn settleShapes(self: *Posing, e: Entity, list: []const C.Shape, weights: []cons
     if (p.shapes_done) return;
     p.shapes_done = true;
     defer self.finish(p);
-    var made: std.ArrayList(own.ShapeEdit) = .empty;
+    var made: std.ArrayList(ShapeEdit) = .empty;
     defer made.deinit(self.allocator);
     for (list, weights) |sh, live| {
         const want = for (p.shapes) |ps| {
             if (std.mem.eql(u8, ps.mesh, sh.mesh) and std.mem.eql(u8, ps.name, sh.name)) break ps.weight;
         } else continue;
         if (@abs(want - live) <= pose_.same_weight) continue;
-        made.append(self.allocator, .{ .mesh = sh.mesh, .shape = sh.name, .weight = want }) catch return;
+        made.append(self.allocator, .{ .scope = sh.mesh, .key = sh.name, .value = want }) catch return;
     }
     if (made.items.len == 0) return;
-    self.scene.set(own.ShapeEdits, &self.shape_edits, e, .{ .edits = made.items }) catch {};
+    self.scene.set(ShapeEdits, &self.shape_edits, e, .{ .edits = made.items }) catch {};
     self.scene.undo.snapshot(self.scene);
 }
 
@@ -343,92 +508,211 @@ pub fn setPicked(self: *Posing, picked: []const Entity) void {
 
 /// `bone`'s change from its animation, in its own axes, if it has one.
 pub fn boneEdit(self: *Posing, e: Entity, bone: []const u8) ?Local {
-    const v = self.scene.view();
-    defer v.end();
-    const got = v.get(own.BoneEdits, &self.edits, e) orelse return null;
-    return got.value.find(bone);
+    return (kinds.get(kinds.Transform, self.scene, &self.edits, e, "", bone) orelse return null).value;
 }
 
 /// Gives `bone` the change, or takes it off for null or one that does nothing.
 pub fn setBone(self: *Posing, e: Entity, bone: []const u8, local: ?Local) void {
-    var arena: std.heap.ArenaAllocator = .init(self.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var next: std.ArrayList(own.BoneEdit) = .empty;
-    {
-        const v = self.scene.view();
-        defer v.end();
-        if (v.get(own.BoneEdits, &self.edits, e)) |got| for (got.value.edits) |ed| {
-            if (std.mem.eql(u8, ed.bone, bone)) continue;
-            next.append(a, .{ .bone = a.dupe(u8, ed.bone) catch return, .local = ed.local }) catch return;
-        };
-    }
-    if (local) |l| if (!pose_.isNothing(l)) next.append(a, .{ .bone = bone, .local = l }) catch return;
-    self.putEdits(e, next.items);
+    kinds.put(kinds.Transform, self.scene, &self.edits, e, "", bone, if (local) |l| .{ .value = l } else null);
 }
 
-fn putEdits(self: *Posing, e: Entity, edits: []const own.BoneEdit) void {
-    if (edits.len == 0) return self.scene.clear(own.BoneEdits, &self.edits, e);
-    self.scene.set(own.BoneEdits, &self.edits, e, .{ .edits = edits }) catch {};
+fn putEdits(self: *Posing, e: Entity, edits: []const BoneEdit) void {
+    kinds.replace(kinds.Transform, self.scene, &self.edits, e, edits);
 }
 
-/// Every bone and shape back to its animation, and any pose file waiting for it dropped.
+/// Every edit of any kind and IK chain off, and any pose file waiting for it dropped.
 pub fn reset(self: *Posing, e: Entity) void {
     {
         self.lock.lock();
         defer self.lock.unlock();
         self.dropPending(e);
     }
-    self.scene.clear(own.BoneEdits, &self.edits, e);
-    self.scene.clear(own.ShapeEdits, &self.shape_edits, e);
+    self.scene.clearEdits(e);
+    self.scene.clear(own.IkChains, &self.chains, e);
 }
 
 /// What goes on a shape: its mesh's own edit, else one for every mesh.
 pub fn shapeEditFor(self: *Posing, e: Entity, mesh: []const u8, shape: []const u8) ?f32 {
     const v = self.scene.view();
     defer v.end();
-    const got = v.get(own.ShapeEdits, &self.shape_edits, e) orelse return null;
-    return got.value.weightFor(mesh, shape);
+    const got = v.get(ShapeEdits, &self.shape_edits, e) orelse return null;
+    return (shapeEditOf(got.value, mesh, shape) orelse return null).value;
 }
 
 /// Sets a shape by mesh, empty for all, or takes it off for null. All meshes' replaces each one's.
 pub fn setShape(self: *Posing, e: Entity, mesh: []const u8, shape: []const u8, weight: ?f32) void {
-    var arena: std.heap.ArenaAllocator = .init(self.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var next: std.ArrayList(own.ShapeEdit) = .empty;
-    {
-        const v = self.scene.view();
-        defer v.end();
-        if (v.get(own.ShapeEdits, &self.shape_edits, e)) |got| for (got.value.edits) |ed| {
-            if (std.mem.eql(u8, ed.mesh, mesh) and std.mem.eql(u8, ed.shape, shape)) continue;
-            if (mesh.len == 0 and ed.mesh.len > 0 and std.mem.eql(u8, shapeKey(ed.shape), shape)) continue;
-            next.append(a, .{ .mesh = a.dupe(u8, ed.mesh) catch return, .shape = a.dupe(u8, ed.shape) catch return, .weight = ed.weight }) catch return;
-        };
-    }
-    if (weight) |w| next.append(a, .{ .mesh = mesh, .shape = shape, .weight = w }) catch return;
-    if (next.items.len == 0) return self.scene.clear(own.ShapeEdits, &self.shape_edits, e);
-    self.scene.set(own.ShapeEdits, &self.shape_edits, e, .{ .edits = next.items }) catch {};
+    const Set = struct {
+        mesh: []const u8,
+        shape: []const u8,
+        weight: ?f32,
+        fn f(c: @This(), a: std.mem.Allocator, list: *std.ArrayList(ShapeEdit)) error{OutOfMemory}!void {
+            var i: usize = 0;
+            while (i < list.items.len) {
+                const ed = list.items[i];
+                const covered = ed.is(c.mesh, c.shape) or (c.mesh.len == 0 and ed.scope.len > 0 and std.mem.eql(u8, shapeKey(ed.key), c.shape));
+                if (covered) _ = list.orderedRemove(i) else i += 1;
+            }
+            if (c.weight) |w| try list.append(a, .{ .scope = c.mesh, .key = c.shape, .value = w });
+        }
+    };
+    kinds.update(kinds.Weight, self.scene, &self.shape_edits, e, Set{ .mesh = mesh, .shape = shape, .weight = weight }, Set.f);
 }
 
 pub fn resetShapes(self: *Posing, e: Entity) void {
-    self.scene.clear(own.ShapeEdits, &self.shape_edits, e);
-}
-
-pub fn hasBoneEdits(self: *Posing, e: Entity) bool {
-    const v = self.scene.view();
-    defer v.end();
-    return v.get(own.BoneEdits, &self.edits, e) != null;
+    self.scene.clear(ShapeEdits, &self.shape_edits, e);
 }
 
 pub fn hasShapeEdits(self: *Posing, e: Entity) bool {
     const v = self.scene.view();
     defer v.end();
-    return v.get(own.ShapeEdits, &self.shape_edits, e) != null;
+    return v.get(ShapeEdits, &self.shape_edits, e) != null;
 }
 
+/// Anything to reset: an edit of any kind, or an IK chain.
 pub fn hasEdits(self: *Posing, e: Entity) bool {
-    return self.hasBoneEdits(e) or self.hasShapeEdits(e);
+    return self.scene.hasEdits(e) or self.hasChains(e);
+}
+
+// Moving, render thread. The caller snapshots once the action's done.
+
+/// Where the game has `e` this frame, if its plugin can move it.
+pub fn gamePlacement(self: *Posing, e: Entity) ?Mat4 {
+    return self.game_placed.at(e, 0);
+}
+
+/// Its move from where the game has it, in its own axes, the only way the editor moves it for now.
+pub fn placement(self: *Posing, e: Entity) ?Local {
+    return (kinds.get(kinds.Transform, self.scene, &self.placements, e, "", "") orelse return null).value;
+}
+
+/// Moves it, or puts it back where the game has it for null or no move.
+pub fn setPlacement(self: *Posing, e: Entity, local: ?Local) void {
+    kinds.put(kinds.Transform, self.scene, &self.placements, e, "", "", if (local) |l| .{ .value = l } else null);
+}
+
+pub fn hasChains(self: *Posing, e: Entity) bool {
+    const v = self.scene.view();
+    defer v.end();
+    return v.get(own.IkChains, &self.chains, e) != null;
+}
+
+// IK chains, render thread. The caller snapshots once the action's done.
+
+/// Puts `chain` on `e`, in place of the one with its tip.
+pub fn setChain(self: *Posing, e: Entity, chain: own.IkChain) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var next: std.ArrayList(own.IkChain) = .empty;
+    var replaced = false;
+    {
+        const v = self.scene.view();
+        defer v.end();
+        if (v.get(own.IkChains, &self.chains, e)) |got| for (got.value.chains) |c| {
+            if (std.mem.eql(u8, c.tip, chain.tip)) {
+                next.append(a, chain) catch return;
+                replaced = true;
+            } else next.append(a, keptChain(a, c) catch return) catch return;
+        };
+    }
+    if (!replaced) next.append(a, chain) catch return;
+    self.scene.set(own.IkChains, &self.chains, e, .{ .chains = next.items }) catch {};
+}
+
+/// The chain ending at `tip`, with its strings in `a`.
+pub fn chainFor(self: *Posing, e: Entity, tip: []const u8, a: std.mem.Allocator) ?own.IkChain {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(own.IkChains, &self.chains, e) orelse return null;
+    return keptChain(a, (got.value.find(tip) orelse return null).*) catch null;
+}
+
+/// Takes off the chain ending at `tip`.
+pub fn removeChain(self: *Posing, e: Entity, tip: []const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var next: std.ArrayList(own.IkChain) = .empty;
+    {
+        const v = self.scene.view();
+        defer v.end();
+        const got = v.get(own.IkChains, &self.chains, e) orelse return;
+        for (got.value.chains) |c| if (!std.mem.eql(u8, c.tip, tip)) next.append(a, keptChain(a, c) catch return) catch return;
+    }
+    self.putChains(e, next.items);
+}
+
+fn putChains(self: *Posing, e: Entity, chains: []const own.IkChain) void {
+    if (chains.len == 0) return self.scene.clear(own.IkChains, &self.chains, e);
+    self.scene.set(own.IkChains, &self.chains, e, .{ .chains = chains }) catch {};
+}
+
+/// Its strings in `a`, so it outlasts the view it came from.
+fn keptChain(a: std.mem.Allocator, c: own.IkChain) error{OutOfMemory}!own.IkChain {
+    var out = c;
+    out.tip = try a.dupe(u8, c.tip);
+    out.solver = try a.dupe(u8, c.solver);
+    out.options = try a.dupe(u8, c.options);
+    return out;
+}
+
+/// The chain ending at `tip` put into the edits as it looks now, and taken off unless it's auto-baked.
+/// False before the character's been posed with it.
+pub fn bake(self: *Posing, e: Entity, tip: []const u8) bool {
+    return self.bakeIn(e, tip) catch false;
+}
+
+fn bakeIn(self: *Posing, e: Entity, tip: []const u8) error{OutOfMemory}!bool {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var world: std.ArrayList(Mat4) = .empty;
+    if (!try self.animated.copy(e, a, &world)) return false;
+    var next: std.ArrayList(BoneEdit) = .empty;
+    var rest: std.ArrayList(own.IkChain) = .empty;
+    var keep = false;
+    {
+        const s = self.scene;
+        const v = s.view();
+        defer v.end();
+        const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return false).value.bones;
+        if (world.items.len != bones.len) return false;
+        const chains = (v.get(own.IkChains, &self.chains, e) orelse return false).value;
+        keep = (chains.find(tip) orelse return false).auto_bake;
+        const edits: []const BoneEdit = if (v.get(BoneEdits, &self.edits, e)) |got| got.value.edits else &.{};
+        var changes: std.ArrayList(pose_.Placed) = .empty;
+        {
+            self.lock.lock();
+            defer self.lock.unlock();
+            self.applyEdits(bones, world.items, edits);
+            self.solveChains(bones, world.items, chains.chains, toWorld(v, s, e), .{ .tip = tip, .out = &changes, .a = a });
+        }
+        // IK's change on top of an edit is the two multiplied, in the same mode
+        for (edits) |ed| {
+            const b = boneIndex(bones, ed.key);
+            const change = for (changes.items) |ch| {
+                if (b != null and ch.bone == b.?) break ch.matrix;
+            } else null;
+            const local: Local = if (change) |m| .of(m.mul(ed.value.matrix())) else ed.value;
+            if (ed.mode == .relative and pose_.isNothing(local)) continue;
+            try next.append(a, .{ .key = try a.dupe(u8, ed.key), .mode = ed.mode, .value = local });
+        }
+        for (changes.items) |ch| {
+            const name = bones[ch.bone].name;
+            const had = for (edits) |ed| {
+                if (std.mem.eql(u8, ed.key, name)) break true;
+            } else false;
+            const local: Local = .of(ch.matrix);
+            if (had or pose_.nearlyNothing(local)) continue;
+            try next.append(a, .{ .key = try a.dupe(u8, name), .value = local });
+        }
+        if (!keep) for (chains.chains) |c| {
+            if (!std.mem.eql(u8, c.tip, tip)) try rest.append(a, try keptChain(a, c));
+        };
+    }
+    self.putEdits(e, next.items);
+    if (!keep) self.putChains(e, rest.items);
+    return true;
 }
 
 pub fn isFrozen(self: *Posing, e: Entity) bool {
@@ -544,7 +828,7 @@ test "a loaded pose is its difference from the skeleton, as edits" {
     // The hand's where the file has it once the elbow's bent, so only the shoulder and elbow are edited
     const v = r.scene.view();
     defer v.end();
-    try testing.expectEqual(2, v.get(own.BoneEdits, &p.edits, kai).?.value.edits.len);
+    try testing.expectEqual(2, v.get(BoneEdits, &p.edits, kai).?.value.edits.len);
 }
 
 test "shapes: every mesh's edit, a mesh's own winning, toggles and freezing" {
@@ -604,4 +888,158 @@ test "posed characters are wanted, and go with their entity" {
     try testing.expect(p.active() and p.wanted(rean));
     r.scene.remove(rean);
     try testing.expect(!p.hasEdits(rean));
+}
+
+const transform = @import("../scene/transform.zig");
+
+/// Shoulder, elbow and hand along x, bent a little up at the elbow, and a finger off the hand.
+const limb = [_]C.Bone{ .{ .name = "shoulder", .parent = -1 }, .{ .name = "elbow", .parent = 0 }, .{ .name = "hand", .parent = 1 }, .{ .name = "finger", .parent = 2 } };
+
+fn limbFrame() [4]Mat4 {
+    return .{ at(0, 0, 0), at(1, 0, 0), at(1.99, 0.1, 0), at(2.49, 0.1, 0) };
+}
+
+fn handChain(target: math.Vec3) own.IkChain {
+    return .{ .tip = "hand", .bones = 3, .solver = "wraith.two_bone", .target = .{ .position = target }, .pole = .init(0, 1, 0) };
+}
+
+test "an IK chain reaches its target after the edits, carrying what hangs off it, weighted" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const kai: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(kai, &limb);
+    const p = &r.posing;
+    const target: math.Vec3 = .init(1, 1, 0.5);
+    p.setChain(kai, handChain(target));
+    try testing.expect(p.active() and p.wanted(kai));
+    var frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(target, 1e-3));
+    // The finger keeps its place on the hand
+    try testing.expectApproxEqAbs(0.5, frame[3].getTranslation().distance(frame[2].getTranslation()), 1e-4);
+    try testing.expect(frame[0].getTranslation().approxEql(.zero, 1e-5));
+
+    // An edit on the shoulder first, and it still gets there
+    p.setBone(kai, "shoulder", .{ .rotation = transform.euler(.init(0, 30, 0)) });
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(target, 1e-3));
+
+    // Halfway's somewhere between
+    var half = handChain(target);
+    half.weight = 0.5;
+    p.setChain(kai, half);
+    p.setBone(kai, "shoulder", null);
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    const got = frame[2].getTranslation();
+    try testing.expect(got.distance(target) > 0.05 and got.distance(.init(1.99, 0.1, 0)) > 0.05);
+
+    // Off, it's left to its animation
+    var off = handChain(target);
+    off.enabled = false;
+    p.setChain(kai, off);
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(.init(1.99, 0.1, 0), 1e-5));
+    p.removeChain(kai, "hand");
+    try testing.expect(!p.hasChains(kai));
+}
+
+test "a world target stays put as the character moves, and an unknown solver does nothing" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const kai: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(kai, &limb);
+    try r.scene.set(C.Transform, &r.scene.transform, kai, .{ .world = at(5, 0, 0) });
+    const p = &r.posing;
+    var chain = handChain(.init(6, 1, 0.5));
+    chain.space = .world;
+    chain.pole = .init(5, 1, 0);
+    p.setChain(kai, chain);
+    var frame = limbFrame();
+    p.pose(kai, &frame);
+    // In the character's space, which is 5 along from the world's
+    try testing.expect(frame[2].getTranslation().approxEql(.init(1, 1, 0.5), 1e-3));
+
+    chain.solver = "nobody.nothing";
+    p.setChain(kai, chain);
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(.init(1.99, 0.1, 0), 1e-5));
+}
+
+test "baking a chain puts what it does into the edits, on top of theirs, and auto-baking keeps the chain" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const kai: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(kai, &limb);
+    const p = &r.posing;
+    const target: math.Vec3 = .init(1, 1, 0.5);
+    p.setBone(kai, "elbow", .{ .rotation = transform.euler(.init(0, 0, 20)) });
+    p.setChain(kai, handChain(target));
+    r.scene.undo.snapshot(&r.scene);
+    // Not posed with it yet
+    try testing.expect(!p.bake(kai, "hand"));
+    var live = limbFrame();
+    p.pose(kai, &live);
+    try testing.expect(p.bake(kai, "hand"));
+    r.scene.undo.snapshot(&r.scene);
+    try testing.expect(!p.hasChains(kai));
+    var baked = limbFrame();
+    p.pose(kai, &baked);
+    for (live, baked) |l, b| try testing.expect(l.approxEql(b, 1e-3));
+
+    // Auto-baked, it isn't solved live, but baking moves the edits and keeps it
+    var auto = handChain(.init(1.2, -0.8, 0));
+    auto.auto_bake = true;
+    p.setChain(kai, auto);
+    var frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].approxEql(baked[2], 1e-4));
+    try testing.expect(p.bake(kai, "hand"));
+    try testing.expect(p.hasChains(kai));
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(.init(1.2, -0.8, 0), 1e-3));
+
+    // Undone back to before the auto-bake's chain, then before the bake
+    r.scene.undo.snapshot(&r.scene);
+    r.scene.undo.undo(&r.scene);
+    try testing.expect(!p.hasChains(kai));
+    r.scene.undo.undo(&r.scene);
+    try testing.expect(p.hasChains(kai));
+    // Reset takes chains off too
+    p.reset(kai);
+    try testing.expect(!p.hasChains(kai) and !p.hasEdits(kai));
+}
+
+test "a move goes on where the game has it, in its own axes, and resets" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const kai: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(kai, &limb);
+    const p = &r.posing;
+    // Not movable till its plugin's placed it
+    try testing.expectEqual(null, p.gamePlacement(kai));
+    var to_world = Mat4.transform(.init(5, 0, 0), transform.euler(.init(0, 0, 90)), .one);
+    try testing.expect(!p.place(kai, &to_world));
+    try testing.expect(p.gamePlacement(kai) != null and !p.hasEdits(kai));
+    // A step along its own x, which it faces along the world's y
+    p.setPlacement(kai, .{ .position = .init(1, 0, 0) });
+    try testing.expect(p.active() and p.wanted(kai));
+    try testing.expect(p.place(kai, &to_world));
+    try testing.expect(to_world.getTranslation().approxEql(.init(5, 1, 0), 1e-5));
+    p.reset(kai);
+    try testing.expectEqual(null, p.placement(kai));
+}
+
+test "a chain is the tip and those above it, root first, as many as there are" {
+    var buf: [max_chain]u32 = undefined;
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, chainOf(&limb, 3, 3, &buf));
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, chainOf(&limb, 2, 10, &buf));
 }

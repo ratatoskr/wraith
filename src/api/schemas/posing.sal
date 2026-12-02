@@ -3,6 +3,16 @@
 
 namespace Wraith;
 
+error PosingError {
+    // Posing hasn't started
+    Unavailable = 1,
+    // Not letters, digits, `_`, `-` and `.`
+    InvalidId,
+    // Too few or many bones
+    InvalidInfo,
+    Failed,
+}
+
 namespace Posing {
     // Scaled, then turned, then moved
     struct Transform {
@@ -30,12 +40,111 @@ namespace Posing {
         string actor;
         // Each bone relative to its parent, as posed
         []BonePose bones;
-        // Only the player's changes, each in its bone's own axes, on top of its animation
+        // Only the player's changes, each in its bone's own axes, on top of its animation. Till version 3
         []BonePose edits;
         // Every shape's weight, as posed
         []ShapePose shapes;
+        // Till version 3
         []ShapePose shape_edits;
+        // IK chains, from version 2
+        []IkChain ik;
+        // Every edit, of every kind, from version 3
+        []Edit changes;
     }
+
+    enum EditMode : u8 {
+        // On top of the game's, which still moves under it
+        relative,
+        // In place of the game's
+        absolute,
+    }
+
+    enum EditValueKind : u8 { transform, weight }
+
+    union EditValue : EditValueKind {
+        Transform transform;
+        f32 weight;
+    }
+
+    // One of the player's edits, of any kind.
+    struct Edit {
+        // Its kind, like `bones`, `shapes` or `placement`
+        string table;
+        // What it's within, like a shape's mesh, empty for every one
+        string scope;
+        // What it's on, like a bone, empty for the character itself
+        string key;
+        EditMode mode;
+        EditValue value;
+    }
+
+    enum IkSpace : u8 {
+        // Moves with the character
+        character,
+        world,
+    }
+
+    // A chain of bones turned so its tip reaches a target, every frame after the edits.
+    struct IkChain {
+        // The last bone, which reaches the target
+        string tip;
+        // How many, the tip and those above it
+        u32 bones;
+        // An `Ik.Info` id, like `wraith.two_bone`, or `plugin.id` for a plugin's
+        string solver;
+        // In `space`. Its rotation only counts with `match_rotation`
+        Transform target;
+        IkSpace space;
+        // Where the bend points, in `space`, with `has_pole`
+        bool has_pole;
+        Vec3 pole;
+        // 0 to 1
+        f32 weight;
+        bool enabled;
+        // Not solved each frame. Moving the target bakes it into the edits instead
+        bool auto_bake;
+        // The tip turned to the target's rotation too
+        bool match_rotation;
+        u32 iterations;
+        f32 tolerance;
+        // The solver's own settings
+        string options;
+    }
+}
+
+// IK solvers a plugin adds for chains to use, like the game's own: `Posing.addSolver`.
+namespace Ik {
+    struct Info {
+        // Letters, digits, `_`, `-` and `.`. Chains name it as `plugin.id`
+        string id;
+        string title;
+        string help;
+        // Bones in a chain it takes, the tip included. 0 for no most
+        u32 min_bones;
+        u32 max_bones;
+        // It bends toward `Request.pole`
+        bool pole;
+    }
+
+    struct Request {
+        // Root first, tip last, each the one before's child, in the character's space, row vectors
+        []Mat4 chain;
+        []string bones;
+        // Where the tip goes, in the character's space
+        Vec3 target;
+        bool has_pole;
+        Vec3 pole;
+        u32 iterations;
+        f32 tolerance;
+        // The chain's own settings, as `DrawOptions` left them
+        string options;
+    }
+
+    // Any thread, each chain each frame. The chain solved, root first, or empty to leave it, read before
+    // the next call. Don't call `Posing` from inside it.
+    fn []Mat4 Solve(Request request);
+    // Render thread, under Wraith's settings for a chain: its own, returning `options` as changed.
+    fn string DrawOptions(string options);
 }
 
 trait Posing {
@@ -50,4 +159,10 @@ trait Posing {
     void shapes(Scene.Id entity, f32* weights);
     // Whether the player's picked or posed it, so the game can animate it in full.
     bool wanted(Scene.Id entity);
+    // Each frame per movable entity, before `pose`: `to_world`, where the game has it, becomes where the
+    // player's moved it, which its bones are handed over relative to. True if it's moved.
+    bool place(Scene.Id entity, inout Mat4 to_world);
+    // An IK solver chains can pick, till it's removed or the plugin goes. The same id replaces it.
+    void!PosingError addSolver(Ik.Info info, keep Ik.Solve solve, keep ?Ik.DrawOptions options);
+    void removeSolver(string id);
 }

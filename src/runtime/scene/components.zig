@@ -174,15 +174,15 @@ pub const Camera = struct {
 
 pub const Axis = enum(u8) { pos_y, neg_y, pos_z, neg_z, pos_x, neg_x };
 
-/// How the game's world is laid out, so moving and looking go the right way.
-pub const Space = struct {
+/// How the game's world is laid out, from `Game.setWorld`. Not a component.
+pub const World = struct {
     up: Axis,
     look: Axis,
     left_handed: bool,
     /// Game units per metre, like 100 in Unreal
     metre: f32,
 
-    pub fn summary(v: *const Space, buf: []u8) []const u8 {
+    pub fn summary(v: *const World, buf: []u8) []const u8 {
         return print(buf, "{t} up, looking {t}, {s}-handed, {d} a metre", .{ v.up, v.look, if (v.left_handed) "left" else "right", v.metre });
     }
 };

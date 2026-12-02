@@ -177,7 +177,7 @@ pub fn draw(self: *SceneWindow) void {
     self.drawCameraTools();
     drawToolbarParts();
     self.updatePosing(s);
-    if (self.view.update(s, &self.selection)) |clicked| self.selection.click(clicked.entity, clicked.bone, ui.mods().ctrl);
+    if (self.view.update(s, &self.selection)) |clicked| self.selection.clickPart(clicked.entity, clicked.bone, clicked.part, ui.mods().ctrl);
     var f: Frame = .{ .a = self.arena.allocator(), .scene = s, .view = s.view() };
     defer f.view.end();
     f.gather() catch {
@@ -194,9 +194,12 @@ pub fn draw(self: *SceneWindow) void {
     }
 }
 
-/// Undo and redo, by button, or by its keys while it has focus.
+/// Undo and redo, by button, or by key while it or the game has focus.
 fn drawUndo(self: *SceneWindow, s: *Scene) void {
-    const focused = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_RootAndChildWindows);
+    const own = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_RootAndChildWindows);
+    const other = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_AnyWindow);
+    // Not halfway through a drag, which is one step once it's let go
+    const focused = (own or !other) and self.view.drag_from == null;
     var undo_pressed = false;
     var redo_pressed = false;
     var undo_buf: [64]u8 = undefined;
@@ -288,6 +291,11 @@ fn drawToolbarParts() void {
 }
 
 /// Opens and closes it by its key. From the shell each frame, open or not.
+/// Closed, its gizmo goes with it.
+pub fn onClose(self: *SceneWindow) void {
+    self.view.close();
+}
+
 pub fn takeWindowKey(self: *SceneWindow) void {
     const k = if (self.keys) |*k| k else return;
     if (!k.take(.window)) return;
@@ -441,7 +449,6 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     const skeleton = f.view.get(C.Skeleton, &s.skeleton, e);
     const attachment = f.view.get(C.Attachment, &s.attachment, e);
     const camera = f.view.get(C.Camera, &s.camera, e);
-    const space = f.view.get(C.Space, &s.space, e);
     if (name == null and parent == null and transform == null and skeleton == null and attachment == null and camera == null) {
         ui.textDisabled("It's gone.", .{});
         return;
@@ -464,8 +471,8 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     }
     if (transform) |t| self.drawTransform(e, t.value.world, camera != null);
     if (skeleton != null) self.posing.draw(f.a, s, f.view, e, if (self.keys) |*k| k else null, &self.selection);
-    if (camera) |cam| self.drawCamera(e, cam.value.*, if (space) |sp| sp.value.* else null, f.label(e));
-    inline for (.{ .{ "name", name != null }, .{ "parent", parent != null }, .{ "transform", transform != null }, .{ "skeleton", skeleton != null }, .{ "attachment", attachment != null }, .{ "camera", camera != null }, .{ "space", space != null } }) |k| {
+    if (camera) |cam| self.drawCamera(e, cam.value.*, host.game.world(), f.label(e));
+    inline for (.{ .{ "name", name != null }, .{ "parent", parent != null }, .{ "transform", transform != null }, .{ "skeleton", skeleton != null }, .{ "attachment", attachment != null }, .{ "camera", camera != null } }) |k| {
         if (k[1]) drawParts(k[0], e);
     }
     if (f.children.get(e)) |kids| {
@@ -477,7 +484,7 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
 }
 
 /// A camera: its lens, whether it's on screen, and what its plugin does with it.
-fn drawCamera(self: *SceneWindow, e: Entity, cam: C.Camera, space: ?C.Space, label: []const u8) void {
+fn drawCamera(self: *SceneWindow, e: Entity, cam: C.Camera, space: ?C.World, label: []const u8) void {
     ui.separatorText("Camera");
     if (self.movable(e, true)) |f| {
         if (f.fovNow()) |degrees| {
@@ -561,17 +568,20 @@ fn pluginMenu(owner: usize) void {
     ui.tooltip("Where the view is.", .{});
 }
 
-/// Turn, position and scale. Only the camera on screen can be moved, through the free camera.
+/// Turn, position and scale, editable for the camera on screen and characters that can be moved.
 fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: bool) void {
     ui.separatorText("Transform");
     const free = self.movable(e, is_camera);
+    const posing = host.posing.posing;
+    // Where the game has it, for one its plugin can move
+    const game: ?math.Mat4 = if (is_camera) null else if (posing) |p| p.gamePlacement(e) else null;
     var current: transform_.Local = .of(if (free) |f| f.transform() orelse world else world);
     // Another's degrees still do if it has the same turn
     if (@abs(self.shown_turn.dot(current.rotation)) < 1 - 1e-6) {
         self.shown_degrees = transform_.eulerOf(current.rotation);
         self.shown_turn = current.rotation;
     }
-    const fixed = ui.disabled(free == null);
+    const fixed = ui.disabled(free == null and game == null);
     defer fixed.end();
     var changed = false;
     if (ui.drag("Rotation", &self.shown_degrees, 0.25)) {
@@ -580,19 +590,38 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
         changed = true;
     }
     actionDone();
-    changed = ui.drag("Position", &current.position, 0.002) or changed;
+    changed = ui.drag("Position", &current.position, 0.002 * host.game.metre()) or changed;
     actionDone();
     // A camera's scale means nothing
-    if (!is_camera) _ = ui.drag("Scale", &current.scale, 0.002);
+    if (!is_camera) {
+        if (ui.drag("Scale", &current.scale, 0.002)) changed = changed or game != null;
+        actionDone();
+    }
     if (free != null) {
         ui.textDisabled("Moving it turns the free camera on. Double-click a box to type.", .{});
     } else if (is_camera) {
         ui.textDisabled("Show it to move it.", .{});
+    } else if (game != null) {
+        const p = posing.?;
+        {
+            const none = ui.disabled(p.placement(e) == null);
+            defer none.end();
+            if (ui.smallButton("Put back")) {
+                p.setPlacement(e, null);
+                if (host.scene.scene) |s| s.undo.snapshot(s);
+            }
+        }
+        ui.sameLine();
+        ui.textDisabled("Only how it looks: the game still has it where it was.", .{});
     } else ui.textDisabled("Where the game has it.", .{});
     if (changed) if (free) |f| {
         var after = f.placementNow() orelse return;
         after.world = current.matrix();
         placeCamera(f, e, after);
+    } else if (game) |g| {
+        // As a change in its own axes from where the game has it
+        const undo = g.inverse() orelse return;
+        posing.?.setPlacement(e, .of(current.matrix().mul(undo)));
     };
 }
 
@@ -600,7 +629,8 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
 fn placeCamera(free: *FreeCamera, e: Entity, after: FreeCamera.Placement) void {
     free.place(after);
     const s = free.in_scene orelse return;
-    s.set(FreeCamera.Placement, &free.placements.?, e, after) catch {};
+    const one = [_]FreeCamera.Views.One{.{ .value = after }};
+    s.set(FreeCamera.Views, &free.placements.?, e, .{ .edits = &one }) catch {};
 }
 
 /// Once the widget just drawn's let go after changing something, that's one step to undo.

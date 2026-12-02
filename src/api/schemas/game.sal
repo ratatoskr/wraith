@@ -56,6 +56,18 @@ namespace Game {
         string wraith_version;
     }
 
+    enum Axis : u8 { pos_y, neg_y, pos_z, neg_z, pos_x, neg_x }
+
+    // How the game's world is laid out, for the free camera and sizing distances like a drag's.
+    struct World {
+        Axis up;
+        // Ahead
+        Axis look;
+        bool left_handed;
+        // Game units per metre, like 100 in Unreal
+        f32 metre;
+    }
+
     // Sets the game's speed the plugin's own way, like an engine time scale. False falls back to
     // hooking the clocks. Any thread; keep it quick and don't set the speed from it.
     fn bool SpeedHandler(f64 speed);
@@ -80,4 +92,6 @@ trait Game {
     // plugin's say beats an engine's, which beats the rest, then the newest, till that plugin goes.
     void setSpeedControl(bool on);
     bool speedControl();
+    // How the game's world is laid out. Once's enough; the last set counts till its plugin goes.
+    void setWorld(World world);
 }

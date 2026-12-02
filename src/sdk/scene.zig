@@ -7,7 +7,6 @@ const Mat4 = @import("tuft_math").Mat4;
 const W = api.wraith;
 
 pub const Component = W.Scene.Component;
-pub const Space = W.Scene.Space;
 pub const Id = W.Scene.Id;
 pub const Kind = W.Scene.Kind;
 
@@ -48,11 +47,6 @@ pub fn setCamera(key: u64, view: Mat4, projection: Mat4, lens: Lens) void {
     const world = view.inverse() orelse return;
     set(camera(key), .{ .transform = world });
     set(camera(key), .{ .camera = .{ .projection = projection, .fov = lens.fov, .near = lens.near, .far = lens.far } });
-}
-
-/// How the game's world is laid out, for the free camera. Each frame's fine.
-pub fn setSpace(key: u64, space: Space) void {
-    set(camera(key), .{ .space = space });
 }
 
 pub const ComponentKind = W.Scene.ComponentKind;

@@ -1,5 +1,5 @@
-//! Over the game while the scene window's open: posed skeletons to pick, and a gizmo on the active
-//! bone, one undo step a drag. Render thread.
+//! Over the game while the scene window's open: skeletons to pick, IK targets, and a gizmo on the active
+//! one, one undo step a drag. Render thread.
 
 const SceneView = @This();
 
@@ -10,6 +10,7 @@ const math = @import("tuft_math");
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Posing = @import("../../posing/Posing.zig");
+const posing_parts = @import("../../posing/components.zig");
 const Gizmos = @import("../Gizmos.zig");
 
 const Registry = @import("../../settings/Registry.zig");
@@ -31,6 +32,8 @@ const dim_colour = ui.rgba(160, 160, 160, 120);
 const joint_colour = ui.rgba(90, 220, 120, 255);
 const picked_colour = ui.rgba(255, 190, 60, 255);
 const hover_colour = ui.rgba(255, 255, 255, 255);
+const target_colour = ui.rgba(80, 200, 255, 230);
+const pole_colour = ui.rgba(220, 120, 255, 200);
 /// How near, in pixels, a click has to be
 const pick_radius = 10;
 
@@ -41,8 +44,16 @@ const show_options = [_][]const u8{ "The one being posed", "Everyone", "No one" 
 /// A bone being dragged, its edit and where it was as the drag started.
 const Dragged = struct { entity: Entity, bone_buf: [128]u8 = undefined, bone_len: usize = 0, own: Mat4, world: Mat4 };
 
-/// A bone clicked on over the game, for the scene window to pick.
-pub const Clicked = struct { entity: Entity, bone: []const u8 };
+/// A bone, or a part of it like its IK chain's pole, clicked on over the game, for the scene window to pick.
+pub const Clicked = struct { entity: Entity, bone: []const u8, part: Selection.Part = .whole };
+
+/// The nearest thing to the mouse that can be clicked: a bone, or a chain's target or pole, on its tip.
+const Hit = struct {
+    entity: Entity,
+    bone: usize,
+    part: Selection.Part,
+    at: ui.Vec2,
+};
 
 registry: ?*Registry = null,
 show: ?*Registry.Setting = null,
@@ -121,6 +132,11 @@ pub fn update(self: *SceneView, s: *Scene, sel: *const Selection) ?Clicked {
     return self.drawSkeletons(s, p, view_proj, sel, on_gizmo);
 }
 
+/// Its window's closed, so the gizmo goes, and any drag with it.
+pub fn close(self: *SceneView) void {
+    if (self.gizmo) |g| _ = self.hide(g);
+}
+
 fn hide(self: *SceneView, gizmo: *Gizmos.Gizmo) ?Clicked {
     self.endDrag(null);
     // Even when not shown, or it'd be left where it was
@@ -138,7 +154,7 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
     const draw_list = ui.getBackgroundDrawList();
     const mouse = ui.getMousePos();
     const free = !ui.getIO().WantCaptureMouse and !on_gizmo;
-    var best: ?struct { entity: Entity, bone: usize, at: ui.Vec2 } = null;
+    var best: ?Hit = null;
     var best_dist: f32 = pick_radius * pick_radius;
     const v = s.view();
     defer v.end();
@@ -169,20 +185,70 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
             const d = dx * dx + dy * dy;
             if (d < best_dist) {
                 best_dist = d;
-                best = .{ .entity = e, .bone = i, .at = at };
+                best = .{ .entity = e, .bone = i, .part = .whole, .at = at };
             }
         }
+    }
+    for (self.entities.items) |e| {
+        if (!sel.touches(e)) continue;
+        const chains = v.get(posing_parts.IkChains, &p.chains, e) orelse continue;
+        drawTargets(s, v, p, e, chains.value.chains, view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
     }
     const b = best orelse return null;
     const bones = (v.get(C.Skeleton, &s.skeleton, b.entity) orelse return null).value.bones;
     const name = bones[b.bone].name;
-    draw_list.addCircle(b.at, 6, hover_colour, 1.5);
+    draw_list.addCircle(b.at, if (b.part == .whole) 6 else 8, hover_colour, 1.5);
     const who = if (v.get(C.Name, &s.name, b.entity)) |n| n.value.text else "";
-    ui.mouseTooltip("{s}{s}{s}", .{ who, if (who.len > 0) ": " else "", name });
+    const what = switch (b.part) {
+        .whole => "",
+        .ik_target => " IK target",
+        .ik_pole => " IK pole",
+    };
+    ui.mouseTooltip("{s}{s}{s}{s}", .{ who, if (who.len > 0) ": " else "", name, what });
     if (!ui.isMouseClicked(.left)) return null;
     const n = @min(name.len, self.clicked_buf.len);
     @memcpy(self.clicked_buf[0..n], name[0..n]);
-    return .{ .entity = b.entity, .bone = self.clicked_buf[0..n] };
+    return .{ .entity = b.entity, .bone = self.clicked_buf[0..n], .part = b.part };
+}
+
+/// Looking for what's nearest the mouse.
+const Seek = struct {
+    mouse: ui.Vec2,
+    best: *?Hit,
+    dist: *f32,
+
+    /// Handles sit on or near their tip, so they win over a bone as near.
+    fn offer(k: Seek, e: Entity, bone: usize, part: Selection.Part, at: ui.Vec2) void {
+        const dx = at[0] - k.mouse[0];
+        const dy = at[1] - k.mouse[1];
+        const d = (dx * dx + dy * dy) * 0.5;
+        if (d >= k.dist.*) return;
+        k.dist.* = d;
+        k.best.* = .{ .entity = e, .bone = bone, .part = part, .at = at };
+    }
+};
+
+/// Each chain's target, ringed, with a line from its tip, and its pole, if it has one, off its middle.
+fn drawTargets(s: *Scene, v: Scene.View, p: *Posing, e: Entity, chains: []const posing_parts.IkChain, view_proj: Mat4, draw_list: anytype, thickness: f32, seek: ?Seek) void {
+    const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return).value.bones;
+    const to_world = if (v.get(C.Transform, &s.transform, e)) |t| t.value.world else Mat4.identity;
+    for (chains) |c| {
+        const space = if (c.space == .character) to_world else Mat4.identity;
+        const at = project(view_proj, space.transformPoint(c.target.position)) orelse continue;
+        const colour = if (c.enabled) target_colour else dim_colour;
+        const tip = Posing.boneIndex(bones, c.tip) orelse continue;
+        if (p.posed.at(e, tip)) |m| if (project(view_proj, to_world.transformPoint(m.getTranslation()))) |from| draw_list.addLine(from, at, colour, thickness);
+        draw_list.addCircle(at, 6, colour, 2);
+        draw_list.addCircleFilled(at, 2.5, colour);
+        if (seek) |k| k.offer(e, tip, .ik_target, at);
+        const pole = c.pole orelse continue;
+        const pole_at = project(view_proj, space.transformPoint(pole)) orelse continue;
+        var buf: [Posing.max_chain]u32 = undefined;
+        const idx = Posing.chainOf(bones, tip, c.bones, &buf);
+        if (idx.len >= 3) if (p.posed.at(e, idx[idx.len / 2])) |m| if (project(view_proj, to_world.transformPoint(m.getTranslation()))) |mid| draw_list.addLine(mid, pole_at, pole_colour, 1);
+        draw_list.addCircleFilled(pole_at, 4, pole_colour);
+        if (seek) |k| k.offer(e, tip, .ik_pole, pole_at);
+    }
 }
 
 fn whose(self: *const SceneView) Show {
@@ -207,7 +273,8 @@ fn project(view_proj: Mat4, p: Vec3) ?ui.Vec2 {
 fn updateGizmo(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: *const Selection) bool {
     const pick = sel.active() orelse return self.noGizmo(g);
     const e = pick.entity;
-    const name = pick.bone() orelse return self.noGizmo(g);
+    const name = pick.bone() orelse return self.updateActor(s, p, g, e);
+    if (self.updateTarget(s, p, g, sel, e, name, pick.part)) |hovered| return hovered;
     const own_world = boneWorld(s, p, e, name) orelse return self.noGizmo(g);
     // In front when it's on a new bone, so another's gizmo shown since keeps its place till then
     const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind), name);
@@ -226,6 +293,85 @@ fn updateGizmo(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: *
     const at = if (self.pivot == .middle) if (self.middle(s, p, sel)) |c| Mat4.fromRows(own_world.row(0), own_world.row(1), own_world.row(2), c.withW(1)) else own_world else own_world;
     self.placed = at;
     g.place(at);
+    return g.isHovered();
+}
+
+/// On the target, when the active bone's the tip of a chain that's on, else null. True while hovered.
+fn updateTarget(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: *const Selection, e: Entity, name: []const u8, part: Selection.Part) ?bool {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
+    var c = p.chainFor(e, name, arena.allocator()) orelse return null;
+    if (!c.enabled) return null;
+    const to_world = blk: {
+        const v = s.view();
+        defer v.end();
+        break :blk if (v.get(C.Transform, &s.transform, e)) |t| t.value.world else Mat4.identity;
+    };
+    const space = if (c.space == .character) to_world else Mat4.identity;
+    // On the pole when that's what's picked, while there is one
+    const on_pole = part == .ik_pole and c.pole != null;
+    const world = if (on_pole)
+        Mat4.translation(space.transformPoint(c.pole.?))
+    else
+        Mat4.transform(c.target.position, c.target.rotation, .one).mul(space);
+    // Its own key, so it comes in front as it swaps from the bone to the target or the pole
+    const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind) ^ (if (on_pole) @as(u64, 0x2c) else 0x1c), name);
+    if (self.shown_for != key) {
+        g.show();
+        self.shown_for = key;
+    }
+    // A target has no size, and a pole's only a place
+    g.setTool(if (on_pole or self.tool == .scale) .move else self.tool);
+    g.setWorldAxes(on_pole or self.world_axes);
+    if (g.takeMoved()) |to| {
+        if (self.drag_from == null) {
+            self.drag_from = self.placed;
+            self.dragged.clearRetainingCapacity();
+        }
+        const t = to.mul(space.inverse() orelse Mat4.identity);
+        if (on_pole) {
+            c.pole = t.getTranslation();
+            p.setChain(e, c);
+        } else {
+            // As its boxes show it, so other picks move the same way, their targets too
+            const before: ScenePosing.Edited = .of(p, e, name, arena.allocator());
+            c.target = .{ .position = t.getTranslation(), .rotation = t.rotation() };
+            p.setChain(e, c);
+            const after: ScenePosing.Edited = .of(p, e, name, arena.allocator());
+            ScenePosing.changePicked(s, p, sel, e, name, before.local, after.local);
+        }
+        if (c.auto_bake) _ = p.bake(e, c.tip);
+    }
+    if (self.drag_from != null and !g.isDragging()) self.endDrag(s);
+    self.placed = world;
+    g.place(world);
+    return g.isHovered();
+}
+
+/// On a character itself, when its plugin can move it. True while the mouse is on it.
+fn updateActor(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, e: Entity) bool {
+    const game = p.gamePlacement(e) orelse return self.noGizmo(g);
+    const undo = game.inverse() orelse return self.noGizmo(g);
+    const moved = p.placement(e) orelse Posing.Local{};
+    const world = moved.matrix().mul(game);
+    const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind) ^ 0x3c, "");
+    if (self.shown_for != key) {
+        g.show();
+        self.shown_for = key;
+    }
+    g.setTool(self.tool);
+    g.setWorldAxes(self.world_axes);
+    if (g.takeMoved()) |to| {
+        if (self.drag_from == null) {
+            self.drag_from = self.placed;
+            self.dragged.clearRetainingCapacity();
+        }
+        // As a change in its own axes from where the game has it
+        p.setPlacement(e, .of(to.mul(undo)));
+    }
+    if (self.drag_from != null and !g.isDragging()) self.endDrag(s);
+    self.placed = world;
+    g.place(world);
     return g.isHovered();
 }
 

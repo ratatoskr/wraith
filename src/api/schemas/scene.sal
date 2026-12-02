@@ -47,18 +47,7 @@ namespace Scene {
         f32 far;
     }
 
-    enum Axis : u8 { pos_y, neg_y, pos_z, neg_z, pos_x, neg_x }
-
-    // How the game's world is laid out, so moving and looking go the right way.
-    struct Space {
-        Axis up;
-        Axis look;
-        bool left_handed;
-        // Game units per metre, like 100 in Unreal
-        f32 metre;
-    }
-
-    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, space, shapes }
+    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes }
 
     union Component : ComponentKind {
         // Shown in lists, like a character's name or a model's file
@@ -72,8 +61,6 @@ namespace Scene {
         // The parent's bone it hangs off, by name, for an entity whose parent has a skeleton
         string attachment;
         Camera camera;
-        // On a camera, for the free camera
-        Space space;
         // Its blend shapes, in the order its weights come in
         []Shape shapes;
     }
