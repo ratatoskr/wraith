@@ -573,6 +573,7 @@ test "a real game's C#, through the API" {
         \\}
     }});
     defer schemas.destroy();
+    schemas.setHome("kai");
     try testing.expectEqual(try m.staticAddress("System.String", "Empty"), try schemas.address("CsString.Empty"));
     const Concat = *const fn (srt.String, srt.String) callconv(.c) srt.String;
     const concat_of: Concat = @ptrFromInt(try schemas.address("CsString.concat"));
@@ -638,6 +639,9 @@ test "a real game's C#, through the API" {
     try testing.expectEqual(3.0, (try m.invoke("System.Math", "Sqrt", 0, &.{.{ .kind = .integer, .integer = 9 }})).number);
     // An instance method, on the string from before
     try testing.expectEqual(8, (try m.invoke("System.String", "get_Length", made, &.{})).integer);
+    // An abstract method reaches the object's override
+    const string_type = try m.typeObject("System.String");
+    try testing.expectEqualStrings("System.String", (try m.invoke("System.Type", "get_FullName", string_type, &.{})).text);
     try testing.expectError(error.Threw, m.invoke("System.Int32", "Parse", 0, &.{.{ .kind = .text, .text = "nope" }}));
     try testing.expectError(error.NotFound, m.invoke("System.Int32", "Parse", 0, &.{}));
     // From a thread the runtime doesn't know, it runs on Wraith's own
@@ -654,8 +658,15 @@ test "a real game's C#, through the API" {
         fn threadId() callconv(.c) usize {
             return std.Thread.getCurrentId();
         }
+        // From a thread the runtime doesn't know, as this one's attached
+        fn ask(area: W.Managed, out: *usize) void {
+            out.* = area.callNative(@intFromPtr(&threadId)) catch 0;
+        }
     };
-    try testing.expectEqual(@as(usize, global().thread_id.load(.acquire)), try m.callNative(@intFromPtr(&OnWorker.threadId)));
+    var ran_on: usize = 0;
+    const asker = try std.Thread.spawn(.{}, OnWorker.ask, .{ m, &ran_on });
+    asker.join();
+    try testing.expectEqual(@as(usize, global().thread_id.load(.acquire)), ran_on);
     try testing.expectError(error.NotFound, m.callNative(0));
 
     // Garbage isn't an object, and doesn't crash
@@ -741,6 +752,7 @@ test "CoreCLR's C#, through the API" {
     try testing.expectEqualStrings("System.String", try m.classOf(now));
     try testing.expectEqualStrings("Velvet ✦", try m.readString(now));
     try testing.expectEqual(8, (try m.invoke("System.String", "get_Length", now, &.{})).integer);
+    try testing.expectEqualStrings("System.String", (try m.invoke("System.Type", "get_FullName", try m.typeObject("System.String"), &.{})).text);
     m.release(handle);
     try testing.expectError(error.NotFound, m.heldAt(handle));
 

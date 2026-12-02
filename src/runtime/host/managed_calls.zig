@@ -116,6 +116,7 @@ const Binding = struct {
     /// Found on first use, and again once the runtime says what was found could be gone
     method: Atomic(usize) = .init(0),
     seen: Atomic(u32) = .init(0),
+    stops: Atomic(u32) = .init(0),
     warned: Atomic(bool) = .init(false),
 
     fn warnOnce(b: *Binding, comptime message: []const u8, args: anytype) void {
@@ -177,12 +178,14 @@ const PickError = error{ NotFound, Ambiguous };
 /// On a thread that can call in.
 fn resolve(rt: *const Runtime, b: *Binding) PickError!*Method {
     const now = rt.changes();
+    const stops = global().stops.load(.acquire);
     const have = b.method.load(.acquire);
-    if (have != 0 and b.seen.load(.acquire) == now) return @ptrFromInt(have);
+    if (have != 0 and b.seen.load(.acquire) == now and b.stops.load(.acquire) == stops) return @ptrFromInt(have);
     const c = ManagedRuntime.findClass(rt, b.class) orelse return error.NotFound;
     const m = try pick(rt, c, b);
     b.method.store(@intFromPtr(m), .release);
     b.seen.store(now, .release);
+    b.stops.store(stops, .release);
     return m;
 }
 

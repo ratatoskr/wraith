@@ -65,6 +65,8 @@ attaches: bool = true,
 methods: std.StringHashMapUnmanaged(usize) = .empty,
 /// The runtime's `changes` when `methods` was last known good.
 methods_seen: Atomic(u32) = .init(0),
+/// Counts stops, so what's kept from one runtime isn't used with the next.
+stops: Atomic(u32) = .init(0),
 /// For joining CoreCLR, which writes a small config file to `clr_dir` first.
 io: ?std.Io = null,
 clr_dir: ?[]const u8 = null,
@@ -180,6 +182,7 @@ pub fn stop(self: *Managed) void {
     if (self.clr_dir) |d| gpa.free(d);
     self.clr_dir = null;
     self.found.store(0, .release);
+    _ = self.stops.fetchAdd(1, .acq_rel);
     self.state.store(.off, .release);
 }
 

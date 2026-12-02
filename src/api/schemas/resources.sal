@@ -1,0 +1,100 @@
+// What the game asks for by name, like an asset, a bundle or a file, as the engine and game plugins
+// that see it report it. Each request has the ids the game asked with, then any it resolved to, so
+// every engine's comes out the same way. Any thread.
+
+namespace Wraith;
+
+error ResourceError { Failed = 1 }
+
+namespace Resources {
+    // What's asked for.
+    enum Kind : u8 {
+        // A file, loose or packed, like an FFXIV game path
+        file,
+        // A container of assets, like a Unity asset bundle
+        bundle,
+        // One thing in a bundle or the game's own, like a texture
+        asset,
+        // An Unreal package
+        package,
+        // A scene or map
+        scene,
+        other,
+    }
+
+    bitfield Kinds : u8 { bool file; bool bundle; bool asset; bool package; bool scene; bool other; }
+
+    // How an id names it.
+    enum IdForm : u8 {
+        // Like `chara/equipment/e0001/model/c0101e0001_top.mdl` or `/Game/Maps/Town`
+        path,
+        // Like an asset's name in its bundle
+        name,
+        // Like an addressable's address
+        key,
+        // In `value`, with its hex in `text`
+        hash,
+        // As text, like `3f9a0c1e-...`
+        guid,
+        // An id the engine gave it, in `value`, with its hex in `text`
+        number,
+    }
+
+    struct Id {
+        IdForm form;
+        // What it's unique in, like a bundle, catalog or archive. Empty for the whole game
+        string scope;
+        string text;
+        // For `hash` and `number`
+        u64 value;
+    }
+
+    enum Outcome : u8 {
+        // Not known yet, like an async load that's still going
+        asked,
+        loaded,
+        missing,
+    }
+
+    struct Request {
+        Kind kind;
+        // The one the game asked with first, then any it resolved to
+        []Id ids;
+        // What it's loaded as, like `Texture2D`, or empty
+        string type;
+        Outcome outcome;
+        // The plugin that reported it. Filled in by Wraith
+        string source;
+        // The thread that asked. Filled in by Wraith
+        u32 thread;
+        // Since the first request Wraith heard. Filled in by Wraith
+        u64 time_ms;
+        // Back to back repeats it stands for, from `recent`. Filled in by Wraith
+        u32 count;
+    }
+
+    // On the thread that reported it, which the game may be waiting on, so keep it quick.
+    fn void Handler(Request request);
+
+    // A plugin's way to report what the game asks for. Gone with the plugin.
+    trait Feed {
+        // Watches hear it on this thread before this returns.
+        void report(Request request);
+        // Fine to call twice.
+        void remove();
+    }
+
+    trait Watch {
+        // Waits for the handler if it's running, unless called from inside it. Fine to call twice.
+        void cancel();
+    }
+}
+
+trait Resources {
+    // For a plugin that sees what the game asks for, like an engine plugin.
+    Resources.Feed!ResourceError addFeed();
+    // The newest requests of those kinds, oldest first, up to `max`. Good till this thread's next call.
+    []Resources.Request recent(Resources.Kinds kinds, u32 max);
+    // Hears every request of those kinds from now. Till it's cancelled or the plugin goes.
+    Resources.Watch!ResourceError addWatch(Resources.Kinds kinds, keep Resources.Handler handler);
+}

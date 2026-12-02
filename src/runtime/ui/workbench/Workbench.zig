@@ -55,6 +55,7 @@ pub const Hooks = @import("panels/Hooks.zig");
 pub const Claims = @import("panels/Claims.zig");
 pub const VfsPanel = @import("panels/VfsPanel.zig");
 pub const ScenePanel = @import("panels/ScenePanel.zig");
+pub const ResourcesPanel = @import("panels/ResourcesPanel.zig");
 pub const PermissionsPanel = @import("panels/Permissions.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
@@ -131,6 +132,7 @@ pub const Panels = struct {
     hooks: Hooks,
     claims: Claims,
     vfs: VfsPanel,
+    resources: ResourcesPanel = .{},
     permissions: PermissionsPanel,
     scene: ScenePanel,
     log: Log = .{},
@@ -172,6 +174,7 @@ pub const Own = enum {
     hooks,
     claims,
     vfs,
+    resources,
     permissions,
     scene,
 };
@@ -215,6 +218,7 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .hooks = .{ .title = "Hooks", .panel = "hooks", .parent = .diagnostics },
     .claims = .{ .title = "Claims", .panel = "claims", .parent = .diagnostics },
     .vfs = .{ .title = "VFS", .panel = "vfs", .parent = .diagnostics },
+    .resources = .{ .title = "Resources", .panel = "resources", .parent = .diagnostics },
     .permissions = .{ .title = "Permissions", .panel = "permissions", .parent = .diagnostics },
     .scene = .{ .title = "Scene", .panel = "scene", .parent = .diagnostics },
 });
@@ -484,6 +488,7 @@ pub const Tag = enum {
     hooks,
     claims,
     vfs,
+    resources,
     permissions,
     scene,
     // In Scripts, split
@@ -621,7 +626,7 @@ pub fn destroy(self: *Workbench) void {
     self.panels.search.deinit();
     self.panels.accesses.deinit();
     self.panels.addresses.deinit();
-    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
+    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "resources", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
     for (self.documents.items) |d| Documents.freeDocument(self, d);
     self.project_menu.deinit();
     self.sig_maker.deinit();

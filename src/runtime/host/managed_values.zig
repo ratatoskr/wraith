@@ -145,8 +145,9 @@ pub fn describe(rt: *const Runtime, a: Allocator, e: *Object) []const u8 {
 }
 
 /// Calls `m` with `args` converted for its parameters. `target` is the object, or 0 for statics.
-pub fn call(rt: *const Runtime, a: Allocator, m: *Method, target: usize, args: []const Value) E!Outcome {
+pub fn call(rt: *const Runtime, a: Allocator, picked: *Method, target: usize, args: []const Value) E!Outcome {
     if (args.len > max_args) return error.Failed;
+    const m = if (target == 0) picked else overrideOf(rt, @ptrFromInt(target), picked);
     var slots: [max_args]u64 = undefined;
     var pointers: [max_args]?*anyopaque = undefined;
     for (args, 0..) |arg, i| pointers[i] = try argument(rt, a, rt.paramType(m, @intCast(i)) orelse return error.Failed, arg, &slots[i]);
@@ -154,6 +155,15 @@ pub fn call(rt: *const Runtime, a: Allocator, m: *Method, target: usize, args: [
     const result = rt.invoke(m, if (target == 0) null else @ptrFromInt(target), &pointers, &exception);
     if (exception) |e| return .{ .threw = describe(rt, a, e) };
     return .{ .value = try fromResult(rt, a, rt.returnType(m), result) };
+}
+
+/// What `object` really runs for `m`, so a base class's abstract method reaches the override.
+fn overrideOf(rt: *const Runtime, object: *Object, m: *Method) *Method {
+    const virtual = 0x40;
+    if (rt.methodFlags(m) & virtual == 0) return m;
+    const c = rt.methodClass(m) orelse return m;
+    if (rt.isValueType(c)) return m;
+    return rt.virtualMethod(object, m) orelse m;
 }
 
 /// A new object of `c` from constructor `m`. CoreCLR makes and constructs it in one go, since its GC
