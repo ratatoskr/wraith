@@ -12,6 +12,8 @@ const tuft_imgui = @import("tuft_imgui");
 const tuft_window = @import("tuft_window");
 const Text = @import("tuft_text").Text;
 const ui = @import("wraith_ui");
+const icons = ui.icons;
+const Mute = @import("tuft_audio").Mute;
 
 const tuft_arch = @import("tuft_arch");
 pub const Debugger = @import("tuft_hook").Debugger;
@@ -1047,7 +1049,17 @@ fn drawMenuBar(self: *Workbench) void {
 
     self.game_speed.draw(.{});
     ui.sameLine();
+    drawMute(self);
+    ui.sameLine();
     if (self.go_to.draw()) |address| self.go(.{ .address = address });
+}
+
+/// Silences the game till it's clicked again or the game closes. Never saved.
+fn drawMute(self: *Workbench) void {
+    const muted = Mute.isMuted();
+    const tip = if (muted) "Sound back on" else "Mute the game, till it's clicked again or the game closes";
+    if (!ui.iconButton(if (muted) icons.volume_x ++ "##mute" else icons.volume_2 ++ "##mute", tip)) return;
+    Mute.set(!muted) catch |err| self.fail("Couldn't mute the game: {t}", .{err});
 }
 
 /// Says what went wrong, in a toast and the log. Its thread.

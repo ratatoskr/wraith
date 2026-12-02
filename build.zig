@@ -885,6 +885,7 @@ const Modules = struct {
             .{ .name = "tuft_hook", .module = tuft.module("tuft_hook") },
             .{ .name = "tuft_window", .module = tuft.module("tuft_window") },
             .{ .name = "tuft_gfx", .module = tuft.module("tuft_gfx") },
+            .{ .name = "tuft_audio", .module = tuft.module("tuft_audio") },
             .{ .name = "tuft_imgui", .module = tuft.module("tuft_imgui") },
             .{ .name = "tuft_devtools", .module = tuft.module("tuft_devtools") },
             .{ .name = "tuft_schema", .module = tuft.module("tuft_schema") },

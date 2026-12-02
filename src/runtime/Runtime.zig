@@ -7,6 +7,7 @@ const std = @import("std");
 const core = @import("wraith_core");
 const wraith_platform = @import("wraith_platform");
 const hook = @import("tuft_hook");
+const Mute = @import("tuft_audio").Mute;
 const RuntimeInfo = core.runtime_abi.RuntimeInfo;
 
 const PluginLoader = @import("PluginLoader.zig");
@@ -213,6 +214,7 @@ pub fn destroy(self: *Runtime) void {
     // Its hook goes with the rest
     crash.uninstall();
     speed.stop();
+    Mute.deinit();
     hook.deinit();
     memory.Claims.disable();
     GameSettingsFile.close(self.game_settings);
