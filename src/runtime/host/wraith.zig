@@ -446,7 +446,7 @@ const Job = struct {
                 const got = platform.clipboard.getText(i, allocator) catch return r.fail(error.Failed);
                 defer allocator.free(got);
                 // Kept with the value, so it's there whenever it's taken
-                r.settle(r.hold(got) catch return r.fail(error.Failed));
+                r.settleCopy(got);
             },
             .write => |w| {
                 defer allocator.free(w.text);

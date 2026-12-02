@@ -320,7 +320,7 @@ pub const Impl = struct {
 fn settleHash(r: HashResolver) void {
     const digest = GameInfo.global.hash() orelse return r.fail(error.Failed);
     const hex = std.fmt.bytesToHex(digest.*, .lower);
-    r.settle(r.hold(&hex) catch return r.fail(error.Failed));
+    r.settleCopy(@as([]const u8, &hex));
 }
 
 /// Waits off the caller's thread till the hash is worked out. Gives up once the plugin's gone.

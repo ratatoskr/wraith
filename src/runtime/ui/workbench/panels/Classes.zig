@@ -1,5 +1,5 @@
-//! The game's C# classes, from Mono or IL2CPP, with their fields and methods. `Class:Method` works
-//! anywhere an address does.
+//! The game's C# classes, from Mono, IL2CPP or CoreCLR, with their fields and methods. `Class:Method`
+//! works anywhere an address does. They're read by a job, off the Workbench's thread.
 
 const Classes = @This();
 
@@ -10,6 +10,7 @@ const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 
 const Managed = @import("../../../Managed.zig");
+const Jobs = @import("../../../Jobs.zig");
 const Navigator = @import("../Navigator.zig");
 const Clip = @import("wraith_ui").Clip;
 
@@ -36,6 +37,63 @@ picked_fields: ui.Selection = .{},
 picked_methods: ui.Selection = .{},
 /// Why the last thing it tried didn't work.
 problem: ?[]const u8 = null,
+/// Reading every class, and the picked one's members
+reading_classes: Background(Snapshot, snapshot, @Tuple(&.{})) = .{},
+reading_members: Background(Members, loadMembers, @Tuple(&.{*Managed.Class})) = .{},
+/// A class `show` wants picked once they're read
+to_show: [128]u8 = undefined,
+to_show_len: usize = 0,
+
+/// `f(rt, arena, args...)` on the runtime's thread, from a job, and what it gave.
+fn Background(comptime T: type, comptime f: anytype, comptime Args: type) type {
+    return struct {
+        const Self = @This();
+        pub const Taken = struct { arena: std.heap.ArenaAllocator, got: anyerror!T, args: Args };
+
+        job: ?*Jobs.Pending = null,
+        arena: ?std.heap.ArenaAllocator = null,
+        got: anyerror!T = error.Failed,
+        args: Args = undefined,
+
+        /// Unless it's already going.
+        fn start(self: *Self, gpa: Allocator, args: Args) void {
+            if (self.job != null) return;
+            self.arena = .init(gpa);
+            self.args = args;
+            self.job = Jobs.global.spawn(.{ .name = "read C# classes" }, go, .{self}) catch {
+                self.arena.?.deinit();
+                self.arena = null;
+                return;
+            };
+        }
+
+        fn go(self: *Self) void {
+            const result = Managed.global.call(f, .{self.arena.?.allocator()} ++ self.args);
+            self.got = if (result) |r| r else |err| err;
+        }
+
+        fn busy(self: *const Self) bool {
+            return self.job != null;
+        }
+
+        /// What it gave once it's done, arena and all, for the caller to keep or free.
+        fn take(self: *Self) ?Taken {
+            const j = self.job orelse return null;
+            if (!j.isDone()) return null;
+            j.wait();
+            self.job = null;
+            defer self.arena = null;
+            return .{ .arena = self.arena.?, .got = self.got, .args = self.args };
+        }
+
+        fn deinit(self: *Self) void {
+            if (self.job) |j| j.wait();
+            self.job = null;
+            if (self.arena) |*a| a.deinit();
+            self.arena = null;
+        }
+    };
+}
 
 const Entry = struct {
     /// Like `Game.Player/Stats`
@@ -62,6 +120,8 @@ const MethodRow = struct {
 };
 
 pub fn deinit(self: *Classes) void {
+    self.reading_classes.deinit();
+    self.reading_members.deinit();
     self.picked.deinit();
     self.picked_fields.deinit();
     self.picked_methods.deinit();
@@ -75,7 +135,12 @@ pub fn draw(self: *Classes) void {
         ui.textDisabled("No C# here yet. Unity games and others that run C# show their classes once the game's started its runtime.", .{});
         return;
     }
-    if (self.arena == null) self.refresh();
+    self.takeClasses();
+    if (self.arena == null) {
+        self.refresh();
+        ui.textDisabled("Reading the game's classes...", .{});
+        return;
+    }
 
     ui.setNextItemWidth(260);
     if (ui.inputTextHint("##filter", "Filter by name", &self.search)) self.refilter();
@@ -96,20 +161,32 @@ pub fn draw(self: *Classes) void {
     }
 }
 
-/// Looks at every loaded image again.
+/// Reads every loaded image again, in a job. What's shown stays till then.
 pub fn refresh(self: *Classes) void {
-    if (self.arena) |*a| a.deinit();
-    self.arena = .init(self.allocator);
-    self.all = &.{};
-    self.images = 0;
-    self.shown.clearRetainingCapacity();
+    self.reading_classes.start(self.allocator, .{});
+}
+
+/// Shows what the job read, once it's done.
+fn takeClasses(self: *Classes) void {
+    var taken = self.reading_classes.take() orelse return;
+    const got = taken.got catch |err| {
+        taken.arena.deinit();
+        return self.fail(if (err == error.NotRunning) "the game's C# runtime stopped" else "out of memory");
+    };
     self.clearMembers();
-    const result = Managed.global.call(snapshot, .{self.arena.?.allocator()}) catch return self.fail("the game's C# runtime stopped");
-    const got = result catch return self.fail("out of memory");
+    if (self.arena) |*a| a.deinit();
+    self.arena = taken.arena;
     self.all = got.entries;
     self.images = got.images;
     self.problem = null;
     self.refilter();
+    if (self.to_show_len > 0) {
+        var buf: [128]u8 = undefined;
+        const name = buf[0..self.to_show_len];
+        @memcpy(name, self.to_show[0..self.to_show_len]);
+        self.to_show_len = 0;
+        self.show(name);
+    }
 }
 
 fn fail(self: *Classes, why: []const u8) void {
@@ -158,7 +235,12 @@ fn refilter(self: *Classes) void {
 /// Filters to `name` and picks it, if it's there.
 pub fn show(self: *Classes, name: []const u8) void {
     if (!Managed.global.running()) return;
-    if (self.arena == null) self.refresh();
+    if (self.arena == null) {
+        // Once they're read
+        self.to_show_len = @min(name.len, self.to_show.len);
+        @memcpy(self.to_show[0..self.to_show_len], name[0..self.to_show_len]);
+        return self.refresh();
+    }
     const n = @min(name.len, self.search.len);
     @memset(&self.search, 0);
     @memcpy(self.search[0..n], name[0..n]);
@@ -274,13 +356,27 @@ fn drawMembers(self: *Classes) void {
         return;
     };
     if (self.members_of != entry.class) {
-        self.clearMembers();
-        self.members_arena = .init(self.allocator);
-        const result = Managed.global.call(loadMembers, .{ self.members_arena.?.allocator(), entry.class }) catch return self.fail("the game's C# runtime stopped");
-        const got = result catch return self.fail("out of memory");
-        self.members_of = entry.class;
-        self.fields = got.fields;
-        self.methods = got.methods;
+        if (self.reading_members.take()) |t| {
+            var taken = t;
+            if (taken.args[0] != entry.class) {
+                // Picked another since
+                taken.arena.deinit();
+            } else if (taken.got) |got| {
+                self.clearMembers();
+                self.members_arena = taken.arena;
+                self.members_of = entry.class;
+                self.fields = got.fields;
+                self.methods = got.methods;
+            } else |_| {
+                taken.arena.deinit();
+                return self.fail("the game's C# runtime stopped");
+            }
+        }
+        if (self.members_of != entry.class) {
+            self.reading_members.start(self.allocator, .{entry.class});
+            ui.textDisabled("Reading its fields and methods...", .{});
+            return;
+        }
     }
     const bar = ui.tabBar("members") orelse return;
     defer bar.end();

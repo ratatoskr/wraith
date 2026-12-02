@@ -248,7 +248,7 @@ const ui_scale = 1.0;
 const font_size = 15;
 const dockspace_name = "wraith.workbench";
 /// Bump when `defaultLayout` changes.
-const layout_version = "21";
+const layout_version = "1";
 
 allocator: std.mem.Allocator,
 io: ?std.Io,
@@ -840,7 +840,7 @@ pub fn draw(self: *Workbench) void {
         self.export_mod.draw(self);
         self.shortcuts.draw(self);
         self.sig_maker.poll(self);
-        const id = c.ImGui_GetID(@ptrCast(dockspace_name ++ ".v" ++ layout_version));
+        const id = c.ImGui_GetID(@ptrCast(dockspace_name ++ ".layout" ++ layout_version));
         self.dockspace = id;
         if (self.reset_layout or !tuft_imgui.dock.exists(id)) {
             self.reset_layout = false;

@@ -1,5 +1,5 @@
-//! The `managed` area: the game's Mono or IL2CPP, through `Managed`'s attached thread. Results go in
-//! the caller's scratch, which is safe since the caller waits.
+//! The `managed` area: the game's Mono, IL2CPP or CoreCLR, through `Managed`'s attached thread.
+//! Lookups settle promises from a job; the rest put results in the caller's scratch, since it waits.
 
 const std = @import("std");
 const Jobs = @import("../Jobs.zig");
@@ -87,49 +87,52 @@ pub const Impl = struct {
         return pair.promise;
     }
 
-    pub fn images(_: *Loaded) sal.Plain(Managed, "images") {
-        return run(listImages, .{scratch.begin()});
+    pub fn images(loaded: *Loaded) sal.Plain(Managed, "images") {
+        return later("images", loaded, listImages, .{});
     }
 
-    pub fn classes(_: *Loaded, image: []const u8) sal.Plain(Managed, "classes") {
-        return run(listClasses, .{ scratch.begin(), image });
+    pub fn classes(loaded: *Loaded, image: []const u8) sal.Plain(Managed, "classes") {
+        return later("classes", loaded, listClasses, .{image});
     }
 
-    pub fn find(_: *Loaded, class_name: []const u8) sal.Plain(Managed, "find") {
-        return run(classInfo, .{ scratch.begin(), class_name });
+    pub fn find(loaded: *Loaded, class_name: []const u8) sal.Plain(Managed, "find") {
+        return later("find", loaded, classInfo, .{class_name});
     }
 
-    pub fn fields(_: *Loaded, class_name: []const u8) sal.Plain(Managed, "fields") {
-        return run(listFields, .{ scratch.begin(), class_name });
+    pub fn fields(loaded: *Loaded, class_name: []const u8) sal.Plain(Managed, "fields") {
+        return later("fields", loaded, listFields, .{class_name});
     }
 
-    pub fn methods(_: *Loaded, class_name: []const u8) sal.Plain(Managed, "methods") {
-        return run(listMethods, .{ scratch.begin(), class_name });
+    pub fn methods(loaded: *Loaded, class_name: []const u8) sal.Plain(Managed, "methods") {
+        return later("methods", loaded, listMethods, .{class_name});
     }
 
-    pub fn fieldOffset(_: *Loaded, class_name: []const u8, field: []const u8) sal.Plain(Managed, "fieldOffset") {
-        return run(offsetOf, .{ class_name, field });
+    pub fn fieldOffset(loaded: *Loaded, class_name: []const u8, field: []const u8) sal.Plain(Managed, "fieldOffset") {
+        return later("fieldOffset", loaded, offsetOf, .{ class_name, field });
     }
 
-    pub fn staticAddress(_: *Loaded, class_name: []const u8, field: []const u8) sal.Plain(Managed, "staticAddress") {
-        return run(staticOf, .{ class_name, field });
+    pub fn staticAddress(loaded: *Loaded, class_name: []const u8, field: []const u8) sal.Plain(Managed, "staticAddress") {
+        return later("staticAddress", loaded, staticOf, .{ class_name, field });
     }
 
-    pub fn findMethod(_: *Loaded, class_name: []const u8, name: []const u8, params: i32) sal.Plain(Managed, "findMethod") {
-        return run(codeOf, .{ class_name, name, params });
+    pub fn findMethod(loaded: *Loaded, class_name: []const u8, name: []const u8, params: i32) sal.Plain(Managed, "findMethod") {
+        return later("findMethod", loaded, codeOf, .{ class_name, name, params });
     }
 
-    pub fn icall(_: *Loaded, class_name: []const u8, method_name: []const u8) sal.Plain(Managed, "icall") {
-        return run(icallOf, .{ class_name, method_name });
+    pub fn icall(loaded: *Loaded, class_name: []const u8, method_name: []const u8) sal.Plain(Managed, "icall") {
+        return later("icall", loaded, icallOf, .{ class_name, method_name });
     }
 
-    pub fn typeObject(_: *Loaded, class_name: []const u8) sal.Plain(Managed, "typeObject") {
-        return run(typeObjectOf, .{class_name});
+    pub fn typeObject(loaded: *Loaded, class_name: []const u8) sal.Plain(Managed, "typeObject") {
+        return later("typeObject", loaded, typeObjectOf, .{class_name});
     }
 
-    pub fn callNative(_: *Loaded, function: usize) sal.Plain(Managed, "callNative") {
-        if (function == 0) return error.NotFound;
-        return run(callOn, .{function});
+    pub fn typeHandle(loaded: *Loaded, class_name: []const u8) sal.Plain(Managed, "typeHandle") {
+        return later("typeHandle", loaded, typeHandleOf, .{class_name});
+    }
+
+    pub fn callNative(loaded: *Loaded, function: usize) sal.Plain(Managed, "callNative") {
+        return later("callNative", loaded, callOn, .{function});
     }
 
     pub fn invoke(_: *Loaded, class_name: []const u8, method_name: []const u8, target: usize, args: []const W.Managed.Value) sal.Plain(Managed, "invoke") {
@@ -145,7 +148,23 @@ pub const Impl = struct {
         if (!g.running()) return error.NotRunning;
         const lease = held_cleanup.lease(&loaded.owner) orelse return error.Failed;
         defer lease.end();
-        const handle = g.call(Runtime.newHandle, .{ @as(*ManagedRuntime.Object, @ptrFromInt(object)), false }) catch 0;
+        // Pinned, so `heldAt` stays put under CoreCLR too
+        return keep(loaded, g.call(Runtime.newHandle, .{ @as(*ManagedRuntime.Object, @ptrFromInt(object)), true }) catch 0);
+    }
+
+    pub fn holdGameHandle(loaded: *Loaded, gc: usize) sal.Plain(Managed, "holdGameHandle") {
+        if (gc == 0) return error.NotFound;
+        const g = global();
+        if (!g.running()) return error.NotRunning;
+        const lease = held_cleanup.lease(&loaded.owner) orelse return error.Failed;
+        defer lease.end();
+        const handle = g.call(Runtime.pinGameHandle, .{gc}) catch 0;
+        if (handle == 0) return error.NotFound;
+        return keep(loaded, handle);
+    }
+
+    fn keep(loaded: *Loaded, handle: u32) sal.Plain(Managed, "hold") {
+        const g = global();
         if (handle == 0) return error.Failed;
         held_lock.lock();
         defer held_lock.unlock();
@@ -178,6 +197,25 @@ pub const Impl = struct {
         return @intFromPtr(at orelse return error.NotFound);
     }
 
+    pub fn gameHandleTarget(_: *Loaded, handle: usize) sal.Plain(Managed, "gameHandleTarget") {
+        if (handle == 0) return error.NotFound;
+        const g = global();
+        if (!g.running()) return error.NotRunning;
+        const at = g.call(Runtime.gameHandleTarget, .{handle}) catch null;
+        return @intFromPtr(at orelse return error.NotFound);
+    }
+
+    pub fn freeGameHandle(_: *Loaded, handle: usize) void {
+        if (handle == 0) return;
+        const g = global();
+        if (!g.running()) return;
+        g.call(Runtime.freeGameHandle, .{handle}) catch {};
+    }
+
+    pub fn typeNameOf(_: *Loaded, type_handle: usize) sal.Plain(Managed, "typeNameOf") {
+        return run(typeNameAt, .{ scratch.begin(), type_handle });
+    }
+
     pub fn classOf(_: *Loaded, object: usize) sal.Plain(Managed, "classOf") {
         return run(classNameOf, .{ scratch.begin(), object });
     }
@@ -194,6 +232,59 @@ pub const Impl = struct {
         return run(setFieldOn, .{ scratch.begin(), object, field, value });
     }
 };
+/// An `async` lookup on the attached thread. `func` takes an allocator after the runtime if it gives text.
+fn later(comptime name: []const u8, loaded: *Loaded, comptime func: anytype, args: anytype) sal.Plain(Managed, name) {
+    const pair = sal.Plain(Managed, name).make() catch return .{};
+    if (!global().running()) {
+        pair.resolver.fail(error.NotRunning);
+        return pair.promise;
+    }
+    Lookup(name, func, @TypeOf(args)).start(loaded, pair.resolver, args);
+    return pair.promise;
+}
+
+fn Lookup(comptime name: []const u8, comptime func: anytype, comptime Args: type) type {
+    const R = wraith.ResolverOf(sal.Plain(Managed, name));
+    const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
+    const with_allocator = params.len > 1 and params[1].? == Allocator;
+    return struct {
+        const Self = @This();
+
+        owner: *sal.Owner,
+        resolver: threads.Back(R),
+        args: Args,
+        arena: std.heap.ArenaAllocator,
+
+        fn start(loaded: *Loaded, resolver: R, args: Args) void {
+            const t = wraith.tablesOf(loaded) orelse return resolver.drop();
+            const job = gpa.create(Self) catch return resolver.fail(error.Failed);
+            job.* = .{ .owner = t.owner, .resolver = .of(resolver, loaded), .args = args, .arena = .init(gpa) };
+            inline for (args, 0..) |v, i| if (@TypeOf(v) == []const u8) {
+                job.args[i] = job.arena.allocator().dupe(u8, v) catch return job.end(error.Failed);
+            };
+            Jobs.global.run(.{ .name = "C# lookup", .group = loaded.name }, go, .{job}) catch job.end(error.Failed);
+        }
+
+        fn end(job: *Self, err: anyerror) void {
+            job.resolver.fail(err);
+            job.deinit();
+        }
+
+        fn deinit(job: *Self) void {
+            job.arena.deinit();
+            gpa.destroy(job);
+        }
+
+        fn go(job: *Self) void {
+            defer job.deinit();
+            const got = if (with_allocator) global().call(func, .{job.arena.allocator()} ++ job.args) else global().call(func, job.args);
+            if (!job.owner.enter()) return job.resolver.drop();
+            defer job.owner.leave();
+            const v = (got catch error.NotRunning) catch |err| return job.resolver.fail(err);
+            job.resolver.settleCopy(v);
+        }
+    };
+}
 
 // On the attached thread from here down
 
@@ -326,7 +417,10 @@ fn offsetOf(rt: *const Runtime, class_name: []const u8, field: []const u8) E!usi
     return rt.fieldOffset(f);
 }
 
-fn staticOf(rt: *const Runtime, class_name: []const u8, field: []const u8) sal.Plain(Managed, "staticAddress") {
+/// `staticAddress`'s, which can be `Unsupported`
+const StaticResult = (E || sal.Failure)!usize;
+
+fn staticOf(rt: *const Runtime, class_name: []const u8, field: []const u8) StaticResult {
     const f = fieldIn(rt, try classCalled(rt, class_name), field) orelse return error.NotFound;
     return rt.staticAddress(f) catch |err| switch (err) {
         error.NotStatic => error.NotFound,
@@ -348,11 +442,16 @@ fn icallOf(rt: *const Runtime, class_name: []const u8, method_name: []const u8) 
 pub const Member = enum { static, icall };
 
 /// Where a schema's `[Managed]` static or `[Icall]` is, through the attached thread.
-pub fn memberAddress(class_name: []const u8, name: []const u8, member: Member) sal.Plain(Managed, "staticAddress") {
+pub fn memberAddress(class_name: []const u8, name: []const u8, member: Member) StaticResult {
     return switch (member) {
         .static => run(staticOf, .{ class_name, name }),
         .icall => run(icallOf, .{ class_name, name }),
     };
+}
+
+fn typeHandleOf(rt: *const Runtime, class_name: []const u8) E!usize {
+    const c = try classCalled(rt, class_name);
+    return @intFromPtr(rt.classType(c) orelse return error.NotFound);
 }
 
 fn typeObjectOf(rt: *const Runtime, class_name: []const u8) E!usize {
@@ -362,6 +461,7 @@ fn typeObjectOf(rt: *const Runtime, class_name: []const u8) E!usize {
 }
 
 fn callOn(_: *const Runtime, function: usize) E!usize {
+    if (function == 0) return error.NotFound;
     const f: *const fn () callconv(.c) usize = @ptrFromInt(function);
     return f();
 }
@@ -438,6 +538,12 @@ test "a MethodTable's parents have to end at System.Object's own" {
     try std.testing.expect(!likeMethodTable(@intFromPtr(&fake), @intFromPtr(&object)));
 }
 
+fn typeNameAt(rt: *const Runtime, a: Allocator, type_handle: usize) E![]const u8 {
+    if (type_handle == 0 or !mem.isReadable(type_handle, @sizeOf(usize))) return error.Unreadable;
+    const c = rt.typeClass(@ptrFromInt(type_handle)) orelse return error.NotFound;
+    return ManagedRuntime.fullName(rt, a, c) catch error.Failed;
+}
+
 fn classNameOf(rt: *const Runtime, a: Allocator, object: usize) E![]const u8 {
     return ManagedRuntime.fullName(rt, a, try objectClass(rt, object)) catch error.Failed;
 }
@@ -483,12 +589,70 @@ fn stringAt(rt: *const Runtime, a: Allocator, address: usize) E![]const u8 {
     return rt.readString(a, @ptrFromInt(address)) catch error.Failed;
 }
 
+/// The lookups, waited for, as plain values in `a`.
+const Waited = struct {
+    m: Managed,
+    a: Allocator,
+
+    fn get(w: Waited, comptime T: type, promise: anytype) !T {
+        return sal.fromWire(T, w.a, try promise.wait());
+    }
+
+    fn images(w: Waited) ![]const []const u8 {
+        return w.get([]const []const u8, w.m.images());
+    }
+
+    fn classes(w: Waited, image: []const u8) ![]const []const u8 {
+        return w.get([]const []const u8, w.m.classes(image));
+    }
+
+    fn find(w: Waited, class: []const u8) !W.Managed.Class {
+        return w.get(W.Managed.Class, w.m.find(class));
+    }
+
+    fn fields(w: Waited, class: []const u8) ![]const W.Managed.Field {
+        return w.get([]const W.Managed.Field, w.m.fields(class));
+    }
+
+    fn methods(w: Waited, class: []const u8) ![]const W.Managed.Method {
+        return w.get([]const W.Managed.Method, w.m.methods(class));
+    }
+
+    fn fieldOffset(w: Waited, class: []const u8, field: []const u8) !usize {
+        return w.m.fieldOffset(class, field).wait();
+    }
+
+    fn staticAddress(w: Waited, class: []const u8, field: []const u8) !usize {
+        return w.m.staticAddress(class, field).wait();
+    }
+
+    fn findMethod(w: Waited, class: []const u8, name: []const u8, params: i32) !usize {
+        return w.m.findMethod(class, name, params).wait();
+    }
+
+    fn icall(w: Waited, class: []const u8, name: []const u8) !usize {
+        return w.m.icall(class, name).wait();
+    }
+
+    fn typeObject(w: Waited, class: []const u8) !usize {
+        return w.m.typeObject(class).wait();
+    }
+
+    fn typeHandle(w: Waited, class: []const u8) !usize {
+        return w.m.typeHandle(class).wait();
+    }
+
+    fn callNative(w: Waited, function: usize) !usize {
+        return w.m.callNative(function).wait();
+    }
+};
+
 test "nothing's running outside a game" {
     const testing = std.testing;
     var loaded: Loaded = undefined;
     try testing.expectEqual(.none, Impl.runtimeKind(&loaded));
-    try testing.expectError(error.NotRunning, Impl.images(&loaded));
-    try testing.expectError(error.NotRunning, Impl.findMethod(&loaded, "Game.Player", "Update", -1));
+    try testing.expectError(error.NotRunning, Impl.images(&loaded).wait());
+    try testing.expectError(error.NotRunning, Impl.findMethod(&loaded, "Game.Player", "Update", -1).wait());
     try testing.expectError(error.NotRunning, Impl.getField(&loaded, 0x1000, "health"));
     try testing.expectError(error.NotRunning, Impl.setField(&loaded, 0x1000, "health", .{ .kind = .integer, .integer = 1 }));
 }
@@ -515,47 +679,50 @@ test "a real game's C#, through the API" {
         wraith.forget(&loaded);
     }
     const m = sdk.wraith.root().?.managed();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const lk: Waited = .{ .m = m, .a = arena.allocator() };
 
     try testing.expectEqual(if (il2cpp) W.Managed.Kind.il2cpp else .mono, m.runtimeKind());
-    const images_list = try m.images();
+    const images_list = try lk.images();
     try testing.expect(for (images_list) |i| {
         if (std.mem.startsWith(u8, i, "mscorlib")) break true;
     } else false);
-    try testing.expect((try m.classes("mscorlib.dll")).len > 100);
+    try testing.expect((try lk.classes("mscorlib.dll")).len > 100);
 
-    const string = try m.find("System.String");
+    const string = try lk.find("System.String");
     try testing.expectEqualStrings("System.String", string.full_name);
     try testing.expectEqualStrings("System.Object", string.parent);
     try testing.expect(!string.value_type);
-    const nested = try m.find("System.Environment/SpecialFolder");
+    const nested = try lk.find("System.Environment/SpecialFolder");
     try testing.expectEqualStrings("System.Environment/SpecialFolder", nested.full_name);
     try testing.expect(nested.value_type);
-    try testing.expectError(error.NotFound, m.find("No.Such.Class"));
+    try testing.expectError(error.NotFound, lk.find("No.Such.Class"));
 
     // A field's found through a class that inherits it, like a volume parameter's `m_Value`
-    const inherited = for (try m.fields("System.Exception")) |f| {
+    const inherited = for (try lk.fields("System.Exception")) |f| {
         if (!f.is_static) break f;
     } else return error.NoExceptionField;
-    try testing.expectEqual(try m.fieldOffset("System.Exception", inherited.name), try m.fieldOffset("System.ArgumentNullException", inherited.name));
+    try testing.expectEqual(try lk.fieldOffset("System.Exception", inherited.name), try lk.fieldOffset("System.ArgumentNullException", inherited.name));
 
-    const empty = for (try m.fields("System.String")) |f| {
+    const empty = for (try lk.fields("System.String")) |f| {
         if (std.mem.eql(u8, f.name, "Empty")) break f;
     } else return error.NoEmpty;
     try testing.expect(empty.is_static);
     try testing.expectEqualStrings("System.String", empty.type);
-    const concat = for (try m.methods("System.String")) |one| {
+    const concat = for (try lk.methods("System.String")) |one| {
         if (std.mem.eql(u8, one.name, "Concat") and one.params.len == 2 and std.mem.eql(u8, one.params[0], "System.String")) break one;
     } else return error.NoConcat;
     try testing.expect(concat.is_static);
     try testing.expectEqualStrings("System.String", concat.return_type);
 
     // `Class:Method` in address text finds the same code
-    const code = try m.findMethod("System.String", "Concat", -1);
+    const code = try lk.findMethod("System.String", "Concat", -1);
     try testing.expect(code != 0);
     var problem: api.LocationProblem = .{};
     try testing.expectEqual(code, try addresses.resolve(&loaded, "System.String:Concat", &.{}, &problem));
     try testing.expectEqual(code + 4, try addresses.resolve(&loaded, "System.String:Concat+4", &.{}, &problem));
-    try testing.expectError(error.NotFound, m.findMethod("System.String", "NoSuchMethod", -1));
+    try testing.expectError(error.NotFound, lk.findMethod("System.String", "NoSuchMethod", -1));
     try m.running().wait();
 
     // Schemas name C# members. Methods are called through Wraith, which converts strings
@@ -574,7 +741,7 @@ test "a real game's C#, through the API" {
     }});
     defer schemas.destroy();
     schemas.setHome("kai");
-    try testing.expectEqual(try m.staticAddress("System.String", "Empty"), try schemas.address("CsString.Empty"));
+    try testing.expectEqual(try lk.staticAddress("System.String", "Empty"), try schemas.address("CsString.Empty"));
     const Concat = *const fn (srt.String, srt.String) callconv(.c) srt.String;
     const concat_of: Concat = @ptrFromInt(try schemas.address("CsString.concat"));
     try testing.expectEqualStrings("Velvet Crowe", concat_of(.init("Velvet "), .init("Crowe")).get());
@@ -594,18 +761,18 @@ test "a real game's C#, through the API" {
     const add: *const fn ([*:0]const u8, *const anyopaque) callconv(.c) void = @ptrFromInt(sys.module.findExport(runtime_dll, add_name).?);
     add("UnityEngine.Transform::get_position_Injected", &Fake.position);
     try testing.expectEqual(@intFromPtr(&Fake.position), try schemas.address("UnityTransform.position"));
-    try testing.expectEqual(@intFromPtr(&Fake.position), try m.icall("UnityEngine.Transform", "get_position_Injected"));
-    try testing.expect(std.mem.endsWith(u8, try m.classOf(try m.typeObject("System.String")), "Type"));
-    try testing.expectError(error.NotFound, m.icall("System.String", "Concat"));
+    try testing.expectEqual(@intFromPtr(&Fake.position), try lk.icall("UnityEngine.Transform", "get_position_Injected"));
+    try testing.expect(std.mem.endsWith(u8, try m.classOf(try lk.typeObject("System.String")), "Type"));
+    try testing.expectError(error.NotFound, lk.icall("System.String", "Concat"));
 
-    const at = try m.staticAddress("System.String", "Empty");
+    const at = try lk.staticAddress("System.String", "Empty");
     const object = try mem.Memory.local.load(usize, at);
     try testing.expectEqualStrings("System.String", try m.classOf(object));
     try testing.expectEqualStrings("", try m.readString(object));
-    const instance_field = for (try m.fields("System.String")) |f| {
+    const instance_field = for (try lk.fields("System.String")) |f| {
         if (!f.is_static) break f.name;
     } else return error.NoInstanceField;
-    try testing.expectError(error.NotFound, m.staticAddress("System.String", instance_field));
+    try testing.expectError(error.NotFound, lk.staticAddress("System.String", instance_field));
     const made = try global().call(struct {
         fn f(rt: *const Runtime) usize {
             return @intFromPtr(rt.newString("Velvet ✦") orelse return 0);
@@ -639,8 +806,12 @@ test "a real game's C#, through the API" {
     try testing.expectEqual(3.0, (try m.invoke("System.Math", "Sqrt", 0, &.{.{ .kind = .integer, .integer = 9 }})).number);
     // An instance method, on the string from before
     try testing.expectEqual(8, (try m.invoke("System.String", "get_Length", made, &.{})).integer);
+    try testing.expect(try lk.typeHandle("System.String") != 0);
+    try testing.expectEqualStrings("System.String", try m.typeNameOf(try lk.typeHandle("System.String")));
+    try testing.expectError(error.NotFound, lk.typeHandle("Nope.Nothing"));
+    try testing.expectError(error.NotFound, m.gameHandleTarget(0));
     // An abstract method reaches the object's override
-    const string_type = try m.typeObject("System.String");
+    const string_type = try lk.typeObject("System.String");
     try testing.expectEqualStrings("System.String", (try m.invoke("System.Type", "get_FullName", string_type, &.{})).text);
     try testing.expectError(error.Threw, m.invoke("System.Int32", "Parse", 0, &.{.{ .kind = .text, .text = "nope" }}));
     try testing.expectError(error.NotFound, m.invoke("System.Int32", "Parse", 0, &.{}));
@@ -660,14 +831,14 @@ test "a real game's C#, through the API" {
         }
         // From a thread the runtime doesn't know, as this one's attached
         fn ask(area: W.Managed, out: *usize) void {
-            out.* = area.callNative(@intFromPtr(&threadId)) catch 0;
+            out.* = area.callNative(@intFromPtr(&threadId)).wait() catch 0;
         }
     };
     var ran_on: usize = 0;
     const asker = try std.Thread.spawn(.{}, OnWorker.ask, .{ m, &ran_on });
     asker.join();
     try testing.expectEqual(@as(usize, global().thread_id.load(.acquire)), ran_on);
-    try testing.expectError(error.NotFound, m.callNative(0));
+    try testing.expectError(error.NotFound, lk.callNative(0));
 
     // Garbage isn't an object, and doesn't crash
     var not_object: [4]usize = @splat(0);
@@ -711,35 +882,38 @@ test "CoreCLR's C#, through the API" {
         wraith.forget(&loaded);
     }
     const m = sdk.wraith.root().?.managed();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const lk: Waited = .{ .m = m, .a = arena.allocator() };
     try m.running().wait();
 
     try testing.expectEqual(W.Managed.Kind.coreclr, m.runtimeKind());
-    try testing.expect(for (try m.images()) |i| {
+    try testing.expect(for (try lk.images()) |i| {
         if (std.mem.eql(u8, i, "System.Private.CoreLib.dll")) break true;
     } else false);
-    try testing.expect((try m.classes("System.Private.CoreLib.dll")).len > 1000);
+    try testing.expect((try lk.classes("System.Private.CoreLib.dll")).len > 1000);
 
-    const string = try m.find("System.String");
+    const string = try lk.find("System.String");
     try testing.expectEqualStrings("System.Object", string.parent);
     try testing.expect(!string.value_type);
-    try testing.expect((try m.find("System.Environment/SpecialFolder")).value_type);
-    try testing.expectError(error.NotFound, m.find("No.Such.Class"));
-    const concat = for (try m.methods("System.String")) |one| {
+    try testing.expect((try lk.find("System.Environment/SpecialFolder")).value_type);
+    try testing.expectError(error.NotFound, lk.find("No.Such.Class"));
+    const concat = for (try lk.methods("System.String")) |one| {
         if (std.mem.eql(u8, one.name, "Concat") and one.params.len == 2 and std.mem.eql(u8, one.params[0], "System.String")) break one;
     } else return error.NoConcat;
     try testing.expect(concat.is_static);
     try testing.expectEqualStrings("System.String", concat.return_type);
 
     // `Class:Method` in address text finds the same code
-    const code = try m.findMethod("System.String", "IsNullOrEmpty", 1);
+    const code = try lk.findMethod("System.String", "IsNullOrEmpty", 1);
     var problem: api.LocationProblem = .{};
     try testing.expectEqual(code, try addresses.resolve(&loaded, "System.String:IsNullOrEmpty", &.{}, &problem));
 
     // Statics, strings and System.Type
-    const object = try mem.Memory.local.load(usize, try m.staticAddress("System.String", "Empty"));
+    const object = try mem.Memory.local.load(usize, try lk.staticAddress("System.String", "Empty"));
     try testing.expectEqualStrings("System.String", try m.classOf(object));
     try testing.expectEqualStrings("", try m.readString(object));
-    try testing.expect(std.mem.endsWith(u8, try m.classOf(try m.typeObject("System.String")), "Type"));
+    try testing.expect(std.mem.endsWith(u8, try m.classOf(try lk.typeObject("System.String")), "Type"));
     const made = try global().call(struct {
         fn f(rt: *const Runtime) usize {
             return @intFromPtr(rt.newString("Velvet ✦") orelse return 0);
@@ -752,7 +926,7 @@ test "CoreCLR's C#, through the API" {
     try testing.expectEqualStrings("System.String", try m.classOf(now));
     try testing.expectEqualStrings("Velvet ✦", try m.readString(now));
     try testing.expectEqual(8, (try m.invoke("System.String", "get_Length", now, &.{})).integer);
-    try testing.expectEqualStrings("System.String", (try m.invoke("System.Type", "get_FullName", try m.typeObject("System.String"), &.{})).text);
+    try testing.expectEqualStrings("System.String", (try m.invoke("System.Type", "get_FullName", try lk.typeObject("System.String"), &.{})).text);
     m.release(handle);
     try testing.expectError(error.NotFound, m.heldAt(handle));
 

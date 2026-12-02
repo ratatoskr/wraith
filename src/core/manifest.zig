@@ -150,9 +150,9 @@ pub const ClrMode = enum {
 };
 
 /// Wraith's API version; bumped when packages need updating. Packages declare theirs in `apiVersion`.
-pub const api_version: u32 = 3;
+pub const api_version: u32 = 1;
 /// The oldest `apiVersion` this Wraith still loads.
-pub const min_api_version: u32 = 3;
+pub const min_api_version: u32 = 1;
 
 /// Whether this Wraith loads a package made for `apiVersion`.
 pub const ApiFit = enum {
@@ -690,7 +690,7 @@ test "the manifest has every field the hub's schema has, and no others" {
 test "permissions say which hosts" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const m = try parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"apiVersion\": 3, \"permissions\": { \"net\": [\"example.com\"], \"files\": true } }", null);
+    const m = try parse(arena.allocator(), "{ \"id\": \"kai\", \"provider\": \"native\", \"apiVersion\": 1, \"permissions\": { \"net\": [\"example.com\"], \"files\": true } }", null);
     try std.testing.expect(m.permissions.allowsHost("EXAMPLE.com"));
     try std.testing.expect(!m.permissions.allowsHost("example.org"));
     try std.testing.expect(m.permissions.files and !m.permissions.clipboard);

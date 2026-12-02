@@ -13,7 +13,7 @@ const Manifest = @import("../Manifest.zig");
 const core_manifest = @import("wraith_core").manifest;
 
 /// Its lock guards every `Known` in it, and is never held across a start or stop.
-pub const List = tuft_sys.sync.SharedList(*Known);
+pub const List = tuft_sys.SharedList(*Known);
 
 pub const State = enum {
     unloaded,

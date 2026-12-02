@@ -156,7 +156,7 @@ pub fn deinit(self: *ModsWindow, io: ?std.Io) void {
 
 pub fn draw(self: *ModsWindow) void {
     const shell = self.shell;
-    const io = shell.options.io orelse return ui.textDisabled("Mods need Wraith's folders, which it doesn't have here.", .{});
+    if (shell.options.io == null) return ui.textDisabled("Mods need Wraith's folders, which it doesn't have here.", .{});
     self.snapshot(shell);
     ui.setNextItemWidthPixels(-ui.scaled(40));
     _ = ui.inputTextHint("##search", icons.search ++ "  Search mods", &self.search);
@@ -168,8 +168,8 @@ pub fn draw(self: *ModsWindow) void {
     }
     const query = std.mem.trim(u8, std.mem.sliceTo(&self.search, 0), " ");
 
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     const installed = self.collect(.installed, "");
     const updates = self.collect(.updates, "");
     const installed_n = installed.len;
@@ -521,7 +521,7 @@ fn drawFooter(self: *ModsWindow, shell: *Shell, updates: usize) void {
 
 const Work = struct {
     group: std.Io.Group = .init,
-    lock: std.Io.Mutex = .init,
+    lock: @import("tuft_sys").sync.Mutex = .{},
     busy: Atomic(bool) = .init(false),
     /// The hub was asked at least once, whether it answered or not.
     fetched: Atomic(bool) = .init(false),
@@ -616,16 +616,16 @@ fn begin(self: *ModsWindow, shell: *Shell, op: Op) void {
     };
 }
 
-fn setDoing(self: *ModsWindow, io: std.Io, comptime fmt: []const u8, args: anytype) void {
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+fn setDoing(self: *ModsWindow, comptime fmt: []const u8, args: anytype) void {
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     self.work.doing.print(fmt, args);
     self.work.problem = .{};
 }
 
-fn failed(self: *ModsWindow, io: std.Io, comptime fmt: []const u8, args: anytype) void {
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+fn failed(self: *ModsWindow, comptime fmt: []const u8, args: anytype) void {
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     self.work.problem.print(fmt, args);
 }
 
@@ -634,7 +634,7 @@ fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
     defer shell.allocator.free(op.use);
     const loader = shell.acquireLoader() orelse return;
     defer shell.releaseLoader();
-    defer self.doneDoing(io);
+    defer self.doneDoing();
     var scratch_state: std.heap.ArenaAllocator = .init(shell.allocator);
     defer scratch_state.deinit();
     const scratch = scratch_state.allocator();
@@ -642,38 +642,38 @@ fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
 
     switch (op.kind) {
         .load => {
-            self.setDoing(io, "Turning {s} on...", .{id});
-            return loadNow(self, io, loader, id);
+            self.setDoing("Turning {s} on...", .{id});
+            return loadNow(self, loader, id);
         },
         .unload => {
-            self.setDoing(io, "Turning {s} off...", .{id});
-            return unloadNow(self, io, loader, id);
+            self.setDoing("Turning {s} off...", .{id});
+            return unloadNow(self, loader, id);
         },
         .reload => {
-            self.setDoing(io, "Reloading {s}...", .{id});
-            const job = loader.reload(id) catch |err| return self.failed(io, "Couldn't reload {s}: {t}", .{ id, err });
-            return job.wait() catch |err| self.failed(io, "Couldn't reload {s}: {t}", .{ id, err });
+            self.setDoing("Reloading {s}...", .{id});
+            const job = loader.reload(id) catch |err| return self.failed("Couldn't reload {s}: {t}", .{ id, err });
+            return job.wait() catch |err| self.failed("Couldn't reload {s}: {t}", .{ id, err });
         },
         .refresh => {
-            self.setDoing(io, "Checking the hub...", .{});
+            self.setDoing("Checking the hub...", .{});
             rescan(loader);
         },
         .use_copy => {
-            self.setDoing(io, "Switching {s} to another copy...", .{id});
-            const job = loader.useCopy(id, .parse(op.use)) catch |err| return self.failed(io, "Couldn't switch {s}: {t}", .{ id, err });
-            return job.wait() catch |err| self.failed(io, "Couldn't switch {s}: {t}", .{ id, err });
+            self.setDoing("Switching {s} to another copy...", .{id});
+            const job = loader.useCopy(id, .parse(op.use)) catch |err| return self.failed("Couldn't switch {s}: {t}", .{ id, err });
+            return job.wait() catch |err| self.failed("Couldn't switch {s}: {t}", .{ id, err });
         },
         .force, .unforce => {
             const on = op.kind == .force;
-            self.setDoing(io, "{s} {s}...", .{ if (on) "Loading" else "Unloading", id });
+            self.setDoing("{s} {s}...", .{ if (on) "Loading" else "Unloading", id });
             shell.setPluginForced(id, on);
-            const job = loader.setForced(id, on) catch |err| return self.failed(io, "Couldn't change {s}: {t}", .{ id, err });
-            return job.wait() catch |err| self.failed(io, "Couldn't load {s} here: {t}", .{ id, err });
+            const job = loader.setForced(id, on) catch |err| return self.failed("Couldn't change {s}: {t}", .{ id, err });
+            return job.wait() catch |err| self.failed("Couldn't load {s} here: {t}", .{ id, err });
         },
         .remove => {
-            self.setDoing(io, "Uninstalling {s}...", .{id});
-            unloadNow(self, io, loader, id);
-            registry.mods.remove(scratch, io, loader.plugins_dir, id) catch |err| self.failed(io, "Couldn't uninstall {s}: {t}", .{ id, err });
+            self.setDoing("Uninstalling {s}...", .{id});
+            unloadNow(self, loader, id);
+            registry.mods.remove(scratch, io, loader.plugins_dir, id) catch |err| self.failed("Couldn't uninstall {s}: {t}", .{ id, err });
             rescan(loader);
         },
         .install, .update, .update_all, .essentials => {},
@@ -683,18 +683,18 @@ fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
     var fetched: Fetched = .init(loader, io);
     if (fetched.hub()) |hub| switch (op.kind) {
         .install => {
-            self.setDoing(io, "Installing {s}...", .{id});
+            self.setDoing("Installing {s}...", .{id});
             if (registry.mods.install(scratch, io, hub.index, hub.where, id, null)) |_| {
                 rescan(loader);
-                if (isState(loader, id, .unloaded)) loadNow(self, io, loader, id);
-            } else |err| self.failed(io, "Couldn't install {s}: {t}", .{ id, err });
+                if (isState(loader, id, .unloaded)) loadNow(self, loader, id);
+            } else |err| self.failed("Couldn't install {s}: {t}", .{ id, err });
         },
         .update => self.updateOne(io, loader, scratch, hub, id),
-        .update_all => for (self.withUpdates(io, scratch)) |each| self.updateOne(io, loader, scratch, hub, each),
+        .update_all => for (self.withUpdates(scratch)) |each| self.updateOne(io, loader, scratch, hub, each),
         .essentials => self.essentials(shell, io, loader, scratch, hub),
         else => {},
     } else switch (op.kind) {
-        .install, .update, .update_all => self.failed(io, "{s}", .{fetched.problem.message()}),
+        .install, .update, .update_all => self.failed("{s}", .{fetched.problem.message()}),
         else => {},
     }
     // After, since the hub's answer may have pulled one
@@ -702,9 +702,9 @@ fn run(self: *ModsWindow, shell: *Shell, io: std.Io, op: Op) void {
     shell.refreshModProjects(io, loader);
 }
 
-fn doneDoing(self: *ModsWindow, io: std.Io) void {
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+fn doneDoing(self: *ModsWindow) void {
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     self.work.doing = .{};
 }
 
@@ -764,18 +764,18 @@ fn essentials(self: *ModsWindow, shell: *Shell, io: std.Io, loader: *PluginLoade
     var buf: [160]u8 = undefined;
     for (found) |e| {
         const adding = e.installed == null;
-        self.setDoing(io, "{s} {s}...", .{ if (adding) "Adding" else "Updating", e.title });
+        self.setDoing("{s} {s}...", .{ if (adding) "Adding" else "Updating", e.title });
         const was_on = isState(loader, e.id, .loaded);
-        if (was_on) unloadNow(self, io, loader, e.id);
+        if (was_on) unloadNow(self, loader, e.id);
         _ = registry.mods.install(scratch, io, hub.index, hub.where, e.id, e.latest) catch |err| {
-            self.failed(io, "Couldn't {s} {s}: {t}", .{ if (adding) "add" else "update", e.title, err });
+            self.failed("Couldn't {s} {s}: {t}", .{ if (adding) "add" else "update", e.title, err });
             const text = std.fmt.bufPrint(&buf, "Couldn't {s} {s}: {t}", .{ if (adding) "add" else "update", e.title, err }) catch "";
             _ = toasts.push(.{ .kind = .warning, .title = "Mods", .text = text, .seconds = 8 });
-            if (was_on) loadNow(self, io, loader, e.id);
+            if (was_on) loadNow(self, loader, e.id);
             continue;
         };
         rescan(loader);
-        if ((adding or was_on) and isState(loader, e.id, .unloaded)) loadNow(self, io, loader, e.id);
+        if ((adding or was_on) and isState(loader, e.id, .unloaded)) loadNow(self, loader, e.id);
         const text = if (adding)
             (if (e.game_engine != null)
                 std.fmt.bufPrint(&buf, "Added {s} {s}, which Wraith needs in {s} games.", .{ e.title, e.latest, e.title })
@@ -789,22 +789,22 @@ fn essentials(self: *ModsWindow, shell: *Shell, io: std.Io, loader: *PluginLoade
 
 /// Off while it updates, then back on if it was.
 fn updateOne(self: *ModsWindow, io: std.Io, loader: *PluginLoader, scratch: std.mem.Allocator, hub: Hub, id: []const u8) void {
-    self.setDoing(io, "Updating {s}...", .{id});
+    self.setDoing("Updating {s}...", .{id});
     const was_on = isState(loader, id, .loaded);
-    if (was_on) unloadNow(self, io, loader, id);
+    if (was_on) unloadNow(self, loader, id);
     const updated = registry.mods.update(scratch, io, hub.index, hub.where, .{ .id = id }) catch |err| blk: {
-        self.failed(io, "Couldn't update {s}: {t}", .{ id, err });
+        self.failed("Couldn't update {s}: {t}", .{ id, err });
         break :blk &.{};
     };
-    if (updated.len == 0 and self.work.problem.message().len == 0) self.failed(io, "Couldn't update {s}. The log says why", .{id});
+    if (updated.len == 0 and self.work.problem.message().len == 0) self.failed("Couldn't update {s}. The log says why", .{id});
     rescan(loader);
-    if (was_on and isState(loader, id, .unloaded)) loadNow(self, io, loader, id);
+    if (was_on and isState(loader, id, .unloaded)) loadNow(self, loader, id);
 }
 
 /// Installed ones with a newer version, from the last listing.
-fn withUpdates(self: *ModsWindow, io: std.Io, scratch: std.mem.Allocator) []const []const u8 {
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+fn withUpdates(self: *ModsWindow, scratch: std.mem.Allocator) []const []const u8 {
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     const listing = self.work.listing orelse return &.{};
     var ids: std.ArrayList([]const u8) = .empty;
     for (listing.mods) |m| {
@@ -832,8 +832,8 @@ fn relist(self: *ModsWindow, io: std.Io, loader: *PluginLoader, fetched: *Fetche
         break :blk &.{};
     };
     {
-        self.work.lock.lockUncancelable(io);
-        defer self.work.lock.unlock(io);
+        self.work.lock.lock();
+        defer self.work.lock.unlock();
         if (self.work.folders_arena) |*old| old.deinit();
         self.work.folders_arena = folders_arena;
         self.work.folders = folders;
@@ -852,8 +852,8 @@ fn relist(self: *ModsWindow, io: std.Io, loader: *PluginLoader, fetched: *Fetche
             break :blk null;
         };
     } else null;
-    self.work.lock.lockUncancelable(io);
-    defer self.work.lock.unlock(io);
+    self.work.lock.lock();
+    defer self.work.lock.unlock();
     self.work.fetched.store(true, .release);
     self.work.hub_problem = problem;
     // Keep the last good one if the hub didn't answer
@@ -875,13 +875,13 @@ fn isState(loader: *PluginLoader, id: []const u8, state: PluginLoader.State) boo
     return s.state == state;
 }
 
-fn loadNow(self: *ModsWindow, io: std.Io, loader: *PluginLoader, id: []const u8) void {
-    const job = loader.load(id) catch |err| return self.failed(io, "Couldn't turn {s} on: {t}", .{ id, err });
-    job.wait() catch |err| self.failed(io, "Couldn't turn {s} on: {t}", .{ id, err });
+fn loadNow(self: *ModsWindow, loader: *PluginLoader, id: []const u8) void {
+    const job = loader.load(id) catch |err| return self.failed("Couldn't turn {s} on: {t}", .{ id, err });
+    job.wait() catch |err| self.failed("Couldn't turn {s} on: {t}", .{ id, err });
 }
 
-fn unloadNow(self: *ModsWindow, io: std.Io, loader: *PluginLoader, id: []const u8) void {
+fn unloadNow(self: *ModsWindow, loader: *PluginLoader, id: []const u8) void {
     if (!isState(loader, id, .loaded)) return;
-    const job = loader.unload(id) catch |err| return self.failed(io, "Couldn't turn {s} off: {t}", .{ id, err });
-    job.wait() catch |err| self.failed(io, "Couldn't turn {s} off: {t}", .{ id, err });
+    const job = loader.unload(id) catch |err| return self.failed("Couldn't turn {s} off: {t}", .{ id, err });
+    job.wait() catch |err| self.failed("Couldn't turn {s} off: {t}", .{ id, err });
 }

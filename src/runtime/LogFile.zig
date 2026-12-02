@@ -147,8 +147,8 @@ const Queue = struct {
     dropped: u32 = 0,
 
     fn push(self: *Queue, line: []const u8) void {
-        self.acquire();
-        defer self.release();
+        self.busy.lock();
+        defer self.busy.unlock();
         if (line.len > size - (self.head - self.tail)) {
             self.dropped +|= 1;
             return;
@@ -163,8 +163,8 @@ const Queue = struct {
     const Taken = struct { bytes: []const u8, dropped: u32 };
 
     fn take(self: *Queue, out: []u8) Taken {
-        self.acquire();
-        defer self.release();
+        self.busy.lock();
+        defer self.busy.unlock();
         const n = @min(out.len, self.head - self.tail);
         const at = self.tail % size;
         const first = @min(n, size - at);
@@ -175,13 +175,6 @@ const Queue = struct {
         return .{ .bytes = out[0..n], .dropped = self.dropped };
     }
 
-    fn acquire(self: *Queue) void {
-        self.busy.lock();
-    }
-
-    fn release(self: *Queue) void {
-        self.busy.unlock();
-    }
 };
 fn prepare(allocator: std.mem.Allocator, io: std.Io, dir: []const u8, own: []const u8) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir);

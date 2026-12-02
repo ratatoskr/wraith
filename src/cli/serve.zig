@@ -18,7 +18,7 @@ const game_engine = games.game_engine;
 const log = core.log.scoped(.wraith_cli);
 
 /// Bump when a message change would break an older launcher.
-pub const protocol = 5;
+pub const protocol = 1;
 
 pub const Method = enum { processes, anticheat, inspect, identify, games, game_add, game_remove, executables, mods, mod_install, mod_remove, mod_update, mod_essentials, install, uninstall, inject, launch, watch, play, dev_list, dev_add, dev_remove, mod_use, cancel };
 

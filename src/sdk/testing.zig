@@ -65,7 +65,7 @@ pub const Fake = struct {
     /// Like a plugin driving ticks: `runFrame` leaves them to `runTick`.
     driven: bool = false,
     game_thread: std.Thread.Id = 0,
-    lock: std.Io.Mutex = .init,
+    lock: @import("tuft_sys").sync.Mutex = .{},
     nexts: std.ArrayList(NextResolver) = .empty,
     /// The thread `runFrame` last ran on.
     render_thread: std.Thread.Id = 0,
@@ -126,8 +126,8 @@ pub const Fake = struct {
 
     /// Where code carries on on `thread`. Null for a worker, which carries on wherever it settles.
     fn queueOf(self: *Fake, thread: Thread) ?sal.Queue {
-        self.lock.lockUncancelable(std.testing.io);
-        defer self.lock.unlock(std.testing.io);
+        self.lock.lock();
+        defer self.lock.unlock();
         const q = switch (thread) {
             .render => &self.render_queue,
             .game => &self.game_queue,
@@ -139,8 +139,8 @@ pub const Fake = struct {
 
     fn poll(self: *Fake, thread: Thread) void {
         const q = blk: {
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             break :blk switch (thread) {
                 .render => self.render_queue,
                 .game => self.game_queue,
@@ -155,8 +155,8 @@ pub const Fake = struct {
         var due: std.ArrayList(ResolverOf(Delay)) = .empty;
         defer due.deinit(gpa);
         {
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             var i: usize = 0;
             while (i < self.delays.items.len) {
                 if (self.delays.items[i].at > now) {
@@ -184,8 +184,8 @@ pub const Fake = struct {
         var due: std.ArrayList(NextResolver) = .empty;
         defer due.deinit(gpa);
         {
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             std.mem.swap(std.ArrayList(NextResolver), &self.nexts, &due);
         }
         for (due.items) |r| r.resolve({});
@@ -222,8 +222,8 @@ pub const Fake = struct {
         var due: std.ArrayList(NextResolver) = .empty;
         defer due.deinit(gpa);
         {
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             std.mem.swap(std.ArrayList(NextResolver), &self.nexts, &due);
         }
         for (due.items) |r| r.drop();
@@ -278,8 +278,8 @@ pub const Fake = struct {
                 pair.resolver.fail(error.NoFrames);
                 return pair.promise;
             }
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             self.nexts.append(gpa, pair.resolver) catch pair.resolver.drop();
             return pair.promise;
         }
@@ -325,8 +325,8 @@ pub const Fake = struct {
             }
             if (self.queueOf(self.here())) |q| pair.resolver.carryOn(q);
             const at = @import("timing.zig").now() +| @as(u64, ms) * std.time.ns_per_ms;
-            self.lock.lockUncancelable(std.testing.io);
-            defer self.lock.unlock(std.testing.io);
+            self.lock.lock();
+            defer self.lock.unlock();
             self.delays.append(gpa, .{ .at = at, .resolver = pair.resolver }) catch pair.resolver.drop();
             return pair.promise;
         }

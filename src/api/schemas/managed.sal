@@ -1,10 +1,10 @@
 // The game's C# runtime: Mono, IL2CPP or CoreCLR. Classes go by C# name, like `Game.Player` or
 // `Game.Player/Stats` for nested ones. Address text takes `Class:Method+0x3a` too.
 //
-// Any thread, but calls queue on Wraith's one runtime thread, so look things up once. Classes, fields
-// and methods don't move. Returned text and slices are good till the thread's next call into Wraith.
+// Lookups are async, so do them once at the start; what they find doesn't move. Calls on objects run
+// straight away on the runtime's own threads and wait elsewhere. Their text is good till the next call.
 //
-// Objects are addresses. CoreCLR's GC moves them, so `hold` ones you keep and use `heldAt` before each use.
+// Objects are addresses. CoreCLR moves them, so `hold` ones you keep.
 
 namespace Wraith;
 
@@ -77,40 +77,49 @@ trait Managed {
     // Waits till the game's started its runtime, after plugins load. `NotRunning` if it has none.
     async void!ManagedError running();
     // Loaded images, like `Assembly-CSharp.dll`
-    []string!ManagedError images();
+    async []string!ManagedError images();
     // An image's classes by full name, nested ones too
-    []string!ManagedError classes(string image);
-    Class!ManagedError find(string class_name);
+    async []string!ManagedError classes(string image);
+    async Class!ManagedError find(string class_name);
     // Its own fields, not its parents'
-    []Field!ManagedError fields(string class_name);
+    async []Field!ManagedError fields(string class_name);
     // Its own methods, not its parents'
-    []Method!ManagedError methods(string class_name);
+    async []Method!ManagedError methods(string class_name);
     // Looks in parents too
-    usize!ManagedError fieldOffset(string class_name, string field);
+    async usize!ManagedError fieldOffset(string class_name, string field);
     // Where a static is now. May run the static constructor. Salamander's built-in `Unsupported` for
     // thread statics and IL2CPP before Unity 2019 or so.
-    usize!ManagedError staticAddress(string class_name, string field);
+    async usize!ManagedError staticAddress(string class_name, string field);
     // A method's code, with `params` parameters or any if -1. Looks in parents too. Mono compiles it if needed.
-    usize!ManagedError findMethod(string class_name, string name, i32 params);
+    async usize!ManagedError findMethod(string class_name, string name, i32 params);
     // The native function behind an `extern` method, callable with its C signature, `this` first.
     // Unity's only on the game's main thread.
-    usize!ManagedError icall(string class_name, string method);
+    async usize!ManagedError icall(string class_name, string method);
     // The `System.Type` object for a class.
-    usize!ManagedError typeObject(string class_name);
+    async usize!ManagedError typeObject(string class_name);
+    // A class's runtime handle, like C#'s `typeof(T).TypeHandle.Value`.
+    async usize!ManagedError typeHandle(string class_name);
+    // The class a type handle's for, by full name.
+    string!ManagedError typeNameOf(usize type_handle);
     // Calls `function`, taking nothing and giving a pointer-sized value, on Wraith's runtime thread.
     // Not for Unity's main-thread calls.
-    usize!ManagedError callNative(usize function);
+    async usize!ManagedError callNative(usize function);
     // Calls a C# method by name, picking the best fitting overload. `target` is 0 for statics. Runs
     // here if the runtime knows this thread, else on Wraith's. Structs come back boxed. `.ctor` with
     // a 0 `target` makes a new object.
     Value!ManagedError invoke(string class_name, string method, usize target, []Value args);
-    // Keeps the object from being collected till `release`. Hold anything kept past the call it came
-    // from. Released when the plugin goes. Any thread, straight away.
+    // Keeps it from being collected or moved till `release`, or the plugin goes. Any thread.
     u32!ManagedError hold(usize object);
     // Fine to call twice.
     void release(u32 handle);
-    // Where a held object is now, which only changes under CoreCLR. Any thread, straight away.
+    // Where a held object is. Any thread.
     usize!ManagedError heldAt(u32 handle);
+    // The object behind one of the game's handles, like `GCHandle.ToIntPtr` gives. Any thread.
+    usize!ManagedError gameHandleTarget(usize handle);
+    // `hold`s what one of the game's handles holds, before it can move. The handle stays the game's.
+    u32!ManagedError holdGameHandle(usize handle);
+    // Frees one of the game's handles that's been handed to you.
+    void freeGameHandle(usize handle);
     // The object's class's full name
     string!ManagedError classOf(usize object);
     // The `System.String` at `address`, as UTF-8

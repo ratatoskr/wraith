@@ -1,7 +1,7 @@
 //! Lists tools show, like timing zones and heaps.
 
 const std = @import("std");
-const sync = @import("tuft_sys").sync;
+const SharedList = @import("tuft_sys").SharedList;
 const Owner = @import("tuft_event").Owner;
 
 pub fn Registry(comptime Node: type) type {
@@ -17,7 +17,7 @@ pub fn Registry(comptime Node: type) type {
         const allocator = std.heap.page_allocator;
 
         /// Newest first. Its lock guards `head` too.
-        shared: sync.SharedList(Shared) = .{},
+        shared: SharedList(Shared) = .{},
         head: ?*Node = null,
 
         /// `node` must not move until `remove`.

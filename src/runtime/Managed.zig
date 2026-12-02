@@ -52,7 +52,7 @@ found_kind: Atomic(u8) = .init(0),
 rt: Runtime = undefined,
 watch_ctx: [watched.len]Watch = undefined,
 watches: [watched.len]?*sys.module.WhenLoaded = @splat(null),
-wake: ?sys.sync.Signal = null,
+wake: sys.sync.Signal = .{},
 thread: ?*anyopaque = null,
 thread_id: Atomic(u32) = .init(0),
 stopping: Atomic(bool) = .init(false),
@@ -103,14 +103,14 @@ const Watch = struct {
         if (w.kind == .coreclr and self.ours.load(.acquire)) return;
         if (self.found.cmpxchgStrong(0, base, .acq_rel, .acquire) != null) return;
         self.found_kind.store(@backingInt(w.kind), .release);
-        if (self.wake) |s| s.set();
+        self.wake.set();
     }
 };
 
 const Job = struct {
     run: *const fn (ctx: *anyopaque, rt: *const Runtime) void,
     ctx: *anyopaque,
-    done: sys.sync.Signal,
+    done: sys.sync.Signal = .{},
     /// The thread stopped before getting to it
     dropped: bool = false,
     next: ?*Job = null,
@@ -145,16 +145,10 @@ fn begin(self: *Managed) bool {
     if (self.state.load(.acquire) != .off) return false;
     self.stopping.store(false, .release);
     self.attaches = true;
-    self.wake = sys.sync.Signal.init() catch |err| {
-        log.warn("Can't watch for a C# runtime: {t}", .{err});
-        return false;
-    };
     self.state.store(.waiting, .release);
     self.thread = sys.thread.spawn(*Managed, work, self) catch |err| {
         log.warn("Can't watch for a C# runtime: {t}", .{err});
         self.state.store(.off, .release);
-        self.wake.?.deinit();
-        self.wake = null;
         return false;
     };
     return true;
@@ -168,11 +162,9 @@ pub fn stop(self: *Managed) void {
     };
     const thread = self.thread orelse return;
     self.stopping.store(true, .release);
-    self.wake.?.set();
+    self.wake.set();
     sys.thread.join(thread);
     self.thread = null;
-    self.wake.?.deinit();
-    self.wake = null;
     self.lock.lock();
     var it = self.methods.iterator();
     while (it.next()) |e| gpa.free(e.key_ptr.*);
@@ -214,8 +206,7 @@ pub fn call(self: *Managed, comptime func: anytype, args: anytype) Error!ReturnO
         Ctx.run(&ctx, &self.rt);
         return ctx.result;
     }
-    var job: Job = .{ .run = Ctx.run, .ctx = &ctx, .done = sys.sync.Signal.init() catch return error.NotRunning };
-    defer job.done.deinit();
+    var job: Job = .{ .run = Ctx.run, .ctx = &ctx };
     {
         self.lock.lock();
         defer self.lock.unlock();
@@ -223,7 +214,7 @@ pub fn call(self: *Managed, comptime func: anytype, args: anytype) Error!ReturnO
         if (self.tail) |t| t.next = &job else self.head = &job;
         self.tail = &job;
     }
-    self.wake.?.set();
+    self.wake.set();
     _ = job.done.wait(null);
     if (job.dropped) return error.NotRunning;
     return ctx.result;
@@ -240,7 +231,7 @@ fn work(self: *Managed) void {
     while (!self.stopping.load(.acquire)) {
         const state = self.state.load(.acquire);
         const polling = state == .waiting and self.found.load(.acquire) != 0;
-        _ = self.wake.?.wait(if (polling) 100 else null);
+        _ = self.wake.wait(if (polling) 100 else null);
         if (self.stopping.load(.acquire)) break;
         if (state == .waiting) self.tryStart(&loaded, &started_at);
         self.drain(false);
@@ -360,7 +351,6 @@ pub fn label(k: Kind) []const u8 {
 /// For tests: `rt` as if the game had started it, with no watching or attaching.
 pub fn startForTest(self: *Managed, rt: Runtime) !void {
     self.stopping.store(false, .release);
-    self.wake = try sys.sync.Signal.init();
     self.rt = rt;
     self.attaches = false;
     self.state.store(.running, .release);

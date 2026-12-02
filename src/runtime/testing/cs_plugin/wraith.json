@@ -1,1 +1,1 @@
-{ "id": "cs_fixture", "kind": "plugin", "apiVersion": 3, "provider": "clr" }
+{ "id": "cs_fixture", "kind": "plugin", "apiVersion": 1, "provider": "clr" }

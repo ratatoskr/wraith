@@ -44,7 +44,7 @@ const State = enum(u8) {
 };
 
 var state: Atomic(State) = .init(.off);
-var signal: ?sys.sync.Signal = null;
+var signal: sys.sync.Signal = .{};
 var watcher: ?std.Thread = null;
 var stopping: Atomic(bool) = .init(false);
 
@@ -149,7 +149,7 @@ const Seen = struct {
             }
         }
         fill[at].store(.full, .release);
-        signal.?.set();
+        signal.set();
         return .pass;
     }
 
@@ -203,14 +203,8 @@ pub fn install(logs_dir: []const u8, exe: []const u8, process_id: u32, crash_han
     // Now, not mid-crash, since these could need locks a crash holds
     if (!sys.exceptions.prepareMinidumps()) log.warn("Crashes won't get a minidump: dbghelp.dll didn't load", .{});
     imgui.bind();
-    signal = sys.sync.Signal.init() catch |err| {
-        log.warn("No crash handling: {t}", .{err});
-        return;
-    };
     watcher = std.Thread.spawn(.{}, watch, .{}) catch |err| {
         log.warn("No crash handling: {t}", .{err});
-        signal.?.deinit();
-        signal = null;
         return;
     };
     state.store(.idle, .release);
@@ -227,11 +221,9 @@ pub fn uninstall() void {
     Last.uninstall();
     state.store(.off, .release);
     stopping.store(true, .release);
-    signal.?.set();
+    signal.set();
     watcher.?.join();
     watcher = null;
-    signal.?.deinit();
-    signal = null;
     stopping.store(false, .release);
 }
 
@@ -274,7 +266,7 @@ fn route(e: *Exception) Action {
         sys.thread.sleepMs(10);
     }
     crashed = .{ .exception = e.*, .thread_id = std.Thread.getCurrentId() };
-    signal.?.set();
+    signal.set();
     // The dump reads this thread, so wait here till it's written
     _ = waitWhile(.reporting, report_timeout_ms);
     const verdict = decide(e);
@@ -286,7 +278,7 @@ fn decide(e: *Exception) Debugger.Verdict {
     window_up.store(false, .release);
     choice.store(.waiting, .release);
     state.store(.showing, .release);
-    signal.?.set();
+    signal.set();
     const started = sys.thread.tickMs();
     const picked: Picked = while (true) {
         const c = choice.load(.acquire);
@@ -325,7 +317,7 @@ fn waitWhile(s: State, timeout_ms: u64) bool {
 
 fn watch() void {
     while (true) {
-        _ = signal.?.wait(null);
+        _ = signal.wait(null);
         if (stopping.load(.acquire)) return;
         Seen.logAll();
         switch (state.load(.acquire)) {
@@ -419,12 +411,6 @@ const tests = struct {
 
     test "faults the game might handle are noted, C++ throws aren't" {
         if (state.load(.acquire) != .off) return error.SkipZigTest;
-        // Noting needs a watcher to wake, so a signal of our own stands in
-        signal = try sys.sync.Signal.init();
-        defer {
-            signal.?.deinit();
-            signal = null;
-        }
         state.store(.idle, .release);
         defer state.store(.off, .release);
         const saved = testing.log_level;

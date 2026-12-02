@@ -120,26 +120,26 @@ fn onClosed(self: *Vfs, f: *const tuft_vfs.File) void {
 
 fn addIo(self: *Vfs, op: Op, f: *const tuft_vfs.File, bytes: usize) void {
     if (!self.recording.load(.monotonic)) return;
-    self.acquire();
+    self.lock.lock();
     if (self.next_seq > 0) {
         const last = &self.entries[@intCast((self.next_seq - 1) % capacity)];
         if (last.op == op and last.file == f.id) {
             last.count +|= 1;
             last.bytes += bytes;
             last.time_ns = core.timing.now() -| self.start_ns;
-            self.release();
+            self.lock.unlock();
             return;
         }
     }
-    self.release();
+    self.lock.unlock();
     self.add(.{ .op = op, .file = f.id, .thread = tuft_vfs.native.threadId(), .bytes = bytes, .virtual = f.kind == .virtual }, f.path);
 }
 
 fn add(self: *Vfs, entry: Entry, path: []const u8) void {
     if (!self.recording.load(.monotonic)) return;
     const time = core.timing.now();
-    self.acquire();
-    defer self.release();
+    self.lock.lock();
+    defer self.lock.unlock();
     if (self.next_seq == 0) self.start_ns = time;
     const e = &self.entries[@intCast(self.next_seq % capacity)];
     e.* = entry;
@@ -152,8 +152,8 @@ fn add(self: *Vfs, entry: Entry, path: []const u8) void {
 
 /// Next time, read from the last `seq + 1`. Coalesced entries repeat as they grow; take the newest.
 pub fn readSince(self: *Vfs, seq: u64, out: []Entry) []Entry {
-    self.acquire();
-    defer self.release();
+    self.lock.lock();
+    defer self.lock.unlock();
     const oldest = self.next_seq -| capacity;
     const start_at = @max(seq, oldest);
     const n: usize = @intCast(@min(self.next_seq -| start_at, out.len));
@@ -163,19 +163,12 @@ pub fn readSince(self: *Vfs, seq: u64, out: []Entry) []Entry {
 
 /// The newest entry, which can still grow.
 pub fn latest(self: *Vfs) ?Entry {
-    self.acquire();
-    defer self.release();
+    self.lock.lock();
+    defer self.lock.unlock();
     if (self.next_seq == 0) return null;
     return self.entries[@intCast((self.next_seq - 1) % capacity)];
 }
 
-fn acquire(self: *Vfs) void {
-    self.lock.lock();
-}
-
-fn release(self: *Vfs) void {
-    self.lock.unlock();
-}
 
 const tests = struct {
     const testing = std.testing;

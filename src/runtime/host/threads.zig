@@ -143,17 +143,17 @@ pub fn Back(comptime R: type) type {
             self.r.fail(err);
         }
 
+        /// See the resolver's.
+        pub fn settleCopy(self: Self, v: anytype) void {
+            self.r.settleCopy(v);
+        }
+
         pub fn drop(self: Self) void {
             self.r.drop();
         }
 
         pub fn cancelled(self: Self) bool {
             return self.r.cancelled();
-        }
-
-        /// See the resolver's.
-        pub fn hold(self: *const Self, text: []const u8) error{OutOfMemory}![]const u8 {
-            return self.r.hold(text);
         }
 
         pub fn allocator(self: *const Self) std.mem.Allocator {

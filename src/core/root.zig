@@ -10,7 +10,6 @@ pub const TaskQueue = tuft_event.TaskQueue;
 pub const config = @import("Config.zig");
 pub const Config = config.Config;
 pub const files = @import("files.zig");
-pub const once = tuft_event.once;
 pub const log = @import("log.zig");
 pub const logo = @import("logo.zig");
 pub const log_ring = @import("LogRing.zig");

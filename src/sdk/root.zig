@@ -34,7 +34,7 @@ pub const game = @import("game.zig");
 pub const scene = @import("scene.zig");
 pub const Lease = @import("lease.zig").Lease;
 pub const tasks = @import("tasks.zig");
-/// A lock that tasks wait for by parking. See `sync.Mutex`.
+/// Locks that park tasks rather than block their thread.
 pub const sync = @import("sync.zig");
 pub const keybinds = @import("keybinds.zig");
 pub const tweaks = @import("tweaks.zig");

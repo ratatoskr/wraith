@@ -77,7 +77,7 @@ pub const Saver = struct {
     group: std.Io.Group = .init,
     next: Atomic(u32) = .init(0),
     /// Only taken on workers, so callers never wait on a file.
-    lock: std.Io.Mutex = .init,
+    lock: @import("tuft_sys").sync.Mutex = .{},
     /// Under `lock`.
     written: u32 = 0,
     /// Under `lock`. From the latest save that ran.
@@ -106,8 +106,8 @@ pub const Saver = struct {
     fn run(self: *Saver, copy: []u8, path_len: usize, number: u32) void {
         defer self.allocator.free(copy);
         const path = copy[0..path_len];
-        self.lock.lockUncancelable(self.io);
-        defer self.lock.unlock(self.io);
+        self.lock.lock();
+        defer self.lock.unlock();
         // A newer one already went out
         if (number -% self.written > std.math.maxInt(u32) / 2) return;
         writeHere(self.io, path, copy[path_len..], self.options) catch |err| {

@@ -190,14 +190,12 @@ const FileJob = struct {
             .list => |r| {
                 const infos = file_io.listHere(io, allocator, job.path) catch |err| return r.fail(fileError(err));
                 defer file_io.freeList(allocator, infos);
-                const a = r.allocator();
-                const out = a.alloc(api.wraith_raw.Wraith_Files_Info, infos.len) catch return r.fail(error.Failed);
-                for (infos, out) |i, *o| o.* = rawInfo(i, r.hold(i.name) catch return r.fail(error.Failed));
-                r.settle(out);
+                r.settleCopy(infos);
             },
             .stat => |r| {
-                const info = file_io.statHere(io, job.path) catch |err| return r.fail(fileError(err));
-                r.settle(rawInfo(info, r.hold(std.fs.path.basename(job.path)) catch return r.fail(error.Failed)));
+                var info = file_io.statHere(io, job.path) catch |err| return r.fail(fileError(err));
+                info.name = std.fs.path.basename(job.path);
+                r.settleCopy(info);
             },
             .remove => |r| if (file_io.removeHere(io, job.path)) r.settle({}) else |err| r.fail(fileError(err)),
             .move => |r| if (file_io.moveHere(io, job.path, job.to)) r.settle({}) else |err| r.fail(fileError(err)),
@@ -205,10 +203,6 @@ const FileJob = struct {
         }
     }
 };
-
-fn rawInfo(i: file_io.Info, name: []const u8) api.wraith_raw.Wraith_Files_Info {
-    return .{ .name = .init(name), .directory = i.directory, .size = i.size, .modified_ms = i.modified_ms };
-}
 
 /// Starts `work` on `path`, failing the promise now if it's not allowed.
 fn startFile(comptime P: type, comptime field: []const u8, loaded: *Loaded, root: Files.Root, path: []const u8, access: Access, extra: anytype) P {
@@ -319,7 +313,7 @@ const Dialog = struct {
                 // The player chose it, so the plugin may use it
                 const write = tag == .folder or w.options.mode == .save;
                 grant(d.loaded, got, write, tag == .folder) catch return w.resolver.fail(error.Failed);
-                w.resolver.settle(w.resolver.hold(got) catch return w.resolver.fail(error.Failed));
+                w.resolver.settleCopy(got);
             },
         }
     }

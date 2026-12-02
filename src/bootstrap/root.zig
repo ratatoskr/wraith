@@ -2,8 +2,7 @@ const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const core = @import("wraith_core");
-
-const RunOnceOrFollowup = core.once.RunOnceOrFollowup;
+const sync = @import("tuft_sys").sync;
 
 const Loader = @import("Loader.zig");
 const console = @import("console.zig");
@@ -16,9 +15,9 @@ var allocator: std.mem.Allocator = undefined;
 
 var io: std.Io.Threaded = undefined;
 
-var bootstrap_branch: RunOnceOrFollowup = .{};
+var bootstrap_once: sync.Once = .{};
 var runtime_status: Atomic(RuntimeState) = .init(.uninitialized);
-var mutex: std.Io.Mutex = .init;
+var mutex: sync.Mutex = .{};
 
 var loader: ?*Loader = null;
 var started_with_game: bool = false;
@@ -37,7 +36,7 @@ export fn wraith_bootstrap_init(flags: u32) callconv(.winapi) u32 {
         wait_until_ready = flags & core.runtime_abi.BootstrapFlags.wait_until_ready != 0;
         console_asked = flags & core.runtime_abi.BootstrapFlags.console != 0;
     }
-    bootstrap_branch.run(loadRuntime, restartRuntime) catch |err| {
+    bootstrap_once.runOr(loadRuntime, restartRuntime) catch |err| {
         log.err("Bootstrap failed: {any}", .{err});
         console.show();
         return 1;
@@ -76,10 +75,8 @@ fn loadRuntimeThread() void {
 }
 
 fn loadRuntimeOnThread() !void {
-    const io_handle = io.io();
-
-    mutex.lockUncancelable(io_handle);
-    defer mutex.unlock(io_handle);
+    mutex.lock();
+    defer mutex.unlock();
 
     runtime_status.store(.loading_initial, .seq_cst);
     errdefer runtime_status.store(.uninitialized, .seq_cst);
@@ -113,10 +110,8 @@ fn restartRuntimeThread() void {
 }
 
 fn restartRuntimeOnThread() !void {
-    const io_handle = io.io();
-
-    mutex.lockUncancelable(io_handle);
-    defer mutex.unlock(io_handle);
+    mutex.lock();
+    defer mutex.unlock();
 
     if (loader) |ld| {
         ld.reload() catch |err| {

@@ -16,7 +16,7 @@ const log = core.log.scoped(.wraith_ui);
 pub const Entry = core.dev_plugins.Listed;
 
 group: std.Io.Group = .init,
-lock: std.Io.Mutex = .init,
+lock: @import("tuft_sys").sync.Mutex = .{},
 /// Under `lock`, in `arena`.
 entries: []const Entry = &.{},
 arena: ?std.heap.ArenaAllocator = null,
@@ -104,8 +104,8 @@ fn run(self: *DevPlugins, shell: *Shell, io: std.Io, op: Op) void {
     };
     if (changed) _ = loader.rescan() catch |err| log.warn("Couldn't rescan plugins: {t}", .{err});
 
-    self.lock.lockUncancelable(io);
-    defer self.lock.unlock(io);
+    self.lock.lock();
+    defer self.lock.unlock();
     if (self.arena) |*old| old.deinit();
     self.arena = arena;
     self.entries = entries;
@@ -115,7 +115,7 @@ fn run(self: *DevPlugins, shell: *Shell, io: std.Io, op: Op) void {
 
 /// Holds the list for drawing. Render thread.
 pub fn view(self: *DevPlugins, io: std.Io) View {
-    self.lock.lockUncancelable(io);
+    self.lock.lock();
     return .{ .owner = self, .io = io };
 }
 
@@ -136,6 +136,6 @@ pub const View = struct {
     }
 
     pub fn end(self: View) void {
-        self.owner.lock.unlock(self.io);
+        self.owner.lock.unlock();
     }
 };
