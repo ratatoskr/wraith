@@ -174,7 +174,6 @@ const Queue = struct {
         defer self.dropped = 0;
         return .{ .bytes = out[0..n], .dropped = self.dropped };
     }
-
 };
 fn prepare(allocator: std.mem.Allocator, io: std.Io, dir: []const u8, own: []const u8) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir);

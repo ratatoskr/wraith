@@ -169,7 +169,6 @@ pub fn latest(self: *Vfs) ?Entry {
     return self.entries[@intCast((self.next_seq - 1) % capacity)];
 }
 
-
 const tests = struct {
     const testing = std.testing;
 
