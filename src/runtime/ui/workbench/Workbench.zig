@@ -147,8 +147,7 @@ pub const Panels = struct {
     tweaks: TweaksPanel,
 };
 
-/// Wraith's own tabs, in their default order, 100 apart from 100, then the ones inside Debug and
-/// Diagnostics, which plugins can add to as `wraith/debug` and `wraith/diagnostics`.
+/// Wraith's own tabs, in order, 100 apart from 100. Plugins add to the holders as `wraith/<name>`.
 pub const Own = enum {
     search,
     addresses,
@@ -160,6 +159,8 @@ pub const Own = enum {
     scripts,
     log,
     classes,
+    world,
+    csharp,
     threads,
     registers,
     breakpoints,
@@ -197,8 +198,12 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     // Comes to the front when a script runs
     .scripts = .{ .title = "Scripts" },
     .log = .{ .title = "Log", .panel = "log" },
+    // Engine plugins' classes and Wraith's C#
+    .classes = .{ .title = "Classes", .place = .top },
+    // Engine plugins' views of the game's world
+    .world = .{ .title = "World", .place = .top },
     // Only once the game runs C#
-    .classes = .{ .title = "Classes", .place = .top, .panel = "classes" },
+    .csharp = .{ .title = "C#", .panel = "classes", .parent = .classes },
     .threads = .{ .title = "Threads", .panel = "stopped", .parent = .debug },
     .registers = .{ .title = "Registers", .panel = "registers", .parent = .debug },
     .breakpoints = .{ .title = "Breakpoints", .panel = "breakpoints", .parent = .debug },
@@ -239,7 +244,7 @@ const ui_scale = 1.0;
 const font_size = 15;
 const dockspace_name = "wraith.workbench";
 /// Bump when `defaultLayout` changes.
-const layout_version = "20";
+const layout_version = "21";
 
 allocator: std.mem.Allocator,
 io: ?std.Io,
@@ -388,7 +393,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
         .scripts = .init(.{ .ratio = 0.75 }, .{ .of("Console", &p.console), .of("Sessions", &p.sessions) }),
     };
     errdefer self.removeOwnTabs();
-    inline for (comptime std.enums.values(Own)) |o| if (o != .classes) try self.addOwnTab(o);
+    inline for (comptime std.enums.values(Own)) |o| if (o != .csharp) try self.addOwnTab(o);
     try Documents.addKinds(self);
     self.tabs.sync();
     if (options.project) |project| {
@@ -466,6 +471,8 @@ pub const Tag = enum {
     scripts,
     log,
     classes,
+    world,
+    csharp,
     threads,
     registers,
     breakpoints,
@@ -565,7 +572,7 @@ fn takeFocusRequest(self: *Workbench) void {
         .tag = @fromBackingInt(@as(std.meta.Tag(Tag), @intCast((r >> 40) - 1))),
         .id = if (r & (@as(u64, 1) << 32) != 0) @truncate(r) else null,
     };
-    if (target.tag == .classes) self.addOwnTab(.classes) catch {};
+    if (target.tag == .csharp) self.addOwnTab(.csharp) catch {};
     self.select(target.tag);
     const w = self.windowOf(target) orelse return;
     w.focus();
@@ -891,13 +898,13 @@ fn drawStatusBar(self: *Workbench) void {
     self.project_menu.ce.status(&bar);
 }
 
-/// Adds Classes once there's C#, and shows the classes plugins asked for.
+/// Adds C# to Classes once there's C#, and shows the classes plugins asked for.
 fn pollPluginPanels(self: *Workbench) void {
-    if (Managed.global.running()) self.addOwnTab(.classes) catch {};
+    if (Managed.global.running()) self.addOwnTab(.csharp) catch {};
     var buf: [256]u8 = undefined;
     if (plugin_panels.takeClass(&buf)) |name| {
         self.panels.classes.show(name);
-        self.focus(.classes, null);
+        self.focus(.csharp, null);
     }
 }
 

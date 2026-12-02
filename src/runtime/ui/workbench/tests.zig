@@ -123,17 +123,17 @@ test "default layout" {
     try testing.expect(tuft_imgui.dock.inFront(wb.tabTitle(.addresses)));
     try testing.expect(wb.document_dock != 0);
     // Open from the start, or what they're inside is
-    inline for (comptime std.enums.values(Workbench.Own)) |o| if (o != .classes) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
+    inline for (comptime std.enums.values(Workbench.Own)) |o| if (o != .csharp) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
     const search_spot = tuft_imgui.dock.of(wb.tabTitle(.search)).?;
     const names_spot = tuft_imgui.dock.of(wb.tabTitle(.names)).?;
     try testing.expect(search_spot != names_spot);
     try testing.expectEqual(tuft_imgui.dock.of(wb.tabTitle(.addresses)).?, names_spot);
-    // Every one of Wraith's but Classes, in order, Names right after Addresses
+    // Wraith's top-level ones, in order, Names right after Addresses
     var buf: [24]*Workbench.Tabs.Tab = undefined;
     const tabs = singles(wb, &buf);
-    try testing.expectEqual(9, tabs.len);
+    try testing.expectEqual(11, tabs.len);
     // The documents are tabs too, Memory and Disassembly first along the top
-    try testing.expectEqual(9 + 5, wb.tabs.list.items.len);
+    try testing.expectEqual(11 + 5, wb.tabs.list.items.len);
     try testing.expectEqualStrings("Memory", wb.tabs.list.items[0].window.label());
     try testing.expectEqualStrings("Disassembly", wb.tabs.list.items[1].window.label());
     try testing.expectEqualStrings("Addresses", tabs[1].window.label());
@@ -142,8 +142,11 @@ test "default layout" {
     try testing.expectEqualStrings("Tweaks", tabs[4].window.label());
     // Open from the start, with the documents since it's as big as one
     try testing.expectEqual(wb.document_dock, tuft_imgui.dock.of(wb.tabTitle(.schemas)).?);
-    // Most games have no C#, so there's no Classes tab
-    try testing.expectEqual(null, wb.own.get(.classes));
+    // Most games have no C#, so there's no C# in Classes
+    try testing.expectEqual(null, wb.own.get(.csharp));
+    // Nothing's in Classes or World yet, so they aren't shown
+    try testing.expect(!tabLabelled(wb, "Classes").?.was_open);
+    try testing.expect(!tabLabelled(wb, "World").?.was_open);
 
     // ImGui keeps Search's empty spot and shows it again right there
     wb.toggleSearch();
@@ -224,12 +227,12 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     frames.run(wb, 4);
     var buf: [24]*Workbench.Tabs.Tab = undefined;
     const tabs = singles(wb, &buf);
-    try testing.expectEqual(12, tabs.len);
+    try testing.expectEqual(14, tabs.len);
     try testing.expectEqualStrings("Party 2", tabs[2].window.label());
     try testing.expectEqualStrings("Names", tabs[3].window.label());
     // Order 0, so after Wraith's own
-    const party = tabs[10];
-    const scene_tab = tabs[11];
+    const party = tabs[12];
+    const scene_tab = tabs[13];
     try testing.expectEqualStrings("Party", party.window.label());
     try testing.expect(party.window.open and scene_tab.window.open);
     // At the bottom with Addresses, and at the top with the documents
@@ -255,7 +258,7 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     scene_tab.window.close();
     frames.run(wb, 2);
     try testing.expect(!scene.isOpen());
-    try testing.expectEqual(12, singles(wb, &buf).len);
+    try testing.expectEqual(14, singles(wb, &buf).len);
     scene.focus();
     frames.run(wb, 3);
     try testing.expect(scene.isOpen());
@@ -270,7 +273,7 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     frames.run(wb, 3);
     try testing.expectEqual(draws, mine.draws);
     try testing.expect(!panel.isOpen());
-    try testing.expectEqual(9, singles(wb, &buf).len);
+    try testing.expectEqual(11, singles(wb, &buf).len);
     loaded.deinitForTest();
 }
 
@@ -436,6 +439,46 @@ test "tabs inside tabs: in Wraith's Debug, and in a plugin's own" {
     wb.focus(.threads, null);
     frames.run(wb, 3);
     try testing.expect(wb.showing(.threads, null));
+    loaded.deinitForTest();
+}
+
+test "engine plugins fill Classes and World, which show once something's in them" {
+    const sdk = @import("wraith_sdk");
+    const Loaded = @import("../../PluginLoader.zig").Loaded;
+    var frames = try Frames.init();
+    defer frames.deinit();
+    const wb = try Workbench.create(testing.allocator, .{});
+    defer wb.destroy();
+    frames.run(wb, 3);
+    try testing.expect(!tabLabelled(wb, "World").?.was_open);
+
+    var loaded: Loaded = undefined;
+    loaded.initForTest(testing.allocator, "unreal");
+    sdk.Owner.attach(loaded.root());
+    defer sdk.Owner.detach();
+    const area = sdk.wraith.root().?.ui();
+    var scene: PanelDraws = .{};
+    var classes: PanelDraws = .{};
+    const scene_panel = area.addWorkbenchPanel(.{ .title = "Unreal", .kind = "scene", .parent = "wraith/world" }, .init(&scene, PanelDraws.draw));
+    _ = area.addWorkbenchPanel(.{ .title = "Unreal", .kind = "classes", .parent = "wraith/classes" }, .init(&classes, PanelDraws.draw));
+    frames.run(wb, 3);
+
+    // Shown now, each drawing its one panel directly
+    try testing.expect(tabLabelled(wb, "World").?.was_open);
+    scene_panel.focus();
+    frames.run(wb, 3);
+    try testing.expect(scene.draws > 0);
+    try testing.expect(scene_panel.isOpen());
+    try testing.expect(tuft_imgui.dock.inFront(wb.tabTitle(.world)));
+    wb.focus(.classes, null);
+    frames.run(wb, 3);
+    try testing.expect(classes.draws > 0);
+
+    // And gone again with the plugin
+    loaded.owner.close();
+    const drawn = scene.draws;
+    frames.run(wb, 3);
+    try testing.expectEqual(drawn, scene.draws);
     loaded.deinitForTest();
 }
 
@@ -1477,7 +1520,7 @@ test "classes panel on a real game's C#" {
     const wb = try Workbench.create(testing.allocator, .{});
     defer wb.destroy();
     const panel = &wb.panels.classes;
-    wb.focus(.classes, null);
+    wb.focus(.csharp, null);
     frames.run(wb, 3);
     try testing.expect(panel.all.len > 1000);
     try testing.expect(panel.images > 10);
@@ -1491,7 +1534,7 @@ test "classes panel on a real game's C#" {
     try testing.expect(panel.shown.items.len < panel.all.len);
     panel.picked.only(@intFromPtr(string.class));
     // Addresses comes to the front as the workbench starts
-    wb.focus(.classes, null);
+    wb.focus(.csharp, null);
     frames.run(wb, 3);
     try testing.expectEqual(string.class, panel.members_of.?);
     const empty = for (panel.fields) |f| {

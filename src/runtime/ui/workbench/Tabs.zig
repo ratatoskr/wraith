@@ -344,6 +344,11 @@ fn status(self: *Tabs, t: *Tab, e: *slots.Entry) void {
 }
 
 fn drawOne(t: *Tab, e: *slots.Entry, places: Places, taken: []const *slots.Entry) void {
+    // Empty holders aren't shown till something's in them
+    if (e.parts and partCount(e, taken) == 0) {
+        t.was_open = false;
+        return;
+    }
     const w = &t.window;
     defer t.was_open = w.open;
     defer t.closing = t.id != null and !w.open;
@@ -367,15 +372,32 @@ fn drawOne(t: *Tab, e: *slots.Entry, places: Places, taken: []const *slots.Entry
     if (!w.open) closed(t, e);
 }
 
-/// The tabs inside one, in their order, the one in front drawn.
+fn partCount(e: *slots.Entry, taken: []const *slots.Entry) usize {
+    var buf: [160]u8 = undefined;
+    const key = e.key(&buf);
+    var n: usize = 0;
+    for (taken) |child| {
+        if (std.mem.eql(u8, child.parent, key)) n += 1;
+    }
+    return n;
+}
+
+/// Its tabs, the front one drawn, or a lone one without tabs.
 fn drawParts(t: *Tab, e: *slots.Entry, taken: []const *slots.Entry) void {
     var buf: [160]u8 = undefined;
     const key = e.key(&buf);
-    const any = for (taken) |child| {
-        if (std.mem.eql(u8, child.parent, key)) break true;
-    } else false;
     defer t.pick.clear();
-    if (!any) return ui.textDisabled("Nothing's in it yet.", .{});
+    if (partCount(e, taken) == 1) {
+        for (taken) |child| {
+            if (!std.mem.eql(u8, child.parent, key)) continue;
+            t.front.set(child.label);
+            child.shown.store(true, .release);
+            const part = ui.child(child.label, .{ 0, 0 }, .{}) orelse return;
+            defer part.end();
+            slots.draw(child, .{});
+        }
+        return;
+    }
     const bar = ui.tabBar("parts") orelse return;
     defer bar.end();
     for (taken) |child| {
