@@ -1,4 +1,5 @@
-//! Settings that Wraith, plugins and tweaks register, saved per scope; keybinds are key settings. Any thread.
+//! Settings that Wraith, plugins and tweaks register, saved per scope, which the player can change per
+//! setting; keybinds are key settings. Any thread.
 
 const Registry = @This();
 
@@ -98,6 +99,7 @@ pub const Definition = struct {
     section: []const u8 = "",
     /// A subheading, like "Free camera keys". Add settings sharing one together.
     heading: []const u8 = "",
+    /// The default; the player can pick the other.
     scope: Scope = .global,
     kind: Kind,
     /// Saving it only takes effect next time the game starts.
@@ -135,6 +137,8 @@ pub const Setting = struct {
     def: Definition,
     /// Under the registry's lock.
     value: Value,
+    /// Where its value's kept now: its definition's, unless the player picked. Under the registry's lock.
+    scope: Scope = .global,
     hooks: Hooks,
     /// Key settings with a key, once bound.
     binding: ?*Keybinds.Binding = null,
@@ -163,6 +167,13 @@ pub const Options = struct {
 /// What's saved: only settings changed from their default.
 const Stored = struct {
     values: []const Entry = &.{},
+    /// The game's file only: settings the player's moved from their default scope.
+    scopes: []const ScopeEntry = &.{},
+};
+
+const ScopeEntry = struct {
+    id: []const u8,
+    scope: Scope,
 };
 
 const Entry = struct {
@@ -178,6 +189,9 @@ const Store = struct {
     values: std.StringArrayHashMapUnmanaged(Value) = .empty,
     /// What `config` points at, rebuilt for each save.
     entries: []Entry = &.{},
+    /// The game's: scopes the player picked, by owned key, kept for unregistered settings too.
+    scopes: std.StringArrayHashMapUnmanaged(Scope) = .empty,
+    scope_entries: []ScopeEntry = &.{},
     /// Changed without saving, mid-drag.
     unsaved: bool = false,
 };
@@ -212,6 +226,8 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Registry {
             store.config = try File.open(allocator, io, p);
             for (store.config.?.value.values) |e| try self.keep(store, e.id, e.value);
         }
+        const game = &self.stores[@backingInt(Scope.game)];
+        if (game.config) |cfg| for (cfg.value.scopes) |e| try self.keepScope(e.id, e.scope);
     }
     return self;
 }
@@ -244,8 +260,8 @@ pub fn add(self: *Registry, def: Definition, hooks: Hooks) !*Setting {
         defer self.lock.unlock();
         for (self.settings.items) |other| if (std.mem.eql(u8, other.def.id, def.id)) return error.AlreadyAdded;
         s.def = try self.ownDefinition(def);
-        const saved = self.stores[@backingInt(def.scope)].values.get(def.id);
-        s.value = if (saved) |v| (if (valid(s.def.kind, v)) v else defaultOf(s.def.kind)) else defaultOf(s.def.kind);
+        s.scope = self.stores[@backingInt(Scope.game)].scopes.get(def.id) orelse def.scope;
+        s.value = self.savedOr(s);
         try self.settings.append(self.allocator, s);
     }
     self.bindKey(s);
@@ -345,7 +361,7 @@ pub fn setWith(self: *Registry, s: *Setting, wanted: Value, options: SetOptions)
         self.lock.lock();
         defer self.lock.unlock();
         if (s.removed) return error.Removed;
-        const store = &self.stores[@backingInt(s.def.scope)];
+        const store = &self.stores[@backingInt(s.scope)];
         if (s.value.eql(v)) {
             if (options.save and store.unsaved) self.save(store) catch |err| log.warn("Couldn't save {s}: {t}", .{ s.def.id, err });
             return;
@@ -387,6 +403,66 @@ pub fn rename(self: *Registry, scope: Scope, from: []const u8, to: []const u8) !
     try self.keep(store, to, v);
     if (store.values.fetchSwapRemove(from)) |gone| self.allocator.free(gone.key);
     try self.save(store);
+}
+
+/// Whether there's a game to keep settings just for.
+pub fn hasGame(self: *const Registry) bool {
+    return self.stores[@backingInt(Scope.game)].config != null;
+}
+
+pub fn scopeOf(self: *Registry, s: *const Setting) Scope {
+    self.lock.lockShared();
+    defer self.lock.unlockShared();
+    return s.scope;
+}
+
+/// Keeps its value for every game or just this one. Just this one starts from its value now; back to
+/// every game takes that value, keeping this game's for next time.
+pub fn setScope(self: *Registry, s: *Setting, scope: Scope) !void {
+    const hook = blk: {
+        self.lock.lock();
+        defer self.lock.unlock();
+        if (s.removed) return error.Removed;
+        if (s.scope == scope) return;
+        const game = &self.stores[@backingInt(Scope.game)];
+        if (scope == .game and !game.values.contains(s.def.id) and !s.value.eql(defaultOf(s.def.kind))) try self.keep(game, s.def.id, s.value);
+        if (scope == s.def.scope) {
+            if (game.scopes.fetchSwapRemove(s.def.id)) |gone| self.allocator.free(gone.key);
+        } else try self.keepScope(s.def.id, scope);
+        s.scope = scope;
+        self.save(game) catch |err| log.warn("Couldn't save {s}: {t}", .{ s.def.id, err });
+        const now = self.savedOr(s);
+        const changed = !now.eql(s.value);
+        s.value = now;
+        if (!changed or s.hooks.changed == null) break :blk null;
+        _ = s.calls.fetchAdd(1, .acq_rel);
+        break :blk s.hooks.changed;
+    };
+    self.bindKey(s);
+    _ = self.changes.fetchAdd(1, .release);
+    if (hook) |c| {
+        in_hook += 1;
+        defer in_hook -= 1;
+        defer _ = s.calls.fetchSub(1, .acq_rel);
+        c.call(c.ctx, s);
+    }
+}
+
+/// What's saved for it in its scope, if it still fits, else its default. Under the lock.
+fn savedOr(self: *Registry, s: *const Setting) Value {
+    const saved = self.stores[@backingInt(s.scope)].values.get(s.def.id) orelse return defaultOf(s.def.kind);
+    return if (valid(s.def.kind, saved)) saved else defaultOf(s.def.kind);
+}
+
+/// Under the lock, or before anyone else has it.
+fn keepScope(self: *Registry, id: []const u8, scope: Scope) !void {
+    const scopes = &self.stores[@backingInt(Scope.game)].scopes;
+    const entry = try scopes.getOrPut(self.allocator, id);
+    if (!entry.found_existing) entry.key_ptr.* = self.allocator.dupe(u8, id) catch |err| {
+        scopes.swapRemoveAt(entry.index);
+        return err;
+    };
+    entry.value_ptr.* = scope;
 }
 
 pub fn isDefault(self: *Registry, s: *const Setting) bool {
@@ -493,6 +569,11 @@ fn fillEntries(self: *Registry, store: *Store) !void {
     self.allocator.free(store.entries);
     store.entries = entries;
     cfg.value.values = entries;
+    const scopes = try self.allocator.alloc(ScopeEntry, store.scopes.count());
+    for (scopes, store.scopes.keys(), store.scopes.values()) |*e, id, scope| e.* = .{ .id = id, .scope = scope };
+    self.allocator.free(store.scope_entries);
+    store.scope_entries = scopes;
+    cfg.value.scopes = scopes;
 }
 
 fn ownValue(self: *Registry, v: Value) !Value {
@@ -546,6 +627,9 @@ fn freeAll(self: *Registry) void {
         for (store.values.keys()) |k| self.allocator.free(k);
         store.values.deinit(self.allocator);
         self.allocator.free(store.entries);
+        for (store.scopes.keys()) |k| self.allocator.free(k);
+        store.scopes.deinit(self.allocator);
+        self.allocator.free(store.scope_entries);
     }
     for (self.strings.items) |s| self.allocator.free(s);
     self.strings.deinit(self.allocator);
@@ -682,6 +766,49 @@ const tests = struct {
         try testing.expect(r.stores[0].unsaved);
         try r.set(t, .{ .text = "Dark" });
         try testing.expect(!r.stores[0].unsaved);
+    }
+
+    test "the player can keep a setting just for this game, and back" {
+        const a = testing.allocator;
+        const io = testing.io;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(root);
+        const global_path = try std.fs.path.join(a, &.{ root, "global.zon" });
+        defer a.free(global_path);
+        const game_path = try std.fs.path.join(a, &.{ root, "game.zon" });
+        defer a.free(game_path);
+        const options: Options = .{ .io = io, .global_path = global_path, .game_path = game_path };
+        const fov: Definition = .{ .id = "kai.fov", .name = "Field of view", .group = "Kai", .kind = .{ .number = .{ .default = 90, .min = 60, .max = 120 } } };
+        {
+            const r = try Registry.create(a, options);
+            defer r.destroy();
+            try testing.expect(r.hasGame());
+            const s = try r.add(fov, .{});
+            defer r.remove(s);
+            try r.set(s, .{ .number = 100 });
+            // Just this game starts from what it was
+            try r.setScope(s, .game);
+            try testing.expectEqual(100, r.get(s).number);
+            try r.set(s, .{ .number = 110 });
+            try testing.expectEqual(100, r.stores[0].values.get("kai.fov").?.number);
+        }
+        {
+            // Still just this game's next time
+            const r = try Registry.create(a, options);
+            defer r.destroy();
+            const s = try r.add(fov, .{});
+            defer r.remove(s);
+            try testing.expectEqual(.game, r.scopeOf(s));
+            try testing.expectEqual(110, r.get(s).number);
+            // Back to every game's, with this game's kept
+            try r.setScope(s, .global);
+            try testing.expectEqual(100, r.get(s).number);
+            try testing.expectEqual(0, r.stores[1].scopes.count());
+            try r.setScope(s, .game);
+            try testing.expectEqual(110, r.get(s).number);
+        }
     }
 
     test "key settings bind, follow their value and fire" {

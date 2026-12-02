@@ -29,6 +29,7 @@ namespace Setting {
         string help;
         // A heading in the plugin's part of Settings
         string section;
+        // Where it starts; the player can switch it in Settings
         Scope scope;
         // Only takes effect next time the game starts
         bool restart;

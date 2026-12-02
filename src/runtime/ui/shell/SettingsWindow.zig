@@ -417,6 +417,8 @@ fn row(self: *SettingsWindow, shell: *Shell, s: *Setting) void {
             ui.text("{s}", .{name});
         },
     }
+    const has_game = shell.registry.hasGame();
+    if (has_game) self.scopeButton(shell, s);
     if (!v.eql(Registry.defaultOf(s.def.kind))) {
         ui.sameLine();
         if (ui.iconButton(icons.rotate_ccw ++ "##reset", "Back to its default")) self.apply(shell, s, Registry.defaultOf(s.def.kind), true);
@@ -471,7 +473,22 @@ fn row(self: *SettingsWindow, shell: *Shell, s: *Setting) void {
             if (ui.button("Browse...")) browse(s, p, v.path);
         },
     }
-    helpText(s.def.help, s.def.restart, s.def.scope);
+    // The scope button says which, so the help needn't
+    helpText(s.def.help, s.def.restart, if (has_game) .global else s.def.scope);
+}
+
+/// Every game or just this one, clicked to switch.
+fn scopeButton(self: *SettingsWindow, shell: *Shell, s: *Setting) void {
+    const scope = shell.registry.scopeOf(s);
+    ui.sameLine();
+    const icon, const tip = switch (scope) {
+        .global => .{ icons.globe ++ "##scope", "For every game. Click to keep it just for this one" },
+        .game => .{ icons.gamepad_2 ++ "##scope", "Just for this game. Click to share it with every game" },
+    };
+    if (!ui.iconButton(icon, tip)) return;
+    const was = shell.registry.get(s);
+    shell.registry.setScope(s, if (scope == .global) .game else .global) catch |err| return log.warn("Couldn't change {s}: {t}", .{ s.def.id, err });
+    if (s.def.restart and !was.eql(shell.registry.get(s))) self.restart_pending = true;
 }
 
 /// A Browse dialog's pick. Static, since the dialog runs on its own thread and can outlast the window.
