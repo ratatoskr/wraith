@@ -39,6 +39,13 @@ pub fn setColorSpace(space: W.ColorSpace) void {
     owner.root.display().setColorSpace(space);
 }
 
+/// Joins Photo Mode's clean shot: `clean(target, on)` hides the plugin's part of the game's UI, like
+/// its HUD, or shows it again. Render thread. Gone with the plugin.
+pub fn addCleanShot(target: anytype, comptime clean: fn (@TypeOf(target), bool) void) error{ OwnerGone, Failed }!W.Display.CleanShot {
+    const owner = Owner.current() orelse return error.OwnerGone;
+    return owner.root.display().addCleanShot(W.Display.Clean.init(target, clean)) catch error.Failed;
+}
+
 /// The game's camera as its plugin last set it, or null if it hasn't lately. Any thread.
 pub fn view() ?View {
     const owner = Owner.current() orelse return null;

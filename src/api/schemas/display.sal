@@ -61,7 +61,18 @@ error CaptureError {
     NotDeclared,
 }
 
+error DisplayError { Failed = 1 }
+
 namespace Display {
+    // Hides the part of the game's UI the plugin knows how to, like its HUD, or shows it again.
+    // Render thread, once each time clean shot goes on or off; keep it quick.
+    fn void Clean(bool on);
+
+    trait CleanShot {
+        // Stops telling it. Whatever it hid is its own to show again. Fine to call twice, or from inside `Clean`.
+        void remove();
+    }
+
     // The game camera's view, for drawing over the world. Row vectors, D3D style: clip = [x y z 1] *
     // view * projection, looking down +z, depth 0 near to 1 far, clip y up.
     struct View {
@@ -111,4 +122,11 @@ trait Display {
     Stats frameStats();
     // Newest frame times in ms, oldest first. Good till the thread's next call into Wraith. Any thread.
     []f32 times();
+    // Joins Photo Mode's clean shot, whose button shows once a plugin has. Every plugin's `clean`
+    // runs, each hiding its own part. Told straight away if it's on. Gone with the plugin.
+    Display.CleanShot!DisplayError addCleanShot(keep Display.Clean clean);
+    // Whether clean shot's on. Any thread.
+    bool cleanShotOn();
+    // Like its button. Any thread.
+    void setCleanShot(bool on);
 }

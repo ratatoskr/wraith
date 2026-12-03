@@ -12,7 +12,7 @@ const Keybinds = tuft_input.Keybinds;
 const Registry = @import("../settings/Registry.zig");
 const Settings = @import("../Settings.zig");
 
-pub const Action = enum { window, undo, redo, freeze, focus };
+pub const Action = enum { window, undo, redo, freeze, focus, clean };
 
 const Key = struct {
     setting: *Registry.Setting = undefined,
@@ -42,6 +42,7 @@ pub fn init(self: *SceneKeys, registry: *Registry) !void {
             .freeze => .{ "wraith.posing.freeze", "Freeze or unfreeze the character being posed", .{ .key = .f8 }, "Photo Mode", "Posing", true },
             // Only does anything while the scene window's focused, so the game keeps it otherwise
             .focus => .{ "wraith.posing.focus", "Orbit the camera round the picked bone", .{ .key = .keypad_decimal }, "Photo Mode", "Posing", false },
+            .clean => .{ "wraith.clean_shot", "Hide or show the game's UI, for a clean shot", .{ .key = .f9 }, "Photo Mode", "Window", true },
         };
         key.setting = try registry.add(.{ .id = id, .name = label, .group = Settings.group, .section = section, .heading = heading, .kind = .{ .key = .{ .default = .one(chord), .consume = consume } } }, .{ .key = .{ .ctx = key, .call = Key.fired } });
         self.added += 1;

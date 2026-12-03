@@ -58,6 +58,7 @@ pub fn run() void {
     if (!has_driver) tickNow();
     bus.fire(.{});
     host.scene.advance();
+    host.clean_shot.deliver();
     host.salamander.pollRender();
     host.threads.checkDelays();
 }

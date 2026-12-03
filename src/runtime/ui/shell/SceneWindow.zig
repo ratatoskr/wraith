@@ -277,6 +277,17 @@ fn drawCameraTools(self: *SceneWindow) void {
     if (buttons.toolButton(icons.aperture ++ "##scene_shot", false, "Take a screenshot of the game without Wraith's windows, unless Settings says to keep them", .{})) {
         if (self.screenshot) |shot| shot.take();
     }
+    self.drawCleanShot();
+}
+
+/// Once a plugin can hide the game's UI.
+fn drawCleanShot(self: *SceneWindow) void {
+    if (!host.clean_shot.any()) return;
+    ui.sameLine();
+    const on = host.clean_shot.isOn();
+    var buf: [96]u8 = undefined;
+    const key = if (self.keys) |*k| k.name(.clean, &buf) else "";
+    if (buttons.toolButton(if (on) icons.eye_off ++ "##scene_clean" else icons.eye ++ "##scene_clean", on, "{s} the game's UI, for a clean shot. {s}", .{ if (on) "Show" else "Hide", key })) host.clean_shot.set(!on);
 }
 
 /// Plugins' buttons, like a clean shot, after Wraith's.
@@ -299,8 +310,10 @@ pub fn onClose(self: *SceneWindow) void {
     self.view.close();
 }
 
+/// Also clean shot's, which works with it closed.
 pub fn takeWindowKey(self: *SceneWindow) void {
     const k = if (self.keys) |*k| k else return;
+    if (k.take(.clean) and host.clean_shot.any()) host.clean_shot.set(!host.clean_shot.isOn());
     if (!k.take(.window)) return;
     self.window.open = !self.window.open;
     if (self.window.open) self.window.raise = true;

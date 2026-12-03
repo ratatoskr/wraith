@@ -37,6 +37,7 @@ pub const sound = @import("sound.zig");
 pub const posing = @import("posing_area.zig");
 pub const resources = @import("resources_area.zig");
 pub const world = @import("world_area.zig");
+pub const clean_shot = @import("clean_shot.zig");
 pub const scene = @import("scene_area.zig");
 pub const game = @import("game_area.zig");
 pub const workbench_panels = @import("workbench_panels.zig");
@@ -56,6 +57,7 @@ test {
     _ = messages;
     _ = frame;
     _ = capture;
+    _ = clean_shot;
     _ = diagnostics;
     _ = signatures;
     _ = code;

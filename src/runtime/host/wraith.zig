@@ -75,6 +75,7 @@ pub const Net = net_area.Net;
 pub const Image = files_area.Image;
 pub const Tweaks = W.Tweaks;
 pub const TweakSwitchSubscription = W.Tweaks.SwitchSubscription;
+pub const CleanShot = W.Display.CleanShot;
 pub const Hooks = hooks_area.Hooks;
 pub const ImGui = W.ImGui;
 pub const Hook = hooks_area.Hook;
@@ -161,6 +162,7 @@ pub const Tables = struct {
     image: *const sal.Table(Image),
     tweaks: *const sal.Table(Tweaks),
     tweak_switch: *const sal.Table(TweakSwitchSubscription),
+    clean_shot: *const sal.Table(CleanShot),
     hooks: *const sal.Table(Hooks),
     imgui: *const sal.Table(ImGui),
     ui_area: *const sal.Table(ui_area.Ui),
@@ -255,6 +257,7 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .image = h.adopt(Image, sal.implement(Image, files_area.ImageImpl), o) catch return null,
         .tweaks = h.adopt(Tweaks, sal.implement(Tweaks, TweaksImpl), o) catch return null,
         .tweak_switch = h.adopt(TweakSwitchSubscription, sal.implement(TweakSwitchSubscription, TweakSwitchImpl), o) catch return null,
+        .clean_shot = h.adopt(CleanShot, sal.implement(CleanShot, CleanShotImpl), o) catch return null,
         .hooks = h.adopt(Hooks, sal.implement(Hooks, hooks_area.HooksImpl), o) catch return null,
         .imgui = h.adopt(ImGui, imgui_table, o) catch return null,
         .ui_area = h.adopt(ui_area.Ui, sal.implement(ui_area.Ui, ui_area.UiImpl), o) catch return null,
@@ -907,6 +910,29 @@ const DisplayImpl = struct {
     pub fn times(loaded: *Loaded) []const f32 {
         const out = scratch.begin().alloc(f32, max_times) catch return &.{};
         return out[0..host.ui.frameTimes(loaded, out)];
+    }
+
+    pub fn addCleanShot(loaded: *Loaded, clean: W.Display.Clean) sal.Plain(Display, "addCleanShot") {
+        const t = tablesOf(loaded) orelse {
+            clean.release();
+            return error.Failed;
+        };
+        const r = host.clean_shot.add(loaded, clean) catch return error.Failed;
+        return .init(r, t.clean_shot);
+    }
+
+    pub fn cleanShotOn(_: *Loaded) bool {
+        return host.clean_shot.isOn();
+    }
+
+    pub fn setCleanShot(_: *Loaded, on: bool) void {
+        host.clean_shot.set(on);
+    }
+};
+
+const CleanShotImpl = struct {
+    pub fn remove(r: *host.clean_shot.Record) void {
+        r.stop();
     }
 };
 
