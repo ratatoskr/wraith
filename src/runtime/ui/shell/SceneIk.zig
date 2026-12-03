@@ -35,7 +35,8 @@ pub fn draw(self: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *
         if (!others) ui.textDisabled("Chains:", .{});
         others = true;
         ui.sameLine();
-        if (ui.smallButton(ui.format("{s}##ik_other{d}", .{ c.tip, i }))) sel.set(e, c.tip);
+        const shown = if (Posing.boneIndex(bones, c.tip)) |b| bones[b].shown() else C.shown(c.tip, "");
+        if (ui.smallButton(ui.format("{f}##ik_other{d}", .{ shown, i }))) sel.set(e, c.tip);
     }
 }
 

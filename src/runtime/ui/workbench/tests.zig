@@ -123,7 +123,7 @@ test "default layout" {
     try testing.expect(tuft_imgui.dock.inFront(wb.tabTitle(.addresses)));
     try testing.expect(wb.document_dock != 0);
     // Open from the start, or what they're inside is
-    inline for (comptime std.enums.values(Workbench.Own)) |o| if (o != .csharp) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
+    inline for (comptime std.enums.values(Workbench.Own)) |o| if (o != .csharp and o != .objects) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
     const search_spot = tuft_imgui.dock.of(wb.tabTitle(.search)).?;
     const names_spot = tuft_imgui.dock.of(wb.tabTitle(.names)).?;
     try testing.expect(search_spot != names_spot);
@@ -144,6 +144,7 @@ test "default layout" {
     try testing.expectEqual(wb.document_dock, tuft_imgui.dock.of(wb.tabTitle(.schemas)).?);
     // Most games have no C#, so there's no C# in Classes
     try testing.expectEqual(null, wb.own.get(.csharp));
+    try testing.expectEqual(null, wb.own.get(.objects));
     // Nothing's in Classes or World yet, so they aren't shown
     try testing.expect(!tabLabelled(wb, "Classes").?.was_open);
     try testing.expect(!tabLabelled(wb, "World").?.was_open);
@@ -480,6 +481,55 @@ test "engine plugins fill Classes and World, which show once something's in them
     frames.run(wb, 3);
     try testing.expectEqual(drawn, scene.draws);
     loaded.deinitForTest();
+}
+
+test "a plugin's world brings in Objects, which watches it while it's shown" {
+    const sdk = @import("wraith_sdk");
+    const Loaded = @import("../../PluginLoader.zig").Loaded;
+    var frames = try Frames.init();
+    defer frames.deinit();
+    const wb = try Workbench.create(testing.allocator, .{});
+    defer wb.destroy();
+    frames.run(wb, 3);
+    try testing.expectEqual(null, wb.own.get(.objects));
+
+    var loaded: Loaded = undefined;
+    loaded.initForTest(testing.allocator, "unity");
+    defer loaded.deinitForTest();
+    sdk.Owner.attach(loaded.root());
+    defer sdk.Owner.detach();
+    const Plugin = struct {
+        fn act(_: *@This(), _: sdk.api.wraith.World.Action) void {}
+    };
+    var plugin: Plugin = .{};
+    const view = try sdk.wraith.root().?.world().add(.{ .title = "Unity" }, .init(&plugin, Plugin.act));
+    defer view.remove();
+    frames.run(wb, 3);
+    try testing.expect(wb.own.get(.objects) != null);
+    wb.focus(.objects, null);
+    frames.run(wb, 3);
+    try testing.expect(view.watched());
+}
+
+test "its OS window's close button hides it, leaving its tabs open for next time" {
+    var frames = try Frames.init();
+    defer frames.deinit();
+    const wb = try Workbench.create(testing.allocator, .{});
+    defer wb.destroy();
+    frames.run(wb, 4);
+    try testing.expect(wb.host_viewport != 0);
+
+    // What tuft hands ImGui for the window's close button
+    c.ImGui_SetCurrentContext(frames.context);
+    c.ImGui_NewFrame();
+    tuft_imgui.headless.textures();
+    const vp = c.ImGui_GetMainViewport();
+    vp.*.PlatformRequestClose = true;
+    wb.draw();
+    c.ImGui_Render();
+    try testing.expect(!vp.*.PlatformRequestClose);
+    frames.run(wb, 2);
+    try testing.expect(tabLabelled(wb, "Addresses").?.was_open);
 }
 
 test "game speed on the menu bar, back to normal on a right-click" {

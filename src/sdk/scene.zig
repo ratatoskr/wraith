@@ -28,6 +28,17 @@ pub fn set(entity: Id, component: Component) void {
     owner.root.scene().set(entity, component);
 }
 
+/// Takes the component off `entity`.
+pub fn clear(entity: Id, kind: W.Scene.ComponentKind) void {
+    const owner = Owner.current() orelse return;
+    owner.root.scene().clear(entity, kind);
+}
+
+/// What players call `entity`, shown as `Friendly (name)` with its name the game's own. Empty for none.
+pub fn setFriendly(entity: Id, friendly: []const u8) void {
+    if (friendly.len == 0) clear(entity, .friendly) else set(entity, .{ .friendly = friendly });
+}
+
 /// It and every component it has.
 pub fn remove(entity: Id) void {
     const owner = Owner.current() orelse return;

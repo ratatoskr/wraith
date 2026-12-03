@@ -182,8 +182,8 @@ pub const Impl = struct {
         return p.wanted(entityOf(loaded, entity) orelse return false);
     }
 
+    /// `Scene.place`, without the lease, since moving isn't posing's any more.
     pub fn place(loaded: *Loaded, entity: W.Scene.Id, to_world: *math.Mat4) bool {
-        if (!leases.holds(loaded, .posing)) return false;
         const p = posing orelse return false;
         return p.place(entityOf(loaded, entity) orelse return false, to_world);
     }

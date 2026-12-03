@@ -1,0 +1,215 @@
+// The game's objects in the Workbench's World. An engine plugin publishes its tree and the picked
+// object's details from its game thread, while the panel's watching; Wraith draws them, moves the
+// gizmo, and hands what the player does back to the plugin to do on its game thread.
+
+namespace Wraith;
+
+error WorldError {
+    Failed = 1,
+}
+
+namespace World {
+    // What a plugin's world is, as it's added.
+    struct Info {
+        // The tab's, like the engine's name
+        string title;
+        // What it calls its objects, like `actors`, for counts
+        string noun;
+        // What hiding does here, like `Its GameObject's SetActive`
+        string hide_help;
+    }
+
+    // An object in the tree.
+    struct Node {
+        // The plugin's own, never 0, stable while it's around, like its address
+        u64 id;
+        // Its parent's id, or 0 at the top. One whose parent isn't listed goes at the top
+        u64 parent;
+        // The game's own
+        string name;
+        // What players call it, shown as `Friendly (name)`. Empty for none
+        string friendly;
+        // Its class, shown beside it and matched by the filter. Empty for none
+        string type;
+        // Hidden or off, so it's drawn dim
+        bool hidden;
+        // A folder like a level rather than an object: open at first, and never picked
+        bool group;
+    }
+
+    enum ValueKind : u8 {
+        // Nothing to change, like a struct: its `label`, else its type, is shown
+        none,
+        flag,
+        integer,
+        number,
+        text,
+        floats,
+        // Another object, which the player can look at
+        object,
+    }
+
+    // A field's value, or what the player's set it to.
+    struct Value {
+        ValueKind kind;
+        bool flag;
+        i64 integer;
+        f64 number;
+        string text;
+        // `count` of them, up to four, like a vector or a colour
+        f64[4] floats;
+        u8 count;
+        // The object's id, or 0 for none
+        u64 object;
+    }
+
+    struct Field {
+        string name;
+        // Its type, shown when it's hovered
+        string type;
+        // Nested this deep under the one before it
+        u8 depth;
+        Value value;
+        // Shown with the value, like an enum's name for it or an object's name
+        string label;
+        // The player can change it
+        bool editable;
+        // A whole number's or enum's size in bytes, and a flag's bit, for the plugin to write it
+        u8 bytes;
+        u8 bit;
+        // The plugin's own, handed back with a change, like where it is
+        u64 key;
+    }
+
+    // Fields together, like a component's.
+    struct Section {
+        string title;
+        // Its class, for Show class. Empty for none
+        string class;
+        // The fields from `first`, `count` of them
+        u32 first;
+        u32 count;
+        // Open at first
+        bool open;
+        // The plugin's own, handed back with a change to one of its fields, like the component and a
+        // check it's still the one it was
+        u64 key;
+        u64 check;
+    }
+
+    // Another object it has, like an actor's component, which the player can look at.
+    struct Link {
+        u64 id;
+        string name;
+        string type;
+    }
+
+    // A function on it. The player can call the ones that take nothing.
+    struct Function {
+        u64 key;
+        string name;
+        // The class it's from
+        string class;
+        // Its params' size in bytes, 0 for none
+        u32 params;
+        bool is_static;
+    }
+
+    struct Details {
+        // `View.picked`'s, else it's not shown
+        u64 id;
+        // The game's destroyed it
+        bool gone;
+        string name;
+        string friendly;
+        string type;
+        // Its full path, for Copy path. Empty for none
+        string path;
+        // It can be hidden, and is
+        bool hideable;
+        bool hidden;
+        // Shown itself, but something it's under isn't
+        bool hidden_above;
+        // It has a transform, as the engine shows it
+        bool has_transform;
+        Vec3 position;
+        // Degrees, in the engine's own order
+        Vec3 rotation;
+        Vec3 scale;
+        // How `rotation` goes, like `Pitch, yaw and roll`
+        string rotation_help;
+        []World.Link links;
+        []World.Section sections;
+        []World.Field fields;
+        []World.Function functions;
+    }
+
+    enum Part : u8 { position, rotation, scale }
+
+    enum ActionKind : u8 {
+        // `field` of `section` set to `value`, or a text field to `value.text` once it's typed
+        set_field,
+        set_hidden,
+        // One part of its transform, as `vec`
+        set_part,
+        // Dragged with the gizmo to `world`, using the tool for `part`
+        move,
+        // The free camera orbits it
+        focus,
+        // `function`, which takes nothing
+        call,
+        // `section`'s class, or with section 0 its own, in Classes
+        show_class,
+        // It and what's under it, one a line, for `View.copied`
+        copy,
+        // Read it all again now
+        refresh,
+    }
+
+    // What the player did. Only the fields its kind uses are set.
+    struct Action {
+        ActionKind kind;
+        // What it's on
+        u64 id;
+        u64 section;
+        u64 check;
+        u64 field;
+        string name;
+        u8 bytes;
+        u8 bit;
+        Value value;
+        bool hidden;
+        Part part;
+        Vec3 vec;
+        Mat4 world;
+        u64 function;
+    }
+
+    // From Wraith's threads, quickly: queue it for the game thread.
+    fn void Act(World.Action action);
+
+    // A plugin's world in the Workbench. Any thread.
+    trait View {
+        // The panel's showing it, so its tree and the picked one are worth reading
+        bool watched();
+        // What the player's picked, or 0
+        u64 picked();
+        // Picks it, like when another panel finds one
+        void pick(u64 id);
+        // Every object, copied. `cut` if there were more than it lists
+        void tree([]World.Node nodes, bool cut);
+        // The picked one's, copied
+        void details(World.Details details);
+        // Where the picked one is in the world, each tick it has a transform, for the gizmo
+        void placed(u64 id, Mat4 world);
+        // The lines a `copy` asked for, which go on the clipboard
+        void copied([]string lines);
+        // Fine to call twice.
+        void remove();
+    }
+}
+
+trait World {
+    // Puts the plugin's world in the Workbench's World. Gone with the plugin.
+    World.View!WorldError add(World.Info info, keep World.Act act);
+}

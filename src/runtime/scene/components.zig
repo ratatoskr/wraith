@@ -18,7 +18,44 @@ pub fn positionOf(m: Mat4, buf: []u8) []const u8 {
     return print(buf, "at {d:.3}, {d:.3}, {d:.3}", .{ m.m[12], m.m[13], m.m[14] });
 }
 
-/// Shown in lists, like a character's name or a model's file.
+/// `Friendly (name)`, or whichever there is, with `{f}`.
+pub const Shown = struct {
+    name: []const u8,
+    friendly: []const u8,
+
+    pub fn format(v: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (v.friendly.len == 0 or std.mem.eql(u8, v.friendly, v.name)) return w.writeAll(v.name);
+        if (v.name.len == 0) return w.writeAll(v.friendly);
+        try w.print("{s} ({s})", .{ v.friendly, v.name });
+    }
+};
+
+pub fn shown(name: []const u8, friendly: []const u8) Shown {
+    return .{ .name = name, .friendly = friendly };
+}
+
+/// What players call it, like a character's name, for an entity whose Name is the game's own.
+pub const Friendly = struct {
+    text: []const u8,
+
+    pub fn summary(v: *const Friendly, buf: []u8) []const u8 {
+        return print(buf, "{s}", .{v.text});
+    }
+
+    pub fn copy(v: Friendly, a: std.mem.Allocator) error{OutOfMemory}!Friendly {
+        return .{ .text = try a.dupe(u8, v.text) };
+    }
+
+    pub fn free(v: Friendly, a: std.mem.Allocator) void {
+        a.free(v.text);
+    }
+
+    pub fn eql(x: Friendly, y: Friendly) bool {
+        return std.mem.eql(u8, x.text, y.text);
+    }
+};
+
+/// The game's own, like a character's id or a model's file.
 pub const Name = struct {
     text: []const u8,
 
@@ -59,10 +96,17 @@ pub const Transform = struct {
 };
 
 pub const Bone = struct {
-    /// Kept by it, so stable across frames
+    /// The game's own. Kept by it, so stable across frames
     name: []const u8,
+    /// What players call it, or empty
+    friendly: []const u8 = "",
     /// Its parent's index, before it, or -1
     parent: i32,
+
+    /// `Friendly (name)`, or its name, with `{f}`.
+    pub fn shown(b: Bone) Shown {
+        return .{ .name = b.name, .friendly = b.friendly };
+    }
 };
 
 /// Its bones, parents first.
@@ -75,22 +119,30 @@ pub const Skeleton = struct {
 
     /// With every name in one block, after the bones.
     pub fn copy(v: Skeleton, a: std.mem.Allocator) error{OutOfMemory}!Skeleton {
-        var total: usize = 0;
-        for (v.bones) |b| total += b.name.len;
+        const total = v.textLen();
         const bytes = try a.alignedAlloc(u8, .of(Bone), v.bones.len * @sizeOf(Bone) + total);
         const bones: []Bone = @ptrCast(bytes[0 .. v.bones.len * @sizeOf(Bone)]);
         var at: usize = v.bones.len * @sizeOf(Bone);
         for (v.bones, bones) |b, *c| {
             @memcpy(bytes[at..][0..b.name.len], b.name);
-            c.* = .{ .name = bytes[at..][0..b.name.len], .parent = b.parent };
+            const name = bytes[at..][0..b.name.len];
             at += b.name.len;
+            @memcpy(bytes[at..][0..b.friendly.len], b.friendly);
+            const friendly = bytes[at..][0..b.friendly.len];
+            at += b.friendly.len;
+            c.* = .{ .name = name, .friendly = friendly, .parent = b.parent };
         }
         return .{ .bones = bones };
     }
 
+    fn textLen(v: Skeleton) usize {
+        var n: usize = 0;
+        for (v.bones) |b| n += b.name.len + b.friendly.len;
+        return n;
+    }
+
     pub fn free(v: Skeleton, a: std.mem.Allocator) void {
-        var total: usize = 0;
-        for (v.bones) |b| total += b.name.len;
+        const total = v.textLen();
         const start: [*]align(@alignOf(Bone)) u8 = @ptrCast(@constCast(v.bones.ptr));
         a.free(start[0 .. v.bones.len * @sizeOf(Bone) + total]);
     }
@@ -98,7 +150,7 @@ pub const Skeleton = struct {
     pub fn eql(x: Skeleton, y: Skeleton) bool {
         if (x.bones.len != y.bones.len) return false;
         for (x.bones, y.bones) |a, b| {
-            if (a.parent != b.parent or !std.mem.eql(u8, a.name, b.name)) return false;
+            if (a.parent != b.parent or !std.mem.eql(u8, a.name, b.name) or !std.mem.eql(u8, a.friendly, b.friendly)) return false;
         }
         return true;
     }
@@ -172,6 +224,14 @@ pub const Camera = struct {
     }
 };
 
+test "names show as Friendly (name), or whichever there is" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Rean (chr001)", try std.fmt.bufPrint(&buf, "{f}", .{shown("chr001", "Rean")}));
+    try std.testing.expectEqualStrings("chr001", try std.fmt.bufPrint(&buf, "{f}", .{shown("chr001", "")}));
+    try std.testing.expectEqualStrings("Rean", try std.fmt.bufPrint(&buf, "{f}", .{shown("", "Rean")}));
+    try std.testing.expectEqualStrings("Rean", try std.fmt.bufPrint(&buf, "{f}", .{shown("Rean", "Rean")}));
+}
+
 pub const Axis = enum(u8) { pos_y, neg_y, pos_z, neg_z, pos_x, neg_x };
 
 /// How the game's world is laid out, from `Game.setWorld`. Not a component.
@@ -211,10 +271,14 @@ pub const Attachment = struct {
 test "a skeleton copies into one block, names and all" {
     const a = std.testing.allocator;
     var name = "hand_R".*;
-    const bones = [_]Bone{ .{ .name = "root", .parent = -1 }, .{ .name = &name, .parent = 0 } };
+    var friendly = "Right hand".*;
+    const bones = [_]Bone{ .{ .name = "root", .parent = -1 }, .{ .name = &name, .friendly = &friendly, .parent = 0 } };
     const kept = try (Skeleton{ .bones = &bones }).copy(a);
     defer kept.free(a);
     name[0] = 'x';
+    friendly[0] = 'x';
     try std.testing.expectEqualStrings("hand_R", kept.bones[1].name);
+    try std.testing.expectEqualStrings("Right hand", kept.bones[1].friendly);
+    try std.testing.expectEqualStrings("", kept.bones[0].friendly);
     try std.testing.expect(!kept.eql(.{ .bones = &bones }));
 }

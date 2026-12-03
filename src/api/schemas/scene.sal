@@ -21,8 +21,10 @@ namespace Scene {
     }
 
     struct Bone {
-        // Kept by it, so keep it stable across frames
+        // The game's own. Kept by it, so keep it stable across frames
         string name;
+        // What players call it, like a translation, shown as `Friendly (name)`. Empty for none
+        string friendly;
         // Its parent's index, which must come before it, or -1
         i32 parent;
     }
@@ -47,10 +49,10 @@ namespace Scene {
         f32 far;
     }
 
-    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes }
+    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes, friendly }
 
     union Component : ComponentKind {
-        // Shown in lists, like a character's name or a model's file
+        // The game's own, like a character's id or a model's file
         string name;
         // Another of the plugin's entities, which it belongs to
         Id parent;
@@ -63,6 +65,8 @@ namespace Scene {
         Camera camera;
         // Its blend shapes, in the order its weights come in
         []Shape shapes;
+        // What players call it, like a character's name, shown as `Friendly (name)`. Optional
+        string friendly;
     }
 
     // The player asked for a new one, like a camera where the view is. Render thread.
@@ -82,4 +86,7 @@ trait Scene {
     // What the plugin does when asked, for its entities with a `kind` component. Each callback adds a
     // button; a later call replaces them.
     void handle(Scene.ComponentKind kind, keep ?Scene.Add add, keep ?Scene.Rename rename, keep ?Scene.Show show);
+    // Each frame per entity the player may move, any kind: `to_world`, where the game has it, becomes
+    // where the player's moved it. True if it's moved. Only how it's drawn: the game keeps it where it was.
+    bool place(Scene.Id entity, inout Mat4 to_world);
 }

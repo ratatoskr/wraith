@@ -51,4 +51,6 @@ namespace Wraith;
     Ui ui();
     Vfs vfs();
     Watches watches();
+    // The game's objects in the Workbench's World, from engine plugins
+    World world();
 }

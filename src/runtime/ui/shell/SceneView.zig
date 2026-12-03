@@ -197,14 +197,16 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
     const b = best orelse return null;
     const bones = (v.get(C.Skeleton, &s.skeleton, b.entity) orelse return null).value.bones;
     const name = bones[b.bone].name;
+    const shown_bone = bones[b.bone].shown();
     draw_list.addCircle(b.at, if (b.part == .whole) 6 else 8, hover_colour, 1.5);
-    const who = if (v.get(C.Name, &s.name, b.entity)) |n| n.value.text else "";
+    const who = C.shown(if (v.get(C.Name, &s.name, b.entity)) |n| n.value.text else "", if (v.get(C.Friendly, &s.friendly, b.entity)) |n| n.value.text else "");
+    const has_who = who.name.len > 0 or who.friendly.len > 0;
     const what = switch (b.part) {
         .whole => "",
         .ik_target => " IK target",
         .ik_pole => " IK pole",
     };
-    ui.mouseTooltip("{s}{s}{s}{s}", .{ who, if (who.len > 0) ": " else "", name, what });
+    ui.mouseTooltip("{f}{s}{f}{s}", .{ who, if (has_who) ": " else "", shown_bone, what });
     if (!ui.isMouseClicked(.left)) return null;
     const n = @min(name.len, self.clicked_buf.len);
     @memcpy(self.clicked_buf[0..n], name[0..n]);
@@ -273,7 +275,7 @@ fn project(view_proj: Mat4, p: Vec3) ?ui.Vec2 {
 fn updateGizmo(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: *const Selection) bool {
     const pick = sel.active() orelse return self.noGizmo(g);
     const e = pick.entity;
-    const name = pick.bone() orelse return self.updateActor(s, p, g, e);
+    const name = pick.bone() orelse return self.updateActor(s, g, e);
     if (self.updateTarget(s, p, g, sel, e, name, pick.part)) |hovered| return hovered;
     const own_world = boneWorld(s, p, e, name) orelse return self.noGizmo(g);
     // In front when it's on a new bone, so another's gizmo shown since keeps its place till then
@@ -348,11 +350,11 @@ fn updateTarget(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: 
     return g.isHovered();
 }
 
-/// On a character itself, when its plugin can move it. True while the mouse is on it.
-fn updateActor(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, e: Entity) bool {
-    const game = p.gamePlacement(e) orelse return self.noGizmo(g);
+/// On an entity itself, when its plugin can move it. True while the mouse is on it.
+fn updateActor(self: *SceneView, s: *Scene, g: *Gizmos.Gizmo, e: Entity) bool {
+    const game = s.gamePlacement(e) orelse return self.noGizmo(g);
     const undo = game.inverse() orelse return self.noGizmo(g);
-    const moved = p.placement(e) orelse Posing.Local{};
+    const moved = s.placement(e) orelse Posing.Local{};
     const world = moved.matrix().mul(game);
     const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind) ^ 0x3c, "");
     if (self.shown_for != key) {
@@ -367,7 +369,7 @@ fn updateActor(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, e: Ent
             self.dragged.clearRetainingCapacity();
         }
         // As a change in its own axes from where the game has it
-        p.setPlacement(e, .of(to.mul(undo)));
+        s.setPlacement(e, .of(to.mul(undo)));
     }
     if (self.drag_from != null and !g.isDragging()) self.endDrag(s);
     self.placed = world;

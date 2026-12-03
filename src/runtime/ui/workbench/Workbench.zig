@@ -57,6 +57,7 @@ pub const VfsPanel = @import("panels/VfsPanel.zig");
 pub const ScenePanel = @import("panels/ScenePanel.zig");
 pub const ResourcesPanel = @import("panels/ResourcesPanel.zig");
 pub const ResourceExplorer = @import("panels/ResourceExplorer.zig");
+pub const WorldPanel = @import("panels/WorldPanel.zig");
 pub const PermissionsPanel = @import("panels/Permissions.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
@@ -73,6 +74,7 @@ pub const Tabs = @import("Tabs.zig");
 const GameSpeed = @import("../GameSpeed.zig");
 const Managed = @import("../../Managed.zig");
 const plugin_panels = @import("../../host/workbench_panels.zig");
+const world_area = @import("../../host/world_area.zig");
 const slots = @import("../../host/slots.zig");
 
 const AppWindow = tuft_imgui.AppWindow;
@@ -135,6 +137,7 @@ pub const Panels = struct {
     vfs: VfsPanel,
     resources: ResourcesPanel = .{},
     explorer: ResourceExplorer = .{},
+    world: WorldPanel = .{},
     permissions: PermissionsPanel,
     scene: ScenePanel,
     log: Log = .{},
@@ -181,6 +184,7 @@ pub const Own = enum {
     vfs,
     permissions,
     scene,
+    objects,
 };
 
 const OwnTab = struct {
@@ -228,6 +232,8 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .vfs = .{ .title = "VFS", .panel = "vfs", .parent = .diagnostics },
     .permissions = .{ .title = "Permissions", .panel = "permissions", .parent = .diagnostics },
     .scene = .{ .title = "Scene", .panel = "scene", .parent = .diagnostics },
+    // Last, so it keeps its place in saved layouts
+    .objects = .{ .title = "Objects", .panel = "world", .parent = .world },
 });
 
 /// Tabs drawing more than one panel.
@@ -338,6 +344,8 @@ last_kind: Kind = .code,
 /// The node the last focused one's in.
 document_dock: c.ImGuiID = 0,
 dockspace: c.ImGuiID = 0,
+/// The OS window it's drawn in, so its close button hides it rather than closing every tab. Its thread.
+host_viewport: c.ImGuiID = 0,
 /// Over the game if we know where that is.
 start: [2]f32 = .{ 100, 100 },
 reset_layout: bool = false,
@@ -404,7 +412,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
         .scripts = .init(.{ .ratio = 0.75 }, .{ .of("Console", &p.console), .of("Sessions", &p.sessions) }),
     };
     errdefer self.removeOwnTabs();
-    inline for (comptime std.enums.values(Own)) |o| if (o != .csharp) try self.addOwnTab(o);
+    inline for (comptime std.enums.values(Own)) |o| if (o != .csharp and o != .objects) try self.addOwnTab(o);
     try Documents.addKinds(self);
     self.tabs.sync();
     if (options.project) |project| {
@@ -500,6 +508,7 @@ pub const Tag = enum {
     vfs,
     permissions,
     scene,
+    objects,
     // In Scripts, split
     console,
     sessions,
@@ -587,6 +596,7 @@ fn takeFocusRequest(self: *Workbench) void {
         .id = if (r & (@as(u64, 1) << 32) != 0) @truncate(r) else null,
     };
     if (target.tag == .csharp) self.addOwnTab(.csharp) catch {};
+    if (target.tag == .objects) self.addOwnTab(.objects) catch {};
     self.select(target.tag);
     const w = self.windowOf(target) orelse return;
     w.focus();
@@ -635,7 +645,7 @@ pub fn destroy(self: *Workbench) void {
     self.panels.search.deinit();
     self.panels.accesses.deinit();
     self.panels.addresses.deinit();
-    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "resources", "explorer", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
+    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "resources", "explorer", "world", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
     for (self.documents.items) |d| Documents.freeDocument(self, d);
     self.project_menu.deinit();
     self.sig_maker.deinit();
@@ -810,6 +820,7 @@ pub fn draw(self: *Workbench) void {
         self.reset_windows = false;
         tuft_imgui.resetLayout();
     }
+    self.takeCloseRequest();
     // So the layout has them
     self.tabs.sync();
     self.takeFocusRequest();
@@ -843,6 +854,7 @@ pub fn draw(self: *Workbench) void {
         // Its own OS window, not the app's hidden one. Making it can fail
         const viewport = c.ImGui_GetWindowViewport();
         on_screen = viewport != c.ImGui_GetMainViewport() and viewport.*.PlatformHandle != null;
+        self.host_viewport = viewport.*.ID;
         self.bringWindowToFront();
         self.drawMenuBar();
         self.project_menu.drawPopups(self);
@@ -905,6 +917,19 @@ fn drawLoading(self: *Workbench) void {
     if (!keep_open) self.close();
 }
 
+/// Hides it when its OS window's close button's pressed. Left to ImGui, the close would shut every
+/// tab docked in it too, leaving it blank when it's opened again. Before the frame's first window.
+fn takeCloseRequest(self: *Workbench) void {
+    if (self.host_viewport == 0) return;
+    const viewports = c.ImGui_GetPlatformIO().*.Viewports;
+    for (0..@intCast(viewports.Size)) |i| {
+        const vp = viewports.Data[i];
+        if (vp.*.ID != self.host_viewport or !vp.*.PlatformRequestClose) continue;
+        vp.*.PlatformRequestClose = false;
+        self.close();
+    }
+}
+
 /// What's going on, along the bottom.
 fn drawStatusBar(self: *Workbench) void {
     var bar = StatusBar.begin();
@@ -912,9 +937,11 @@ fn drawStatusBar(self: *Workbench) void {
     self.project_menu.ce.status(&bar);
 }
 
-/// Adds C# to Classes once there's C#, and shows the classes plugins asked for.
+/// Adds C# to Classes once there's C#, and Objects to World once a plugin has a world, and shows the
+/// classes plugins asked for.
 fn pollPluginPanels(self: *Workbench) void {
     if (Managed.global.running()) self.addOwnTab(.csharp) catch {};
+    if (self.own.get(.objects) == null and world_area.any()) self.addOwnTab(.objects) catch {};
     var buf: [256]u8 = undefined;
     if (plugin_panels.takeClass(&buf)) |name| {
         self.panels.classes.show(name);

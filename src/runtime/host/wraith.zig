@@ -24,6 +24,7 @@ const camera_area = @import("camera_area.zig");
 const scene_area = @import("scene_area.zig");
 const posing_area = @import("posing_area.zig");
 const resources_area = @import("resources_area.zig");
+const world_area = @import("world_area.zig");
 const lists = @import("lists.zig");
 const hooks_area = @import("hooks_area.zig");
 const managed_area = @import("managed_area.zig");
@@ -125,6 +126,8 @@ pub const Tables = struct {
     resource_feed: *const sal.Table(resources_area.FeedHandle),
     resource_watch: *const sal.Table(resources_area.WatchHandle),
     resource_listing: *const sal.Table(resources_area.ListingHandle),
+    world: *const sal.Table(world_area.Area),
+    world_view: *const sal.Table(world_area.ViewHandle),
     scene: *const sal.Table(SceneArea),
     lists: *const sal.Table(Lists),
     item_list: *const sal.Table(ItemList),
@@ -219,6 +222,8 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .resource_feed = h.adopt(resources_area.FeedHandle, sal.implement(resources_area.FeedHandle, resources_area.FeedImpl), o) catch return null,
         .resource_watch = h.adopt(resources_area.WatchHandle, sal.implement(resources_area.WatchHandle, resources_area.WatchImpl), o) catch return null,
         .resource_listing = h.adopt(resources_area.ListingHandle, sal.implement(resources_area.ListingHandle, resources_area.ListingImpl), o) catch return null,
+        .world = h.adopt(world_area.Area, sal.implement(world_area.Area, world_area.Impl), o) catch return null,
+        .world_view = h.adopt(world_area.ViewHandle, sal.implement(world_area.ViewHandle, world_area.ViewImpl), o) catch return null,
         .scene = h.adopt(SceneArea, sal.implement(SceneArea, scene_area.Impl), o) catch return null,
         .lists = h.adopt(Lists, sal.implement(Lists, ListsImpl), o) catch return null,
         .item_list = h.adopt(ItemList, sal.implement(ItemList, ItemListImpl), o) catch return null,
@@ -336,6 +341,10 @@ const Root = struct {
 
     pub fn resources(loaded: *Loaded) sal.Object(resources_area.Area) {
         return area(loaded, resources_area.Area, "resources");
+    }
+
+    pub fn world(loaded: *Loaded) sal.Object(world_area.Area) {
+        return area(loaded, world_area.Area, "world");
     }
 
     pub fn leases(loaded: *Loaded) sal.Object(Leases) {

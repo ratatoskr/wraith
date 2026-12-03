@@ -198,7 +198,7 @@ fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
     if (filter.len > 0) {
         var shown: usize = 0;
         for (bones, 0..) |b, i| {
-            if (std.ascii.findIgnoreCase(b.name, filter) == null) continue;
+            if (std.ascii.findIgnoreCase(b.name, filter) == null and std.ascii.findIgnoreCase(b.friendly, filter) == null) continue;
             shown += 1;
             bone(rows, e, bones, edits, i, true).end();
         }
@@ -258,7 +258,7 @@ fn bone(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, i: usize, 
     const name = bones[i].name;
     rows.next.append(rows.a, @intCast(i)) catch {};
     const edited = if (edits) |got| got.value.find("", name) != null else false;
-    const node = ui.pickNode(ui.format("{s}{s}{s}##{d}", .{ name, if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0 });
+    const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ bones[i].shown(), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0 });
     if (node.clicked) clickBone(rows, e, bones, @intCast(i));
     if (ui.contextMenu(ui.format("##bone{d}", .{i}))) |m| {
         defer m.end();

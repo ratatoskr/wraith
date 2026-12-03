@@ -159,8 +159,7 @@ trait Posing {
     void shapes(Scene.Id entity, f32* weights);
     // Whether the player's picked or posed it, so the game can animate it in full.
     bool wanted(Scene.Id entity);
-    // Each frame per movable entity, before `pose`: `to_world`, where the game has it, becomes where the
-    // player's moved it, which its bones are handed over relative to. True if it's moved.
+    // `Scene.place`, kept for plugins from before it. Before `pose`, since bones are handed over relative to it.
     bool place(Scene.Id entity, inout Mat4 to_world);
     // An IK solver chains can pick, till it's removed or the plugin goes. The same id replaces it.
     void!PosingError addSolver(Ik.Info info, keep Ik.Solve solve, keep ?Ik.DrawOptions options);

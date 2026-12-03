@@ -111,6 +111,7 @@ const Frame = struct {
         var listed: std.AutoHashMapUnmanaged(Entity, void) = .empty;
         var each: std.ArrayList(Entity) = .empty;
         try f.view.with(C.Name, &s.name, f.a, &each);
+        try f.view.with(C.Friendly, &s.friendly, f.a, &each);
         try f.view.with(C.Parent, &s.parent, f.a, &each);
         try f.view.with(C.Transform, &s.transform, f.a, &each);
         try f.view.with(C.Skeleton, &s.skeleton, f.a, &each);
@@ -141,9 +142,11 @@ const Frame = struct {
         return .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.id };
     }
 
-    /// Its Name, else its id.
+    /// `Friendly (name)`, else its id.
     fn label(f: *const Frame, e: Entity) []const u8 {
-        if (f.view.get(C.Name, &f.scene.name, e)) |n| if (n.value.text.len > 0) return n.value.text;
+        const name = if (f.view.get(C.Name, &f.scene.name, e)) |n| n.value.text else "";
+        const friendly = if (f.view.get(C.Friendly, &f.scene.friendly, e)) |n| n.value.text else "";
+        if (name.len > 0 or friendly.len > 0) return std.fmt.allocPrint(f.a, "{f}", .{C.shown(name, friendly)}) catch name;
         return std.fmt.allocPrint(f.a, "{t} #{x}", .{ e.kind, e.id }) catch "?";
     }
 
@@ -444,21 +447,23 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     };
     const s = f.scene;
     const name = f.view.get(C.Name, &s.name, e);
+    const friendly = f.view.get(C.Friendly, &s.friendly, e);
     const parent = f.view.get(C.Parent, &s.parent, e);
     const transform = f.view.get(C.Transform, &s.transform, e);
     const skeleton = f.view.get(C.Skeleton, &s.skeleton, e);
     const attachment = f.view.get(C.Attachment, &s.attachment, e);
     const camera = f.view.get(C.Camera, &s.camera, e);
-    if (name == null and parent == null and transform == null and skeleton == null and attachment == null and camera == null) {
+    if (name == null and friendly == null and parent == null and transform == null and skeleton == null and attachment == null and camera == null) {
         ui.textDisabled("It's gone.", .{});
         return;
     }
     ui.text("{s}", .{f.label(e)});
     ui.textDisabled("{s}, {t} #{x}", .{ pluginName(e.owner), e.kind, e.id });
 
-    if (name) |n| {
+    if (name != null or friendly != null) {
         ui.separatorText("Name");
-        ui.text("{s}", .{n.value.text});
+        if (friendly) |n| ui.text("{s}", .{n.value.text});
+        if (name) |n| if (friendly != null) ui.textDisabled("{s}", .{n.value.text}) else ui.text("{s}", .{n.value.text});
     }
     if (parent) |p| {
         ui.separatorText("Parent");
@@ -572,9 +577,9 @@ fn pluginMenu(owner: usize) void {
 fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: bool) void {
     ui.separatorText("Transform");
     const free = self.movable(e, is_camera);
-    const posing = host.posing.posing;
+    const scene = host.scene.scene;
     // Where the game has it, for one its plugin can move
-    const game: ?math.Mat4 = if (is_camera) null else if (posing) |p| p.gamePlacement(e) else null;
+    const game: ?math.Mat4 = if (is_camera) null else if (scene) |s| s.gamePlacement(e) else null;
     var current: transform_.Local = .of(if (free) |f| f.transform() orelse world else world);
     // Another's degrees still do if it has the same turn
     if (@abs(self.shown_turn.dot(current.rotation)) < 1 - 1e-6) {
@@ -602,13 +607,13 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
     } else if (is_camera) {
         ui.textDisabled("Show it to move it.", .{});
     } else if (game != null) {
-        const p = posing.?;
+        const s = scene.?;
         {
-            const none = ui.disabled(p.placement(e) == null);
+            const none = ui.disabled(s.placement(e) == null);
             defer none.end();
             if (ui.smallButton("Put back")) {
-                p.setPlacement(e, null);
-                if (host.scene.scene) |s| s.undo.snapshot(s);
+                s.setPlacement(e, null);
+                s.undo.snapshot(s);
             }
         }
         ui.sameLine();
@@ -621,7 +626,7 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
     } else if (game) |g| {
         // As a change in its own axes from where the game has it
         const undo = g.inverse() orelse return;
-        posing.?.setPlacement(e, .of(current.matrix().mul(undo)));
+        scene.?.setPlacement(e, .of(current.matrix().mul(undo)));
     };
 }
 

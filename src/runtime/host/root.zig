@@ -36,6 +36,7 @@ pub const watches = @import("watches.zig");
 pub const sound = @import("sound.zig");
 pub const posing = @import("posing_area.zig");
 pub const resources = @import("resources_area.zig");
+pub const world = @import("world_area.zig");
 pub const scene = @import("scene_area.zig");
 pub const game = @import("game_area.zig");
 pub const workbench_panels = @import("workbench_panels.zig");

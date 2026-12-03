@@ -4,6 +4,7 @@ const std = @import("std");
 
 const api = @import("wraith_api");
 const core = @import("wraith_core");
+const math = @import("tuft_math");
 
 const Scene = @import("../scene/Scene.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
@@ -188,6 +189,14 @@ fn entityOf(loaded: *Loaded, id: W.Scene.Id) ?struct { *Scene, Scene.Entity, Own
     return .{ s, .{ .owner = @intFromPtr(&loaded.owner), .kind = kind, .id = id.key }, lease };
 }
 
+comptime {
+    // `set` takes a plugin's bones as Wraith's own
+    const P = W.Scene.Bone;
+    const B = C.Bone;
+    if (@sizeOf(P) != @sizeOf(B) or @offsetOf(P, "name") != @offsetOf(B, "name") or @offsetOf(P, "friendly") != @offsetOf(B, "friendly") or @offsetOf(P, "parent") != @offsetOf(B, "parent"))
+        @compileError("Scene.Bone and the scene's Bone differ");
+}
+
 pub const Impl = struct {
     pub fn set(loaded: *Loaded, entity: W.Scene.Id, component: W.Scene.Component) void {
         const s, const e, const lease = entityOf(loaded, entity) orelse return;
@@ -196,7 +205,8 @@ pub const Impl = struct {
             .name => |text| s.set(C.Name, &s.name, e, .{ .text = text }),
             .parent => |id| s.set(C.Parent, &s.parent, e, .{ .kind = kindOf(id.kind) orelse return, .id = id.key }),
             .transform => |m| s.set(C.Transform, &s.transform, e, .{ .world = m }),
-            // The same fields, a name then a parent
+            .friendly => |text| s.set(C.Friendly, &s.friendly, e, .{ .text = text }),
+            // The same fields: a name, a friendly name, then a parent
             .skeleton => |bones| s.set(C.Skeleton, &s.skeleton, e, .{ .bones = @ptrCast(bones) }),
             .attachment => |bone| s.set(C.Attachment, &s.attachment, e, .{ .bone = bone }),
             .camera => |cam| s.set(C.Camera, &s.camera, e, .{ .projection = cam.projection, .fov = cam.fov, .near = cam.near, .far = cam.far }),
@@ -217,9 +227,16 @@ pub const Impl = struct {
             .attachment => s.clear(C.Attachment, &s.attachment, e),
             .camera => s.clear(C.Camera, &s.camera, e),
             .shapes => s.clear(C.Shapes, &s.shapes, e),
+            .friendly => s.clear(C.Friendly, &s.friendly, e),
             // One from a newer API this Wraith doesn't know
             _ => {},
         }
+    }
+
+    pub fn place(loaded: *Loaded, entity: W.Scene.Id, to_world: *W.Mat4) bool {
+        const s, const e, const lease = entityOf(loaded, entity) orelse return false;
+        defer lease.end();
+        return s.place(e, to_world);
     }
 
     pub fn remove(loaded: *Loaded, entity: W.Scene.Id) void {
@@ -301,4 +318,32 @@ test "the player's asks go to the plugin that handles them, till it's gone" {
     try testing.expectEqual(7, asked.shown);
     game.deinitForTest();
     try testing.expectEqual(Has{}, has(owner, .camera));
+}
+
+test "any entity can be moved, and named friendly, without posing" {
+    const testing = std.testing;
+    try start(testing.allocator);
+    defer stop(testing.allocator);
+    var game: Loaded = undefined;
+    game.initForTest(testing.allocator, "kai");
+    defer game.deinitForTest();
+    const barrel: W.Scene.Id = .{ .kind = .object, .key = 3 };
+    Impl.set(&game, barrel, .{ .name = "prop_barrel_03" });
+    Impl.set(&game, barrel, .{ .friendly = "Barrel" });
+    const s = scene.?;
+    const e: Scene.Entity = .{ .owner = @intFromPtr(&game.owner), .kind = .object, .id = 3 };
+    {
+        const v = s.view();
+        defer v.end();
+        try testing.expectEqualStrings("Barrel", v.get(C.Friendly, &s.friendly, e).?.value.text);
+    }
+    // Where the game has it, then a step up
+    var to_world = math.Mat4.translation(.init(2, 0, 0));
+    try testing.expect(!Impl.place(&game, barrel, &to_world));
+    try testing.expect(s.gamePlacement(e) != null);
+    s.setPlacement(e, .{ .position = .init(0, 1, 0) });
+    try testing.expect(Impl.place(&game, barrel, &to_world));
+    try testing.expect(to_world.getTranslation().approxEql(.init(2, 1, 0), 1e-5));
+    Impl.clear(&game, barrel, .friendly);
+    try testing.expectEqual(0, s.friendly.count());
 }

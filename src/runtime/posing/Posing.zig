@@ -28,7 +28,7 @@ pub const BoneEdit = BoneEdits.One;
 pub const ShapeEdits = kinds.Edits(kinds.Weight);
 pub const ShapeEdit = ShapeEdits.One;
 /// Where the player's moved it from where the game has it, unkeyed
-pub const Placements = kinds.Edits(kinds.Transform);
+pub const Placements = Scene.Placements;
 pub const IkChain = own.IkChain;
 pub const IkChains = own.IkChains;
 pub const max_chain = ik.max_bones;
@@ -40,7 +40,6 @@ edits: Scene.Table(BoneEdits),
 shape_edits: Scene.Table(ShapeEdits),
 frozen: Scene.Table(own.Frozen),
 chains: Scene.Table(own.IkChains),
-placements: Scene.Table(Placements),
 /// As posed this frame, in the bones' space
 posed: Scene.Live(Mat4),
 weights: Scene.Live(f32),
@@ -50,7 +49,6 @@ frozen_weights: Scene.Live(f32),
 /// Before the edits, for characters with IK chains, so baking builds on what they're animated to
 animated: Scene.Live(Mat4),
 /// Where the game has each entity its plugin can move, this frame, before the player's move
-game_placed: Scene.Live(Mat4),
 solvers: Solvers,
 /// When the editor last showed characters, by `core.timing.now`, so the game hands them over.
 watched_at: Atomic(u64) = .init(0),
@@ -96,24 +94,20 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
         .shape_edits = .init(allocator),
         .frozen = .init(allocator),
         .chains = .init(allocator),
-        .placements = .init(allocator),
         .posed = .init(allocator),
         .weights = .init(allocator),
         .frozen_bones = .init(allocator),
         .frozen_weights = .init(allocator),
         .animated = .init(allocator),
-        .game_placed = .init(allocator),
         .solvers = .init(allocator),
     };
     self.edits.undoable = true;
     self.shape_edits.undoable = true;
     self.frozen.undoable = true;
     self.chains.undoable = true;
-    self.placements.undoable = true;
     errdefer self.leave();
     try scene.addEdits(kinds.Transform, "bones", &self.edits);
     try scene.addEdits(kinds.Weight, "shapes", &self.shape_edits);
-    try scene.addEdits(kinds.Transform, "placement", &self.placements);
     try scene.add(own.Frozen, &self.frozen);
     try scene.add(own.IkChains, &self.chains);
     try scene.addLive(Mat4, &self.posed, "Posed bones");
@@ -121,7 +115,6 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
     try scene.addLive(Mat4, &self.frozen_bones, "Frozen bones");
     try scene.addLive(f32, &self.frozen_weights, "Frozen weights");
     try scene.addLive(Mat4, &self.animated, "Animated bones");
-    try scene.addLive(Mat4, &self.game_placed, "Game placements");
 }
 
 /// Once nothing poses through it any more.
@@ -135,9 +128,7 @@ pub fn deinit(self: *Posing) void {
     self.frozen_bones.deinit();
     self.frozen_weights.deinit();
     self.chains.deinit();
-    self.placements.deinit();
     self.animated.deinit();
-    self.game_placed.deinit();
     self.solvers.deinit();
     self.chain_world.deinit(self.allocator);
     self.chain_names.deinit(self.allocator);
@@ -152,7 +143,7 @@ pub fn deinit(self: *Posing) void {
 
 fn leave(self: *Posing) void {
     const s = self.scene;
-    inline for (.{ "edits", "shape_edits", "frozen", "chains", "placements", "posed", "weights", "frozen_bones", "frozen_weights", "animated", "game_placed" }) |f| s.drop(&@field(self, f));
+    inline for (.{ "edits", "shape_edits", "frozen", "chains", "posed", "weights", "frozen_bones", "frozen_weights", "animated" }) |f| s.drop(&@field(self, f));
 }
 
 // From the game's threads, through the API
@@ -160,7 +151,7 @@ fn leave(self: *Posing) void {
 /// Worth the game handing characters over: the editor's showing them, or someone's posed.
 pub fn active(self: *Posing) bool {
     if (self.watched()) return true;
-    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
+    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.scene.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
 }
 
 /// `matrices` has one per bone of `e`'s skeleton, changed in place to its pose.
@@ -186,17 +177,9 @@ pub fn pose(self: *Posing, e: Entity, matrices: [*]Mat4) void {
     self.posed.write(e, world) catch {};
 }
 
-/// `to_world`, where the game has `e`, changed in place to where the player's moved it. True if moved.
+/// `Posing.place`, from before `Scene.place`.
 pub fn place(self: *Posing, e: Entity, to_world: *Mat4) bool {
-    const s = self.scene;
-    s.saw(e);
-    self.game_placed.write(e, &.{to_world.*}) catch {};
-    const v = s.view();
-    defer v.end();
-    const got = v.get(Placements, &self.placements, e) orelse return false;
-    const moved = got.value.find("", "") orelse return false;
-    to_world.* = moved.on(to_world.*);
-    return true;
+    return self.scene.place(e, to_world);
 }
 
 /// `weights` has one per shape in `e`'s shapes, changed in place.
@@ -574,21 +557,6 @@ pub fn hasEdits(self: *Posing, e: Entity) bool {
 }
 
 // Moving, render thread. The caller snapshots once the action's done.
-
-/// Where the game has `e` this frame, if its plugin can move it.
-pub fn gamePlacement(self: *Posing, e: Entity) ?Mat4 {
-    return self.game_placed.at(e, 0);
-}
-
-/// Its move from where the game has it, in its own axes, the only way the editor moves it for now.
-pub fn placement(self: *Posing, e: Entity) ?Local {
-    return (kinds.get(kinds.Transform, self.scene, &self.placements, e, "", "") orelse return null).value;
-}
-
-/// Moves it, or puts it back where the game has it for null or no move.
-pub fn setPlacement(self: *Posing, e: Entity, local: ?Local) void {
-    kinds.put(kinds.Transform, self.scene, &self.placements, e, "", "", if (local) |l| .{ .value = l } else null);
-}
 
 pub fn hasChains(self: *Posing, e: Entity) bool {
     const v = self.scene.view();
@@ -1025,17 +993,17 @@ test "a move goes on where the game has it, in its own axes, and resets" {
     try r.character(kai, &limb);
     const p = &r.posing;
     // Not movable till its plugin's placed it
-    try testing.expectEqual(null, p.gamePlacement(kai));
+    try testing.expectEqual(null, r.scene.gamePlacement(kai));
     var to_world = Mat4.transform(.init(5, 0, 0), transform.euler(.init(0, 0, 90)), .one);
     try testing.expect(!p.place(kai, &to_world));
-    try testing.expect(p.gamePlacement(kai) != null and !p.hasEdits(kai));
+    try testing.expect(r.scene.gamePlacement(kai) != null and !p.hasEdits(kai));
     // A step along its own x, which it faces along the world's y
-    p.setPlacement(kai, .{ .position = .init(1, 0, 0) });
+    r.scene.setPlacement(kai, .{ .position = .init(1, 0, 0) });
     try testing.expect(p.active() and p.wanted(kai));
     try testing.expect(p.place(kai, &to_world));
     try testing.expect(to_world.getTranslation().approxEql(.init(5, 1, 0), 1e-5));
     p.reset(kai);
-    try testing.expectEqual(null, p.placement(kai));
+    try testing.expectEqual(null, r.scene.placement(kai));
 }
 
 test "a chain is the tip and those above it, root first, as many as there are" {

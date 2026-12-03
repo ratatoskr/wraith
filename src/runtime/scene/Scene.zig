@@ -8,6 +8,7 @@ const Scene = @This();
 const std = @import("std");
 const sync = @import("tuft_sys").sync;
 const Atomic = @import("tuft_arch").atomic.Value;
+const Mat4 = @import("tuft_math").Mat4;
 
 pub const components = @import("components.zig");
 pub const Entity = @import("Table.zig").Entity;
@@ -17,6 +18,8 @@ pub const Stats = @import("Table.zig").Stats;
 pub const Undo = @import("Undo.zig");
 pub const Live = @import("Live.zig").Live;
 pub const edit_kinds = @import("edits.zig");
+/// The player's moves, each from where the game has it, in its own axes.
+pub const Placements = edit_kinds.Edits(edit_kinds.Transform);
 
 /// Frames its plugin sets something in, before an entity it's stopped setting goes.
 pub const stale_frames = 120;
@@ -30,6 +33,11 @@ undo: Undo,
 epoch: Atomic(u64) = .init(1),
 
 name: Table(components.Name),
+friendly: Table(components.Friendly),
+/// The player's moves of what plugins let them move, any kind. Undoable, saved as `placement` edits.
+placements: Table(Placements),
+/// Where the game has each movable entity this frame, before the player's move.
+game_placed: Live(Mat4),
 parent: Table(components.Parent),
 transform: Table(components.Transform),
 skeleton: Table(components.Skeleton),
@@ -152,6 +160,9 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
         .attachment = .init(allocator),
         .camera = .init(allocator),
         .shapes = .init(allocator),
+        .friendly = .init(allocator),
+        .placements = .init(allocator),
+        .game_placed = .init(allocator),
     };
     errdefer self.tables.deinit(allocator);
     try self.add(components.Name, &self.name);
@@ -161,6 +172,10 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
     try self.add(components.Attachment, &self.attachment);
     try self.add(components.Camera, &self.camera);
     try self.add(components.Shapes, &self.shapes);
+    try self.add(components.Friendly, &self.friendly);
+    self.placements.undoable = true;
+    try self.addEdits(edit_kinds.Transform, "placement", &self.placements);
+    try self.addLive(Mat4, &self.game_placed, "Game placements");
 }
 
 /// Once nothing reads or writes it. Systems' own tables are theirs to deinit.
@@ -172,6 +187,9 @@ pub fn deinit(self: *Scene) void {
     self.attachment.deinit();
     self.camera.deinit();
     self.shapes.deinit();
+    self.friendly.deinit();
+    self.placements.deinit();
+    self.game_placed.deinit();
     self.undo.deinit();
     self.tables.deinit(self.allocator);
     self.edit_tables.deinit(self.allocator);
@@ -316,6 +334,34 @@ pub fn has(self: *Scene, e: Entity) bool {
 }
 
 /// That it's still around, like when it's posed, without changing anything.
+/// `to_world`, where the game has `e`, changed in place to where the player's moved it. True if moved.
+/// From the game's threads, each frame per entity its plugin lets the player move.
+pub fn place(self: *Scene, e: Entity, to_world: *Mat4) bool {
+    self.saw(e);
+    self.game_placed.write(e, &.{to_world.*}) catch {};
+    const v = self.view();
+    defer v.end();
+    const got = v.get(Placements, &self.placements, e) orelse return false;
+    const moved = got.value.find("", "") orelse return false;
+    to_world.* = moved.on(to_world.*);
+    return true;
+}
+
+/// Where the game has `e` this frame, if its plugin lets the player move it.
+pub fn gamePlacement(self: *Scene, e: Entity) ?Mat4 {
+    return self.game_placed.at(e, 0);
+}
+
+/// Its move from where the game has it, in its own axes.
+pub fn placement(self: *Scene, e: Entity) ?edit_kinds.Transform.Value {
+    return (edit_kinds.get(edit_kinds.Transform, self, &self.placements, e, "", "") orelse return null).value;
+}
+
+/// Moves it, or puts it back where the game has it for null.
+pub fn setPlacement(self: *Scene, e: Entity, local: ?edit_kinds.Transform.Value) void {
+    edit_kinds.put(edit_kinds.Transform, self, &self.placements, e, "", "", if (local) |l| .{ .value = l } else null);
+}
+
 pub fn saw(self: *Scene, e: Entity) void {
     self.life_lock.lock();
     defer self.life_lock.unlock();
