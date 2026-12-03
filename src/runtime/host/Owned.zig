@@ -157,6 +157,19 @@ pub fn Owned(comptime Record: type) type {
             return true;
         }
 
+        /// The first live match, its owner kept from closing till the lease ends. Null if none.
+        pub fn leaseWhere(self: *Self, key: anytype, comptime match: fn (*Record, @TypeOf(key)) bool) ?struct { *Record, Owner.Lease } {
+            self.lock.lockShared();
+            defer self.lock.unlockShared();
+            for (self.entries.items) |e| {
+                if (e.stopped or !match(e.record, key)) continue;
+                if (@hasDecl(Record, "going") and !e.record.going()) continue;
+                const l = self.lease(&e.record.loaded.owner) orelse return null;
+                return .{ e.record, l };
+            }
+            return null;
+        }
+
         /// Each of `owner`'s, under the lock, so `f` mustn't call back in.
         pub fn visit(self: *Self, owner: *const Owner, context: anytype, comptime f: fn (@TypeOf(context), *Record) void) void {
             self.lock.lockShared();
@@ -164,6 +177,13 @@ pub fn Owned(comptime Record: type) type {
             for (self.entries.items) |e| {
                 if (&e.record.loaded.owner == owner and !e.stopped) f(context, e.record);
             }
+        }
+
+        /// Every owner's, under the lock, so `f` mustn't call back in.
+        pub fn visitAll(self: *Self, context: anytype, comptime f: fn (@TypeOf(context), *Record) void) void {
+            self.lock.lockShared();
+            defer self.lock.unlockShared();
+            for (self.entries.items) |e| if (!e.stopped) f(context, e.record);
         }
 
         /// What `owner` has that's still going. A record with `going` says whether it is.

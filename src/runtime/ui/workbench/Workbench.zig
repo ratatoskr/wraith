@@ -56,6 +56,7 @@ pub const Claims = @import("panels/Claims.zig");
 pub const VfsPanel = @import("panels/VfsPanel.zig");
 pub const ScenePanel = @import("panels/ScenePanel.zig");
 pub const ResourcesPanel = @import("panels/ResourcesPanel.zig");
+pub const ResourceExplorer = @import("panels/ResourceExplorer.zig");
 pub const PermissionsPanel = @import("panels/Permissions.zig");
 pub const Log = @import("panels/Log.zig");
 pub const Timings = @import("panels/Timings.zig");
@@ -133,6 +134,7 @@ pub const Panels = struct {
     claims: Claims,
     vfs: VfsPanel,
     resources: ResourcesPanel = .{},
+    explorer: ResourceExplorer = .{},
     permissions: PermissionsPanel,
     scene: ScenePanel,
     log: Log = .{},
@@ -162,7 +164,10 @@ pub const Own = enum {
     log,
     classes,
     world,
+    resources,
     csharp,
+    explorer,
+    requests,
     threads,
     registers,
     breakpoints,
@@ -174,7 +179,6 @@ pub const Own = enum {
     hooks,
     claims,
     vfs,
-    resources,
     permissions,
     scene,
 };
@@ -205,8 +209,12 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .classes = .{ .title = "Classes", .place = .top },
     // Engine plugins' views of the game's world
     .world = .{ .title = "World", .place = .top },
+    // What the game asks for, and what plugins can find in it
+    .resources = .{ .title = "Resources", .place = .top },
     // Only once the game runs C#
     .csharp = .{ .title = "C#", .panel = "classes", .parent = .classes },
+    .explorer = .{ .title = "Explorer", .panel = "explorer", .parent = .resources },
+    .requests = .{ .title = "Requests", .panel = "resources", .parent = .resources },
     .threads = .{ .title = "Threads", .panel = "stopped", .parent = .debug },
     .registers = .{ .title = "Registers", .panel = "registers", .parent = .debug },
     .breakpoints = .{ .title = "Breakpoints", .panel = "breakpoints", .parent = .debug },
@@ -218,7 +226,6 @@ const own_tabs: std.EnumArray(Own, OwnTab) = .init(.{
     .hooks = .{ .title = "Hooks", .panel = "hooks", .parent = .diagnostics },
     .claims = .{ .title = "Claims", .panel = "claims", .parent = .diagnostics },
     .vfs = .{ .title = "VFS", .panel = "vfs", .parent = .diagnostics },
-    .resources = .{ .title = "Resources", .panel = "resources", .parent = .diagnostics },
     .permissions = .{ .title = "Permissions", .panel = "permissions", .parent = .diagnostics },
     .scene = .{ .title = "Scene", .panel = "scene", .parent = .diagnostics },
 });
@@ -476,7 +483,10 @@ pub const Tag = enum {
     log,
     classes,
     world,
+    resources,
     csharp,
+    explorer,
+    requests,
     threads,
     registers,
     breakpoints,
@@ -488,7 +498,6 @@ pub const Tag = enum {
     hooks,
     claims,
     vfs,
-    resources,
     permissions,
     scene,
     // In Scripts, split
@@ -626,7 +635,7 @@ pub fn destroy(self: *Workbench) void {
     self.panels.search.deinit();
     self.panels.accesses.deinit();
     self.panels.addresses.deinit();
-    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "resources", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
+    inline for (.{ "names", "schemas", "classes", "hooks", "claims", "vfs", "resources", "explorer", "permissions", "scene", "log", "timings", "memory", "console", "sessions", "stopped", "registers", "breakpoints", "tweaks" }) |name| @field(self.panels, name).deinit();
     for (self.documents.items) |d| Documents.freeDocument(self, d);
     self.project_menu.deinit();
     self.sig_maker.deinit();

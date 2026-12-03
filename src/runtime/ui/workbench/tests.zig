@@ -131,9 +131,9 @@ test "default layout" {
     // Wraith's top-level ones, in order, Names right after Addresses
     var buf: [24]*Workbench.Tabs.Tab = undefined;
     const tabs = singles(wb, &buf);
-    try testing.expectEqual(11, tabs.len);
+    try testing.expectEqual(12, tabs.len);
     // The documents are tabs too, Memory and Disassembly first along the top
-    try testing.expectEqual(11 + 5, wb.tabs.list.items.len);
+    try testing.expectEqual(12 + 5, wb.tabs.list.items.len);
     try testing.expectEqualStrings("Memory", wb.tabs.list.items[0].window.label());
     try testing.expectEqualStrings("Disassembly", wb.tabs.list.items[1].window.label());
     try testing.expectEqualStrings("Addresses", tabs[1].window.label());
@@ -227,12 +227,12 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     frames.run(wb, 4);
     var buf: [24]*Workbench.Tabs.Tab = undefined;
     const tabs = singles(wb, &buf);
-    try testing.expectEqual(14, tabs.len);
+    try testing.expectEqual(15, tabs.len);
     try testing.expectEqualStrings("Party 2", tabs[2].window.label());
     try testing.expectEqualStrings("Names", tabs[3].window.label());
     // Order 0, so after Wraith's own
-    const party = tabs[12];
-    const scene_tab = tabs[13];
+    const party = tabs[13];
+    const scene_tab = tabs[14];
     try testing.expectEqualStrings("Party", party.window.label());
     try testing.expect(party.window.open and scene_tab.window.open);
     // At the bottom with Addresses, and at the top with the documents
@@ -258,7 +258,7 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     scene_tab.window.close();
     frames.run(wb, 2);
     try testing.expect(!scene.isOpen());
-    try testing.expectEqual(14, singles(wb, &buf).len);
+    try testing.expectEqual(15, singles(wb, &buf).len);
     scene.focus();
     frames.run(wb, 3);
     try testing.expect(scene.isOpen());
@@ -273,7 +273,7 @@ test "plugins' tabs are windows of their own, drawn in its frame" {
     frames.run(wb, 3);
     try testing.expectEqual(draws, mine.draws);
     try testing.expect(!panel.isOpen());
-    try testing.expectEqual(11, singles(wb, &buf).len);
+    try testing.expectEqual(12, singles(wb, &buf).len);
     loaded.deinitForTest();
 }
 

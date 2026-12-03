@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("wraith_core");
 const Atomic = @import("tuft_arch").atomic.Value;
+const sync = @import("tuft_sys").sync;
 
 const api = @import("wraith_api");
 
@@ -18,6 +19,7 @@ const W = api.wraith;
 pub const Area = W.Resources;
 pub const FeedHandle = W.Resources.Feed;
 pub const WatchHandle = W.Resources.Watch;
+pub const ListingHandle = W.Resources.Listing;
 pub const Handler = W.Resources.Handler;
 
 const allocator = core.heap.main;
@@ -192,6 +194,129 @@ pub const Feed = struct {
 
 var feeds: host.Owned(Feed) = .{};
 
+// Libraries
+
+/// A plugin's library, for the Workbench's explorer. Kept till its owner's released.
+pub const Library = struct {
+    loaded: *Loaded,
+    id: u64,
+    library: W.Resources.Library,
+    title: []u8,
+    help: []u8,
+    /// Bumped by `changed`, so the explorer lists it again
+    generation: Atomic(u32) = .init(0),
+    removed: Atomic(bool) = .init(false),
+    /// One call at a time, and none once it's released
+    calling: sync.Mutex = .{},
+
+    pub fn going(self: *Library) bool {
+        return !self.removed.load(.acquire);
+    }
+
+    /// Waits for a call under way.
+    pub fn stop(self: *Library) void {
+        if (self.removed.swap(true, .acq_rel)) return;
+        self.calling.lock();
+        defer self.calling.unlock();
+        self.library.release();
+    }
+
+    pub fn free(self: *Library) void {
+        self.stop();
+        allocator.free(self.title);
+        allocator.free(self.help);
+        allocator.destroy(self);
+    }
+
+    fn hasId(self: *Library, id: u64) bool {
+        return self.id == id;
+    }
+};
+
+var libraries: host.Owned(Library) = .{};
+var next_library: Atomic(u64) = .init(1);
+
+/// A library as the explorer sees it.
+pub const Shelf = struct {
+    id: u64,
+    title: []const u8,
+    help: []const u8,
+    /// The plugin's
+    plugin: []const u8,
+    generation: u32,
+};
+
+/// An item, copied out of its library.
+pub const Item = struct {
+    path: []const u8,
+    name: []const u8,
+    kind: Resources.Kind,
+    type: []const u8,
+    size: u64,
+    container: bool,
+};
+
+/// Every library going now, copied into `a`.
+pub fn shelves(a: std.mem.Allocator) ![]Shelf {
+    var out: std.ArrayList(Shelf) = .empty;
+    const Ctx = struct { a: std.mem.Allocator, out: *std.ArrayList(Shelf), failed: bool = false };
+    var ctx: Ctx = .{ .a = a, .out = &out };
+    libraries.visitAll(&ctx, struct {
+        fn f(c: *Ctx, l: *Library) void {
+            if (!l.going()) return;
+            const s: Shelf = .{
+                .id = l.id,
+                .title = c.a.dupe(u8, l.title) catch return fail(c),
+                .help = c.a.dupe(u8, l.help) catch return fail(c),
+                .plugin = c.a.dupe(u8, l.loaded.name) catch return fail(c),
+                .generation = l.generation.load(.acquire),
+            };
+            c.out.append(c.a, s) catch fail(c);
+        }
+
+        fn fail(c: *Ctx) void {
+            c.failed = true;
+        }
+    }.f);
+    if (ctx.failed) return error.OutOfMemory;
+    return out.toOwnedSlice(a);
+}
+
+/// Its files, or what's inside `inside`, copied into `a`. Blocks while the library looks.
+pub fn listItems(a: std.mem.Allocator, id: u64, inside: ?[]const u8) ![]Item {
+    const l, const held = libraries.leaseWhere(id, Library.hasId) orelse return error.Gone;
+    defer held.end();
+    l.calling.lock();
+    defer l.calling.unlock();
+    if (!l.going()) return error.Gone;
+    const got = if (inside) |path| l.library.listInside(path) else l.library.listFiles();
+    const items = got catch |err| return err;
+    const out = try a.alloc(Item, items.len);
+    for (items, out) |it, *o| o.* = .{
+        .path = try a.dupe(u8, it.path),
+        .name = try a.dupe(u8, it.name),
+        .kind = kindOf(it.kind),
+        .type = try a.dupe(u8, it.type),
+        .size = it.size,
+        .container = it.container,
+    };
+    return out;
+}
+
+/// An item's bytes, at most `max`, copied into `a`. Blocks while the library reads.
+pub fn readItem(a: std.mem.Allocator, id: u64, path: []const u8, max: u64) ![]u8 {
+    const l, const held = libraries.leaseWhere(id, Library.hasId) orelse return error.Gone;
+    defer held.end();
+    l.calling.lock();
+    defer l.calling.unlock();
+    if (!l.going()) return error.Gone;
+    const blob = l.library.read(path, max) catch |err| return err;
+    if (blob.table == null) return &.{};
+    defer blob.release();
+    const bytes = blob.bytes();
+    return a.dupe(u8, bytes[0..@intCast(@min(bytes.len, max))]);
+}
+
 // The area
 
 pub const Impl = struct {
@@ -224,6 +349,43 @@ pub const Impl = struct {
         };
         const w = try startWatch(loaded, kindsOf(kinds), handler);
         return .init(w, t.resource_watch);
+    }
+
+    pub fn addLibrary(loaded: *Loaded, library: W.Resources.Library) sal.Plain(Area, "addLibrary") {
+        const t = wraith.tablesOf(loaded) orelse {
+            library.release();
+            return error.Failed;
+        };
+        // Laid out for this build's trait, if the plugin's was made for another
+        const adapted = sal.host().adapt(W.Resources.Library, library);
+        const info = adapted.describe();
+        const l = allocator.create(Library) catch {
+            adapted.release();
+            return error.Failed;
+        };
+        const title = if (info.title.len > 0) info.title else loaded.name;
+        l.* = .{
+            .loaded = loaded,
+            .id = next_library.fetchAdd(1, .monotonic),
+            .library = adapted,
+            .title = allocator.dupe(u8, title) catch &.{},
+            .help = allocator.dupe(u8, info.help) catch &.{},
+        };
+        libraries.add(l) catch {
+            l.free();
+            return error.Failed;
+        };
+        return .init(l, t.resource_listing);
+    }
+};
+
+pub const ListingImpl = struct {
+    pub fn changed(l: *Library) void {
+        _ = l.generation.fetchAdd(1, .release);
+    }
+
+    pub fn remove(l: *Library) void {
+        l.stop();
     }
 };
 
@@ -330,6 +492,82 @@ const tests = struct {
     }
 };
 
+const library_tests = struct {
+    const testing = std.testing;
+    const sdk = @import("wraith_sdk");
+    const L = W.Resources.Library;
+
+    const Bundles = struct {
+        lists: u32 = 0,
+
+        pub fn describe(_: *Bundles) W.Resources.LibraryInfo {
+            return .{ .title = "Bundles", .help = "" };
+        }
+
+        pub fn listFiles(self: *Bundles) sal.Plain(L, "listFiles") {
+            self.lists += 1;
+            return &.{
+                .{ .path = "StreamingAssets/aa/chars.bundle", .kind = .bundle, .size = 1024, .container = true },
+                .{ .path = "resources.assets", .kind = .file, .container = true },
+            };
+        }
+
+        pub fn listInside(_: *Bundles, path: []const u8) sal.Plain(L, "listInside") {
+            if (!std.mem.eql(u8, path, "StreamingAssets/aa/chars.bundle")) return error.NotFound;
+            return &.{.{ .path = "StreamingAssets/aa/chars.bundle/7", .name = "Hero", .kind = .asset, .type = "Texture2D", .size = 64 }};
+        }
+
+        pub fn read(_: *Bundles, _: []const u8, _: u64) sal.Plain(L, "read") {
+            return sal.blobs.copy("UnityFS\x00") catch error.Failed;
+        }
+    };
+
+    test "a plugin's library is listed, looked inside and read, till it's removed" {
+        var game: Loaded = undefined;
+        game.initForTest(testing.allocator, "unity");
+        defer {
+            game.deinitForTest();
+            wraith.forget(&game);
+        }
+        var bundles: Bundles = .{};
+        sdk.Owner.attach(game.root());
+        const listing = try sdk.wraith.root().?.resources().addLibrary(.init(&bundles, sal.implement(L, Bundles)));
+        sdk.Owner.detach();
+
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const all = try shelves(a);
+        try testing.expectEqual(1, all.len);
+        try testing.expectEqualStrings("Bundles", all[0].title);
+        try testing.expectEqualStrings("unity", all[0].plugin);
+        const id = all[0].id;
+
+        const files = try listItems(a, id, null);
+        try testing.expectEqual(2, files.len);
+        try testing.expectEqual(.bundle, files[0].kind);
+        try testing.expectEqual(1024, files[0].size);
+        const inside = try listItems(a, id, files[0].path);
+        try testing.expectEqualStrings("Hero", inside[0].name);
+        try testing.expectEqualStrings("Texture2D", inside[0].type);
+        try testing.expectError(error.NotFound, listItems(a, id, "nowhere"));
+        try testing.expectEqualStrings("Unity", try readItem(a, id, files[0].path, 5));
+
+        // Changed, it's listed again; removed, it's gone
+        sdk.Owner.attach(game.root());
+        listing.changed();
+        sdk.Owner.detach();
+        try testing.expectEqual(all[0].generation + 1, (try shelves(a))[0].generation);
+        sdk.Owner.attach(game.root());
+        listing.remove();
+        sdk.Owner.detach();
+        try testing.expectEqual(0, (try shelves(a)).len);
+        try testing.expectError(error.Gone, listItems(a, id, null));
+        try testing.expectEqual(1, bundles.lists);
+    }
+};
+
 test {
     _ = tests;
+    _ = library_tests;
 }

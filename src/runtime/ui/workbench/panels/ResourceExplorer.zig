@@ -1,0 +1,738 @@
+//! What plugins can find in the game, like an engine's bundles: each library's files in folders, what's
+//! in the picked one, and an item's first bytes. Libraries are asked from jobs, never on this thread.
+//! **Only opened** keeps what the game's asked for, as Requests has it.
+
+const ResourceExplorer = @This();
+
+const std = @import("std");
+const core = @import("wraith_core");
+const ui = @import("wraith_ui");
+const Clip = ui.Clip;
+
+const Jobs = @import("../../../Jobs.zig");
+const Resources = @import("../../../Resources.zig");
+const area = @import("../../../host/resources_area.zig");
+
+const gpa = core.heap.main;
+const Item = area.Item;
+
+/// Libraries are looked at again this often
+const shelves_every_ns = std.time.ns_per_s;
+/// What the game's asked for is gone over again this often, while it's wanted
+const asked_every_ns = 2 * std.time.ns_per_s;
+/// Bytes shown
+const preview_len = 512;
+
+shelves_arena: std.heap.ArenaAllocator = .init(gpa),
+shelves: []const area.Shelf = &.{},
+shelves_at: u64 = 0,
+/// The library shown, and its files' generation when they were asked for.
+library: u64 = 0,
+generation: u32 = 0,
+
+files: Job = .{},
+inside: Job = .{},
+bytes: Job = .{},
+tree: Tree = .{},
+/// Which folders are open, by node, and the nodes shown, in order, while there's no filter.
+open: std.DynamicBitSetUnmanaged = .{},
+rows: std.ArrayList(u32) = .empty,
+rows_stale: bool = true,
+split: ui.Split = .{ .ratio = 0.35 },
+/// A container's items over the picked one's bytes
+picked_split: ui.Split = .{ .direction = .down, .ratio = 0.65 },
+filter: [128:0]u8 = @splat(0),
+find: [128:0]u8 = @splat(0),
+only_opened: bool = false,
+asked: Asked = .{},
+
+/// Into the files, and into what's inside it.
+picked: ?u32 = null,
+picked_inside: ?u32 = null,
+/// Into what's inside, the ones shown.
+shown: std.ArrayList(u32) = .empty,
+
+pub fn deinit(self: *ResourceExplorer) void {
+    self.files.deinit();
+    self.inside.deinit();
+    self.bytes.deinit();
+    self.tree.deinit();
+    self.open.deinit(gpa);
+    self.rows.deinit(gpa);
+    self.shown.deinit(gpa);
+    self.asked.deinit();
+    self.shelves_arena.deinit();
+}
+
+pub fn draw(self: *ResourceExplorer) void {
+    self.lookAtShelves();
+    if (self.shelves.len == 0) {
+        ui.textWrapped("Nothing to look through yet. Engine and game plugins list what they can find in the game here, like Unity's bundles and what's in them.", .{});
+        return;
+    }
+    if (self.shelves.len > 1) if (ui.tabBar("libraries")) |bar| {
+        defer bar.end();
+        for (self.shelves) |s| {
+            const tab = ui.tabItem(ui.format("{s}###{d}", .{ s.title, s.id }), .{}) orelse continue;
+            tab.end();
+            if (s.id != self.library) self.show(s);
+        }
+    };
+    const shelf = self.current() orelse return;
+    self.pollFiles();
+    if (self.split.first("files")) |part| {
+        defer part.end();
+        self.drawFiles(shelf);
+    }
+    if (self.split.second("picked")) |part| {
+        defer part.end();
+        self.drawPicked();
+    }
+}
+
+// Libraries
+
+fn lookAtShelves(self: *ResourceExplorer) void {
+    const now = core.timing.now();
+    if (self.shelves_at != 0 and now -| self.shelves_at < shelves_every_ns) return;
+    self.shelves_at = now;
+    _ = self.shelves_arena.reset(.retain_capacity);
+    self.shelves = area.shelves(self.shelves_arena.allocator()) catch &.{};
+    const shelf = self.current() orelse {
+        if (self.shelves.len > 0) self.show(self.shelves[0]);
+        return;
+    };
+    if (shelf.generation != self.generation) {
+        self.generation = shelf.generation;
+        self.files.want(.{ .what = .files, .library = self.library });
+    }
+}
+
+fn current(self: *const ResourceExplorer) ?area.Shelf {
+    for (self.shelves) |s| if (s.id == self.library) return s;
+    return null;
+}
+
+/// Starts over on another library.
+fn show(self: *ResourceExplorer, shelf: area.Shelf) void {
+    self.library = shelf.id;
+    self.generation = shelf.generation;
+    self.unpick();
+    self.tree.deinit();
+    self.tree = .{};
+    self.rows_stale = true;
+    self.files.forget();
+    self.files.want(.{ .what = .files, .library = shelf.id });
+}
+
+fn unpick(self: *ResourceExplorer) void {
+    self.picked = null;
+    self.picked_inside = null;
+    self.inside.forget();
+    self.bytes.forget();
+}
+
+/// The newest files, kept in their folders with the same ones open.
+fn pollFiles(self: *ResourceExplorer) void {
+    // What's picked and open goes by path, saved before the old list goes
+    if (!self.files.done()) return;
+    const picked_path = if (self.picked) |p| self.tree.items[p].path else "";
+    var was_open: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (was_open.items) |f| gpa.free(f);
+        was_open.deinit(gpa);
+    }
+    var it = self.open.iterator(.{});
+    while (it.next()) |n| {
+        const path = self.tree.folderPath(@intCast(n));
+        was_open.append(gpa, gpa.dupe(u8, path) catch continue) catch {};
+    }
+    const picked_copy: ?[]u8 = if (picked_path.len > 0) gpa.dupe(u8, picked_path) catch null else null;
+    defer if (picked_copy) |p| gpa.free(p);
+    if (!self.files.poll()) return;
+    const items = self.files.items();
+
+    self.tree.deinit();
+    self.tree = Tree.build(items) catch .{};
+    self.open.resize(gpa, self.tree.nodes.len, false) catch {};
+    self.open.unsetAll();
+    for (was_open.items) |f| if (self.tree.findFolder(f)) |n| self.open.set(n);
+    self.rows_stale = true;
+    self.picked = null;
+    if (picked_copy) |p| {
+        for (self.tree.items, 0..) |item, i| if (std.mem.eql(u8, item.path, p)) {
+            self.picked = @intCast(i);
+        };
+    }
+    if (self.picked == null) self.unpick();
+}
+
+// The files
+
+fn drawFiles(self: *ResourceExplorer, shelf: area.Shelf) void {
+    ui.setNextItemWidth(ui.fill);
+    _ = ui.inputTextHint("##filter", "Filter by path, name or type", &self.filter);
+    _ = ui.checkbox("Only opened", &self.only_opened);
+    ui.tooltip("Only what the game's asked for, as Requests has it", .{});
+    if (self.only_opened) self.asked.refresh();
+    const footer = ui.raw("ImGui_GetFrameHeightWithSpacing")();
+    if (ui.child("paths", .{ 0, -footer }, .{})) |paths| {
+        defer paths.end();
+        if (self.tree.items.len == 0) {
+            if (self.files.failed()) |err| {
+                ui.textDisabled("Couldn't list them: {t}", .{err});
+            } else if (self.files.busy()) {
+                ui.textDisabled("Listing...", .{});
+            } else if (shelf.help.len > 0) {
+                ui.textWrapped("{s}", .{shelf.help});
+            } else ui.textDisabled("Nothing here.", .{});
+        } else if (trimmed(&self.filter).len > 0 or self.only_opened) {
+            self.drawMatches();
+        } else self.drawTree();
+    }
+    ui.textDisabled("{d} files from {s}{s}", .{ self.tree.items.len, shelf.plugin, if (self.files.busy()) ", listing..." else "" });
+    ui.sameLine();
+    if (ui.smallButton("Refresh")) self.files.want(.{ .what = .files, .library = self.library });
+}
+
+fn drawMatches(self: *ResourceExplorer) void {
+    const text = trimmed(&self.filter);
+    var n: usize = 0;
+    for (self.tree.items, 0..) |*item, i| {
+        if (text.len > 0 and !matches(item, text)) continue;
+        if (self.only_opened and !self.asked.has(item)) continue;
+        n += 1;
+        const picked = self.picked == @as(u32, @intCast(i));
+        if (ui.selectable(ui.format("{s}###f{d}", .{ item.path, i }), picked) and !picked) self.pick(@intCast(i));
+    }
+    if (n == 0) ui.textDisabled("{s}", .{if (self.only_opened) "Nothing here that the game's asked for." else "Nothing matches."});
+}
+
+fn drawTree(self: *ResourceExplorer) void {
+    if (self.rows_stale) self.layOut();
+    const tree = &self.tree;
+    const indent = ui.raw("ImGui_GetStyle")().*.IndentSpacing;
+    var clip = ui.clip(self.rows.items.len);
+    while (clip.next()) |i| {
+        const n = self.rows.items[i];
+        const node = tree.nodes[n];
+        ui.raw("ImGui_SetCursorPosX")(ui.raw("ImGui_GetCursorPosX")() + indent * @as(f32, @floatFromInt(node.depth -| 1)));
+        const label = ui.format("{s}###n{d}", .{ node.name, n });
+        if (node.folder) {
+            const row = ui.pickNode(label, .{ .open = self.open.isSet(n), .flat = true });
+            if (row.open != self.open.isSet(n)) {
+                self.open.setValue(n, row.open);
+                self.rows_stale = true;
+            }
+            ui.sameLine();
+            ui.textDisabled("{d}", .{node.files});
+        } else {
+            const picked = self.picked == node.item;
+            const row = ui.pickNode(label, .{ .picked = picked, .leaf = true });
+            if (row.clicked and !picked) self.pick(node.item);
+        }
+    }
+}
+
+/// The open folders' nodes, in order.
+fn layOut(self: *ResourceExplorer) void {
+    self.rows_stale = false;
+    self.rows.clearRetainingCapacity();
+    if (self.tree.nodes.len > 0) self.addChildren(0);
+}
+
+fn addChildren(self: *ResourceExplorer, n: u32) void {
+    const node = self.tree.nodes[n];
+    for (node.first..node.first + node.count) |child| {
+        self.rows.append(gpa, @intCast(child)) catch return;
+        if (self.tree.nodes[child].folder and self.open.isSet(child)) self.addChildren(@intCast(child));
+    }
+}
+
+fn pick(self: *ResourceExplorer, i: u32) void {
+    self.unpick();
+    self.picked = i;
+    const item = &self.tree.items[i];
+    if (item.container) self.inside.want(.{ .what = .inside, .library = self.library, .path = item.path });
+    self.bytes.want(.{ .what = .bytes, .library = self.library, .path = item.path });
+}
+
+// The picked one
+
+fn drawPicked(self: *ResourceExplorer) void {
+    const i = self.picked orelse return ui.textDisabled("Pick a file to see what's in it.", .{});
+    const item = &self.tree.items[i];
+    _ = self.inside.poll();
+    _ = self.bytes.poll();
+    ui.copyableText("path", "{s}", .{item.path});
+    describe(item);
+    ui.separator();
+    if (!item.container) return self.drawBytes();
+    if (self.picked_split.first("inside")) |part| {
+        defer part.end();
+        self.drawInside();
+    }
+    if (self.picked_split.second("bytes")) |part| {
+        defer part.end();
+        self.drawBytes();
+    }
+}
+
+/// Its name, if it's not its path, then its kind, type and size.
+fn describe(item: *const Item) void {
+    if (item.name.len > 0) {
+        ui.text("{s}", .{item.name});
+        ui.sameLine();
+    }
+    ui.textDisabled("{s}", .{@tagName(item.kind)});
+    if (item.type.len > 0) {
+        ui.sameLine();
+        ui.textDisabled("{s}", .{item.type});
+    }
+    if (item.size > 0) {
+        ui.sameLine();
+        ui.textDisabled("{f}", .{Size{ .bytes = item.size }});
+    }
+}
+
+fn drawInside(self: *ResourceExplorer) void {
+    const items = self.inside.items();
+    if (items.len == 0) {
+        if (self.inside.failed()) |err| return ui.textDisabled("Couldn't look inside: {t}", .{err});
+        return ui.textDisabled("{s}", .{if (self.inside.busy()) "Looking inside..." else "Nothing inside."});
+    }
+    ui.setNextItemWidth(260);
+    _ = ui.inputTextHint("##find", "Find by name, path or type", &self.find);
+    ui.sameLine();
+    ui.textDisabled("{d} inside", .{items.len});
+    const text = trimmed(&self.find);
+    const table = ui.table("inside", 4, .{
+        .borders = true,
+        .row_background = true,
+        .resizable = true,
+        .scroll_y = true,
+    }) orelse return;
+    ui.tableColumnWith("Name", .{ .stretch = true });
+    ui.tableColumnWith("Type", .{ .fixed = true });
+    ui.tableColumnWith("Size", .{ .fixed = true });
+    ui.tableColumnWith("Path", .{ .stretch = true });
+    ui.tableHeaders();
+    self.shown.clearRetainingCapacity();
+    for (items, 0..) |*it, n| {
+        if (text.len > 0 and !matches(it, text)) continue;
+        if (self.only_opened and !self.asked.has(it)) continue;
+        self.shown.append(gpa, @intCast(n)) catch break;
+    }
+    var rows = ui.clip(self.shown.items.len);
+    while (rows.next()) |row| {
+        const n = self.shown.items[row];
+        const it = &items[n];
+        ui.tableNextRow();
+        _ = ui.tableNextColumn();
+        const picked = self.picked_inside == n;
+        const name = if (it.name.len > 0) it.name else std.fs.path.basenamePosix(it.path);
+        if (ui.selectableWith(ui.format("{s}###i{d}", .{ name, n }), picked, .{ .span_columns = true }) and !picked) {
+            self.picked_inside = @intCast(n);
+            self.bytes.want(.{ .what = .bytes, .library = self.library, .path = it.path });
+        }
+        _ = ui.tableNextColumn();
+        if (it.type.len > 0) ui.text("{s}", .{it.type}) else ui.textDisabled("{s}", .{@tagName(it.kind)});
+        _ = ui.tableNextColumn();
+        if (it.size > 0) ui.text("{f}", .{Size{ .bytes = it.size }}) else ui.textDisabled("-", .{});
+        _ = ui.tableNextColumn();
+        ui.textDisabled("{s}", .{it.path});
+    }
+    table.end();
+    self.insideCommands(items);
+}
+
+fn insideCommands(self: *ResourceExplorer, items: []const Item) void {
+    var menu = ui.commands("inside", .{});
+    defer menu.end();
+    if (menu.item(.{ .label = "Copy path", .chord = ui.copy_chord, .enabled = self.picked_inside != null, .tooltip = "The picked one's path in its library" })) {
+        var clip: Clip = .{};
+        clip.line("{s}", .{items[self.picked_inside.?].path});
+        clip.copy();
+    }
+    if (menu.item(.{ .label = "Copy every one shown", .tooltip = "Tab-separated: name, type, size and path" })) {
+        const text = trimmed(&self.find);
+        var clip: Clip = .{};
+        for (items) |*it| {
+            if (text.len > 0 and !matches(it, text)) continue;
+            if (self.only_opened and !self.asked.has(it)) continue;
+            clip.line("{s}\t{s}\t{d}\t{s}", .{ it.name, it.type, it.size, it.path });
+        }
+        clip.copy();
+    }
+}
+
+fn drawBytes(self: *ResourceExplorer) void {
+    const bytes = self.bytes.bytes();
+    if (self.bytes.failed()) |err| return ui.textDisabled("Can't read it: {t}", .{err});
+    if (bytes.len == 0) return ui.textDisabled("{s}", .{if (self.bytes.busy()) "Reading..." else "No bytes."});
+    ui.textDisabled("The first {d} bytes", .{bytes.len});
+    if (ui.child("bytes", .{ 0, 0 }, .{})) |c| {
+        defer c.end();
+        drawHex(bytes);
+    }
+}
+
+/// Rows of 16, with the offset and the printable ones as text.
+fn drawHex(bytes: []const u8) void {
+    var line: [16 * 3 + 2 + 16]u8 = undefined;
+    var at: usize = 0;
+    while (at < bytes.len) : (at += 16) {
+        const row = bytes[at..@min(at + 16, bytes.len)];
+        var w: std.Io.Writer = .fixed(&line);
+        for (0..16) |i| if (i < row.len) w.print("{x:0>2} ", .{row[i]}) catch {} else w.writeAll("   ") catch {};
+        w.writeAll(" ") catch {};
+        for (row) |b| w.writeByte(if (b >= 0x20 and b < 0x7F) b else '.') catch {};
+        ui.text("{x:0>4}  {s}", .{ at, w.buffered() });
+    }
+}
+
+fn matches(item: *const Item, text: []const u8) bool {
+    return std.ascii.findIgnoreCase(item.path, text) != null or
+        std.ascii.findIgnoreCase(item.name, text) != null or
+        std.ascii.findIgnoreCase(item.type, text) != null;
+}
+
+fn trimmed(buf: []const u8) []const u8 {
+    return std.mem.trim(u8, std.mem.sliceTo(buf, 0), " \t");
+}
+
+const Size = struct {
+    bytes: u64,
+
+    pub fn format(self: Size, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const b: f64 = @floatFromInt(self.bytes);
+        if (self.bytes < 1024) return w.print("{d} B", .{self.bytes});
+        if (self.bytes < 1024 * 1024) return w.print("{d:.1} KB", .{b / 1024});
+        if (self.bytes < 1024 * 1024 * 1024) return w.print("{d:.1} MB", .{b / (1024 * 1024)});
+        return w.print("{d:.2} GB", .{b / (1024 * 1024 * 1024)});
+    }
+};
+
+/// A question for a library, asked from a job, and its newest answer. Only what's still wanted is kept.
+const Job = struct {
+    const What = enum { files, inside, bytes };
+
+    pub const Request = struct {
+        what: What,
+        library: u64,
+        path: []const u8 = "",
+    };
+
+    const Answer = union(enum) { none, items: []Item, bytes: []u8, failed: anyerror };
+
+    /// What's wanted next, its path in `want_path`.
+    wanted: ?Request = null,
+    want_path: std.ArrayList(u8) = .empty,
+    /// Asked and not answered.
+    pending: ?*Jobs.Pending = null,
+    asking: Request = undefined,
+    asking_arena: ?std.heap.ArenaAllocator = null,
+    asking_got: Answer = .none,
+    /// The newest answer to what's wanted.
+    arena: ?std.heap.ArenaAllocator = null,
+    answer: Answer = .none,
+
+    /// Asks once what's under way is done, in place of anything else wanted.
+    fn want(self: *Job, r: Request) void {
+        self.want_path.clearRetainingCapacity();
+        self.want_path.appendSlice(gpa, r.path) catch return;
+        self.wanted = .{ .what = r.what, .library = r.library };
+        self.start();
+    }
+
+    /// Drops what it has and wants.
+    fn forget(self: *Job) void {
+        self.wanted = null;
+        self.dropAnswer();
+    }
+
+    fn dropAnswer(self: *Job) void {
+        if (self.arena) |*a| a.deinit();
+        self.arena = null;
+        self.answer = .none;
+    }
+
+    fn start(self: *Job) void {
+        if (self.pending != null) return;
+        const w = self.wanted orelse return;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        const path = arena.allocator().dupe(u8, self.want_path.items) catch {
+            arena.deinit();
+            return;
+        };
+        self.asking = .{ .what = w.what, .library = w.library, .path = path };
+        self.asking_arena = arena;
+        self.asking_got = .none;
+        self.wanted = null;
+        self.pending = Jobs.global.spawn(.{ .name = "ask a resource library" }, go, .{self}) catch {
+            self.asking_arena.?.deinit();
+            self.asking_arena = null;
+            return;
+        };
+    }
+
+    fn go(self: *Job) void {
+        const a = self.asking_arena.?.allocator();
+        const r = self.asking;
+        self.asking_got = switch (r.what) {
+            .files => if (area.listItems(a, r.library, null)) |got| .{ .items = got } else |err| .{ .failed = err },
+            .inside => if (area.listItems(a, r.library, r.path)) |got| .{ .items = got } else |err| .{ .failed = err },
+            .bytes => if (area.readItem(a, r.library, r.path, preview_len)) |b| .{ .bytes = b } else |err| .{ .failed = err },
+        };
+    }
+
+    /// Takes an answer once there is one, and asks for what's wanted next. True if the answer changed.
+    fn poll(self: *Job) bool {
+        const p = self.pending orelse return false;
+        if (!p.isDone()) return false;
+        p.wait();
+        self.pending = null;
+        var changed = false;
+        if (self.wanted == null) {
+            // Still what's wanted, so it's kept
+            self.dropAnswer();
+            self.arena = self.asking_arena;
+            self.answer = self.asking_got;
+            changed = true;
+        } else if (self.asking_arena) |*a| a.deinit();
+        self.asking_arena = null;
+        self.start();
+        return changed;
+    }
+
+    /// An answer's waiting for `poll`.
+    fn done(self: *const Job) bool {
+        const p = self.pending orelse return false;
+        return p.isDone();
+    }
+
+    fn busy(self: *const Job) bool {
+        return self.pending != null or self.wanted != null;
+    }
+
+    fn items(self: *const Job) []Item {
+        return switch (self.answer) {
+            .items => |i| i,
+            else => &.{},
+        };
+    }
+
+    fn bytes(self: *const Job) []const u8 {
+        return switch (self.answer) {
+            .bytes => |b| b,
+            else => &.{},
+        };
+    }
+
+    fn failed(self: *const Job) ?anyerror {
+        return switch (self.answer) {
+            .failed => |err| err,
+            else => null,
+        };
+    }
+
+    fn deinit(self: *Job) void {
+        if (self.pending) |p| p.wait();
+        self.pending = null;
+        if (self.asking_arena) |*a| a.deinit();
+        self.asking_arena = null;
+        self.dropAnswer();
+        self.want_path.deinit(gpa);
+    }
+};
+
+/// A library's files in folders, by their paths. Nodes point into `items`, which it doesn't own.
+const Tree = struct {
+    items: []const Item = &.{},
+    /// The root's first, then each folder's children together, folders before files.
+    nodes: []Node = &.{},
+    /// Into `items`, sorted by path.
+    order: []u32 = &.{},
+
+    const Node = struct {
+        name: []const u8,
+        depth: u16,
+        folder: bool,
+        /// A folder's children.
+        first: u32 = 0,
+        count: u32 = 0,
+        /// A folder's files are `order[under..][0..files]`, at any depth. A file's item is `item`.
+        under: u32 = 0,
+        files: u32 = 1,
+        item: u32 = 0,
+    };
+
+    fn deinit(self: *Tree) void {
+        gpa.free(self.nodes);
+        gpa.free(self.order);
+        self.* = .{};
+    }
+
+    fn build(items: []const Item) !Tree {
+        const order = try gpa.alloc(u32, items.len);
+        errdefer gpa.free(order);
+        for (order, 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, order, items, lessThan);
+        var self: Tree = .{ .items = items, .order = order };
+        var nodes: std.ArrayList(Node) = .empty;
+        errdefer nodes.deinit(gpa);
+        try nodes.append(gpa, .{ .name = "", .depth = 0, .folder = true, .files = @intCast(items.len) });
+        try self.addFolder(&nodes, 0, 0, items.len, 0);
+        self.nodes = try nodes.toOwnedSlice(gpa);
+        return self;
+    }
+
+    fn pathOf(self: *const Tree, at: usize) []const u8 {
+        return self.items[self.order[at]].path;
+    }
+
+    /// The children of `n`, whose paths are `order[lo..hi]` and share their first `prefix` bytes.
+    fn addFolder(self: *Tree, nodes: *std.ArrayList(Node), n: u32, lo: usize, hi: usize, prefix: usize) !void {
+        const Folder = struct { name: []const u8, lo: u32, hi: u32 };
+        var folders: std.ArrayList(Folder) = .empty;
+        defer folders.deinit(gpa);
+        var files: std.ArrayList(u32) = .empty;
+        defer files.deinit(gpa);
+        var i = lo;
+        while (i < hi) {
+            const rest = self.pathOf(i)[prefix..];
+            const slash = std.mem.indexOfScalar(u8, rest, '/') orelse {
+                try files.append(gpa, @intCast(i));
+                i += 1;
+                continue;
+            };
+            // Sorted, so what's in it comes together
+            const folder = rest[0 .. slash + 1];
+            var j = i + 1;
+            while (j < hi and std.ascii.startsWithIgnoreCase(self.pathOf(j)[prefix..], folder)) j += 1;
+            try folders.append(gpa, .{ .name = rest[0..slash], .lo = @intCast(i), .hi = @intCast(j) });
+            i = j;
+        }
+        const depth = nodes.items[n].depth + 1;
+        const first: u32 = @intCast(nodes.items.len);
+        nodes.items[n].first = first;
+        nodes.items[n].count = @intCast(folders.items.len + files.items.len);
+        for (folders.items) |f| try nodes.append(gpa, .{ .name = f.name, .depth = depth, .folder = true, .under = f.lo, .files = f.hi - f.lo });
+        for (files.items) |at| try nodes.append(gpa, .{ .name = self.pathOf(at)[prefix..], .depth = depth, .folder = false, .under = at, .item = self.order[at] });
+        for (folders.items, 0..) |f, k| try self.addFolder(nodes, first + @as(u32, @intCast(k)), f.lo, f.hi, prefix + f.name.len + 1);
+    }
+
+    /// A folder's own path, without the last slash.
+    fn folderPath(self: *const Tree, n: u32) []const u8 {
+        const node = self.nodes[n];
+        if (!node.folder or n == 0) return "";
+        const path = self.pathOf(node.under);
+        const end = @intFromPtr(node.name.ptr) - @intFromPtr(path.ptr) + node.name.len;
+        return path[0..end];
+    }
+
+    /// The folder node at a path like `aa/StandaloneWindows64`, ignoring case.
+    fn findFolder(self: *const Tree, folder: []const u8) ?u32 {
+        if (self.nodes.len == 0) return null;
+        var n: u32 = 0;
+        var parts = std.mem.splitScalar(u8, folder, '/');
+        while (parts.next()) |part| {
+            const node = self.nodes[n];
+            n = for (node.first..node.first + node.count) |c| {
+                if (self.nodes[c].folder and std.ascii.eqlIgnoreCase(self.nodes[c].name, part)) break @intCast(c);
+            } else return null;
+        }
+        return if (n == 0) null else n;
+    }
+
+    fn lessThan(items: []const Item, a: u32, b: u32) bool {
+        return std.ascii.lessThanIgnoreCase(items[a].path, items[b].path);
+    }
+};
+
+/// What the game's asked for, as Requests has it, by every tail of each path, so a library's
+/// relative paths and names match the game's own.
+const Asked = struct {
+    arena: std.heap.ArenaAllocator = .init(gpa),
+    tails: std.StringHashMapUnmanaged(void) = .empty,
+    seq: u64 = std.math.maxInt(u64),
+    at: u64 = 0,
+
+    fn deinit(self: *Asked) void {
+        self.arena.deinit();
+    }
+
+    fn refresh(self: *Asked) void {
+        const now = core.timing.now();
+        if (self.at != 0 and now -| self.at < asked_every_ns) return;
+        self.at = now;
+        const entries = gpa.alloc(Resources.Entry, Resources.capacity) catch return;
+        defer gpa.free(entries);
+        const got = Resources.global.readSince(0, entries);
+        const newest = if (got.len > 0) got[got.len - 1].seq +% 1 else 0;
+        if (newest == self.seq) return;
+        self.seq = newest;
+        self.tails = .empty;
+        _ = self.arena.reset(.retain_capacity);
+        const a = self.arena.allocator();
+        for (got) |*e| for (e.idList()) |*id| self.add(a, id.text.message());
+    }
+
+    fn add(self: *Asked, a: std.mem.Allocator, text: []const u8) void {
+        if (text.len == 0) return;
+        const norm = a.alloc(u8, text.len) catch return;
+        for (norm, text) |*o, ch| o.* = if (ch == '\\') '/' else std.ascii.toLower(ch);
+        self.tails.put(a, norm, {}) catch return;
+        for (norm, 0..) |ch, i| if (ch == '/' and i + 1 < norm.len) self.tails.put(a, norm[i + 1 ..], {}) catch return;
+    }
+
+    fn has(self: *const Asked, item: *const Item) bool {
+        return self.hasText(item.path) or (item.name.len > 0 and self.hasText(item.name));
+    }
+
+    fn hasText(self: *const Asked, text: []const u8) bool {
+        var buf: [512]u8 = undefined;
+        if (text.len > buf.len) return false;
+        for (buf[0..text.len], text) |*o, ch| o.* = if (ch == '\\') '/' else std.ascii.toLower(ch);
+        return self.tails.contains(buf[0..text.len]);
+    }
+};
+
+test "files make folders, folders first, and folders are found by path" {
+    const t = std.testing;
+    const items = [_]Item{
+        .{ .path = "StreamingAssets/aa/b.bundle", .name = "", .kind = .bundle, .type = "", .size = 0, .container = true },
+        .{ .path = "resources.assets", .name = "", .kind = .file, .type = "", .size = 0, .container = true },
+        .{ .path = "StreamingAssets/aa/a.bundle", .name = "", .kind = .bundle, .type = "", .size = 0, .container = true },
+        .{ .path = "StreamingAssets/x.bundle", .name = "", .kind = .bundle, .type = "", .size = 0, .container = true },
+    };
+    var tree = try Tree.build(&items);
+    defer tree.deinit();
+    const root = tree.nodes[0];
+    try t.expectEqual(2, root.count);
+    try t.expectEqualStrings("StreamingAssets", tree.nodes[root.first].name);
+    try t.expectEqualStrings("resources.assets", tree.nodes[root.first + 1].name);
+    const sa = tree.nodes[root.first];
+    try t.expectEqual(3, sa.files);
+    try t.expectEqualStrings("aa", tree.nodes[sa.first].name);
+    const aa: u32 = sa.first;
+    try t.expectEqualStrings("StreamingAssets/aa", tree.folderPath(aa));
+    try t.expectEqual(aa, tree.findFolder("streamingassets/AA").?);
+    const a_bundle = tree.nodes[tree.nodes[aa].first];
+    try t.expectEqualStrings("a.bundle", a_bundle.name);
+    try t.expectEqual(2, a_bundle.item);
+}
+
+test "what the game asked for matches by any tail of its path" {
+    const t = std.testing;
+    var asked: Asked = .{};
+    defer asked.deinit();
+    asked.add(asked.arena.allocator(), "C:\\Games\\Example\\Example_Data\\StreamingAssets\\aa\\a.bundle");
+    asked.add(asked.arena.allocator(), "Hero");
+    const bundle: Item = .{ .path = "StreamingAssets/aa/a.bundle", .name = "", .kind = .bundle, .type = "", .size = 0, .container = true };
+    const other: Item = .{ .path = "StreamingAssets/aa/b.bundle", .name = "", .kind = .bundle, .type = "", .size = 0, .container = true };
+    const hero: Item = .{ .path = "a.bundle/123", .name = "hero", .kind = .asset, .type = "", .size = 0, .container = false };
+    try t.expect(asked.has(&bundle));
+    try t.expect(!asked.has(&other));
+    try t.expect(asked.has(&hero));
+}

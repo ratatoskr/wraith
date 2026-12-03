@@ -4,7 +4,11 @@
 
 namespace Wraith;
 
-error ResourceError { Failed = 1 }
+error ResourceError {
+    Failed = 1,
+    // No item by that path in the library
+    NotFound,
+}
 
 namespace Resources {
     // What's asked for.
@@ -88,6 +92,51 @@ namespace Resources {
         // Waits for the handler if it's running, unless called from inside it. Fine to call twice.
         void cancel();
     }
+
+    // A file in a library, like a bundle, or something inside one, like an asset.
+    struct Item {
+        // Unique in its library, and how the library's asked about it again. A file's is `/`-separated,
+        // like `StreamingAssets/aa/chars.bundle`, which makes its folders
+        string path;
+        // What it's called, like an asset's name. Empty shows the path's last part
+        string name;
+        Kind kind;
+        // Like `Texture2D`, or empty
+        string type;
+        // Bytes, or 0 if not known
+        u64 size;
+        // Has items inside, from `Library.listInside`
+        bool container;
+    }
+
+    struct LibraryInfo {
+        // Its tab in the explorer, like "Bundles". Defaults to the plugin's name
+        string title;
+        // What its files are, shown till they're listed. Can be empty
+        string help;
+    }
+
+    // What a plugin can find in the game, like its bundles and what's in them, for the Workbench's
+    // Resources explorer: `Resources.addLibrary`. Called on a worker, one call at a time, so a call
+    // can take its time. What it returns is copied before its next call.
+    trait Library {
+        // Asked once, as it's added
+        Resources.LibraryInfo describe();
+        // Every file it has, in any order
+        []Resources.Item!ResourceError listFiles();
+        // What's in an item that's a `container`
+        []Resources.Item!ResourceError listInside(string path);
+        // An item's bytes, at most `max`
+        blob!ResourceError read(string path, u64 max);
+    }
+
+    // A library in the explorer.
+    trait Listing {
+        // Its files changed, so the explorer lists them again
+        void changed();
+        // Fine to call twice.
+        void remove();
+    }
 }
 
 trait Resources {
@@ -97,4 +146,6 @@ trait Resources {
     []Resources.Request recent(Resources.Kinds kinds, u32 max);
     // Hears every request of those kinds from now. Till it's cancelled or the plugin goes.
     Resources.Watch!ResourceError addWatch(Resources.Kinds kinds, keep Resources.Handler handler);
+    // Puts what a plugin can find in the game in the Workbench's Resources explorer. Gone with the plugin.
+    Resources.Listing!ResourceError addLibrary(keep Resources.Library library);
 }
