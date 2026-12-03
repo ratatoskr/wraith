@@ -6,7 +6,7 @@
 [![Zig](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fratatoskr%2Fwraith%2Fmain%2Fbuild.zig.zon&search=minimum_zig_version%5Cs%2A%3D%5Cs%2A%22%28%5B%5E%22%2B%5D%2B%29&replace=%241&label=zig&color=f7a41d&logo=zig&logoColor=white)](https://github.com/ratatoskr/wraith/blob/main/build.zig.zon)
 [![Docs](https://img.shields.io/badge/docs-docs.wraith.io-blue)](https://docs.wraith.io)
 
-**More from the games you already own.** Photo mode, tweaks and mods for your single-player Windows games, in one overlay. Free and open source.
+**More from the games you already own.** A photo studio, tweaks and mods for your single-player Windows games, in one overlay. Free and open source.
 
 For makers, it's a framework that runs inside the game: an overlay, a workbench for digging into how the game works, and plugins in any of seven languages with the same API.
 
@@ -22,10 +22,10 @@ Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, find
 
 For players:
 
-- Photo mode: fly the camera, pose characters and take the shot without the overlay in it. Pause or slow the world and fly around the frozen moment, or speed it up for the grind.
+- Studio: fly the camera, pose characters and take the shot without the overlay in it. Pause or slow the world and fly around the frozen moment, or speed it up for the grind.
 - Tweaks: the changes people have found for a game, from a slider for one value to a whole new rule, in one window. Your own keys, and turning one off puts the game back.
 - Mods: whole new features with their own windows, menus and settings. Browse the Hub in game and install in one click. Signed, checked and updated together.
-- Engine support: official plugins for whole engines, starting with Unity and Unreal, bring photo mode and pausing to every game made with them, fetched when you hit Play.
+- Engine support: official plugins for whole engines, starting with Unity and Unreal, bring Studio and pausing to every game made with them, fetched when you hit Play.
 
 For makers:
 

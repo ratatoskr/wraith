@@ -32,7 +32,7 @@ const slots = host.slots;
 const C = Scene.components;
 const Entity = Scene.Entity;
 
-window: ui.Window = .{ .title = "Photo Mode###wraith.scene", .size = .{ 760, 520 } },
+window: ui.Window = .{ .title = "Studio###wraith.scene", .size = .{ 760, 520 } },
 split: ui.Split = .{ .ratio = 0.4, .min = 160 },
 /// Entities and bones, the last active
 selection: Selection = .{},
@@ -74,7 +74,7 @@ pub fn setup(self: *SceneWindow, registry: *Registry) !void {
         .name = "Undo steps",
         .help = "How many changes Undo can go back.",
         .group = Settings.group,
-        .section = "Photo Mode",
+        .section = "Studio",
         .kind = .{ .number = .{ .default = 100, .min = 1, .max = 10000, .step = 1 } },
     }, .{});
 }
@@ -158,7 +158,7 @@ const Frame = struct {
 pub fn draw(self: *SceneWindow) void {
     _ = self.arena.reset(.retain_capacity);
     const s = host.scene.scene orelse {
-        ui.textDisabled("Photo Mode isn't available.", .{});
+        ui.textDisabled("Studio isn't available.", .{});
         return;
     };
     s.undo.keep = self.keep();

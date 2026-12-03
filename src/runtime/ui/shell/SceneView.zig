@@ -84,8 +84,8 @@ clicked_buf: [128]u8 = undefined,
 pub fn setup(self: *SceneView, registry: *Registry) !void {
     self.registry = registry;
     // Posing's ids still, so what was set carries over
-    self.show = try registry.add(.{ .id = "wraith.posing.show", .name = "Draw skeletons of", .help = "While Photo Mode's open.", .group = Settings.group, .section = "Photo Mode", .heading = "Over the game", .kind = .{ .choice = .{ .default = show_options[0], .options = &show_options } } }, .{});
-    self.thickness = try registry.add(.{ .id = "wraith.posing.thickness", .name = "Line thickness", .group = Settings.group, .section = "Photo Mode", .heading = "Over the game", .kind = .{ .number = .{ .default = 1.5, .min = 0.5, .max = 5, .step = 0 } } }, .{});
+    self.show = try registry.add(.{ .id = "wraith.posing.show", .name = "Draw skeletons of", .help = "While Studio's open.", .group = Settings.group, .section = "Studio", .heading = "Over the game", .kind = .{ .choice = .{ .default = show_options[0], .options = &show_options } } }, .{});
+    self.thickness = try registry.add(.{ .id = "wraith.posing.thickness", .name = "Line thickness", .group = Settings.group, .section = "Studio", .heading = "Over the game", .kind = .{ .number = .{ .default = 1.5, .min = 0.5, .max = 5, .step = 0 } } }, .{});
     self.gizmo = try Gizmos.create();
 }
 

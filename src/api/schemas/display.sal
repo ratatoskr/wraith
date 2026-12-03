@@ -122,7 +122,7 @@ trait Display {
     Stats frameStats();
     // Newest frame times in ms, oldest first. Good till the thread's next call into Wraith. Any thread.
     []f32 times();
-    // Joins Photo Mode's clean shot, whose button shows once a plugin has. Every plugin's `clean`
+    // Joins Studio's clean shot, whose button shows once a plugin has. Every plugin's `clean`
     // runs, each hiding its own part. Told straight away if it's on. Gone with the plugin.
     Display.CleanShot!DisplayError addCleanShot(keep Display.Clean clean);
     // Whether clean shot's on. Any thread.

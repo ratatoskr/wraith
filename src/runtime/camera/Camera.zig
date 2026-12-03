@@ -18,7 +18,7 @@ const ui = @import("wraith_ui");
 const Registry = @import("../settings/Registry.zig");
 const Settings = @import("../Settings.zig");
 /// Where its settings and keys are, among Wraith's own.
-pub const section = "Photo Mode";
+pub const section = "Studio";
 const Overlay = @import("../ui/Overlay.zig");
 const host_keys = @import("../host/keybinds.zig");
 const rig = @import("rig.zig");
@@ -966,7 +966,7 @@ pub fn drawPanel(self: *Camera, on_screen: bool) void {
         ui.sameLine();
         ui.textDisabled("{s}", .{cam.levelKeyName(&buf)});
     }
-    ui.textDisabled("Its speed, smoothing and keys are in Settings, under Photo Mode.", .{});
+    ui.textDisabled("Its speed, smoothing and keys are in Settings, under Studio.", .{});
 }
 
 test {

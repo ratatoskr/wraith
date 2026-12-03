@@ -131,7 +131,7 @@ namespace ScenePart {
     }
 }
 
-// Part of the scene window (Photo Mode), like a button in `scene.toolbar`. Render thread.
+// Part of the scene window (Studio), like a button in `scene.toolbar`. Render thread.
 trait ScenePart {
     // Asked once, as it's added
     ScenePart.Info describe();

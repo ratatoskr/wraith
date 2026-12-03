@@ -1,4 +1,4 @@
-//! Clean shot: Photo Mode's button that hides the game's UI, through each plugin's own way of hiding
+//! Clean shot: Studio's button that hides the game's UI, through each plugin's own way of hiding
 //! its part. Set from any thread; plugins hear on the render thread, once per change.
 
 const std = @import("std");

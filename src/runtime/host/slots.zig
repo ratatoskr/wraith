@@ -65,9 +65,9 @@ const scene_kinds = [_][]const u8{ "name", "parent", "transform", "skeleton", "a
 pub const defs: std.EnumArray(Slot, Def) = .init(.{
     .workbench = .{ .id = "workbench", .title = "Workbench", .help = "A tab of its own in the Workbench, at the top. Its `id` is how Wraith remembers where it was moved. `Ui.addWorkbenchPanel` can put it at the bottom or left. `parent` puts it inside another, by `plugin/id`, like `wraith/debug`.", .trait = "Wraith.WorkbenchTab", .thread = .workbench, .presentations = &.{.tab}, .nests = true },
     .settings = .{ .id = "settings", .title = "Settings", .help = "On the plugin's own page in Settings, after its settings.", .trait = "Wraith.SettingsSection", .presentations = &.{ .foldout, .@"inline" } },
-    .scene_toolbar = .{ .id = "scene.toolbar", .title = "Photo Mode: toolbar", .help = "Buttons on Photo Mode's toolbar, like a clean shot.", .presentations = &.{.@"inline"} },
+    .scene_toolbar = .{ .id = "scene.toolbar", .title = "Studio: toolbar", .help = "Buttons on Studio's toolbar, like a clean shot.", .presentations = &.{.@"inline"} },
     .hub = .{ .id = "hub", .title = "Hub", .help = "Tiles on the overlay's bar, after Wraith's own, like one opening a window of the plugin's. A window's `icon` gives it one.", .trait = "Wraith.HubButton", .presentations = &.{.@"inline"} },
-    .scene_inspector = .{ .id = "scene.inspector", .title = "Photo Mode: inspector", .help = "Shown in Photo Mode for the picked entity, by the kind of component it has, like `camera`. The target's id is the entity's.", .presentations = &.{ .foldout, .@"inline" }, .kinds = true, .known_kinds = &scene_kinds },
+    .scene_inspector = .{ .id = "scene.inspector", .title = "Studio: inspector", .help = "Shown in Studio for the picked entity, by the kind of component it has, like `camera`. The target's id is the entity's.", .presentations = &.{ .foldout, .@"inline" }, .kinds = true, .known_kinds = &scene_kinds },
 });
 
 /// What a contribution is drawn for, like the picked node.

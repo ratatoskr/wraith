@@ -34,15 +34,15 @@ pub fn init(self: *SceneKeys, registry: *Registry) !void {
     errdefer self.deinit();
     for (std.enums.values(Action)) |action| {
         const key = self.keys.getPtr(action);
-        // Photo mode's and posing's keep their old ids, so bindings carry over
+        // Studio's and posing's keep their old ids, so bindings carry over
         const id, const label, const chord: tuft_input.Chord, const section, const heading, const consume = switch (action) {
-            .window => .{ "wraith.posing.window", "Open or close Photo Mode", .{ .key = .f7 }, "Photo Mode", "Window", true },
+            .window => .{ "wraith.posing.window", "Open or close Studio", .{ .key = .f7 }, "Studio", "Window", true },
             .undo => .{ "wraith.undo", "Undo", .{ .key = .z, .mods = .{ .ctrl = true } }, "Controls", "Editing", false },
             .redo => .{ "wraith.redo", "Redo", .{ .key = .y, .mods = .{ .ctrl = true } }, "Controls", "Editing", false },
-            .freeze => .{ "wraith.posing.freeze", "Freeze or unfreeze the character being posed", .{ .key = .f8 }, "Photo Mode", "Posing", true },
+            .freeze => .{ "wraith.posing.freeze", "Freeze or unfreeze the character being posed", .{ .key = .f8 }, "Studio", "Posing", true },
             // Only does anything while the scene window's focused, so the game keeps it otherwise
-            .focus => .{ "wraith.posing.focus", "Orbit the camera round the picked bone", .{ .key = .keypad_decimal }, "Photo Mode", "Posing", false },
-            .clean => .{ "wraith.clean_shot", "Hide or show the game's UI, for a clean shot", .{ .key = .f9 }, "Photo Mode", "Window", true },
+            .focus => .{ "wraith.posing.focus", "Orbit the camera round the picked bone", .{ .key = .keypad_decimal }, "Studio", "Posing", false },
+            .clean => .{ "wraith.clean_shot", "Hide or show the game's UI, for a clean shot", .{ .key = .f9 }, "Studio", "Window", true },
         };
         key.setting = try registry.add(.{ .id = id, .name = label, .group = Settings.group, .section = section, .heading = heading, .kind = .{ .key = .{ .default = .one(chord), .consume = consume } } }, .{ .key = .{ .ctx = key, .call = Key.fired } });
         self.added += 1;
