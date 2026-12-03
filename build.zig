@@ -22,6 +22,8 @@ pub const Plugin = struct {
     manifest: std.Build.LazyPath,
     /// Its own `.sal` files, installed beside it.
     schemas: ?std.Build.LazyPath,
+    /// They as JSON with their docs, for docs sites, installed as api.json.
+    api: ?std.Build.LazyPath = null,
     /// The first is -Dtarget's or the native one, so tests can use it.
     arches: []const Arch,
 
@@ -56,10 +58,12 @@ pub const Plugin = struct {
             for_arch.target = target;
             arch.* = create(b, .of(wraith), salamander, for_arch, depends);
         }
+        const schemas = options.schemas orelse findSchemas(options.root_source_file);
         return .{
             .name = options.name,
             .manifest = options.manifest orelse b.path("wraith.json"),
-            .schemas = options.schemas orelse findSchemas(options.root_source_file),
+            .schemas = schemas,
+            .api = apiJson(b, options.name, schemas, depends),
             .arches = arches,
         };
     }
@@ -107,6 +111,7 @@ pub const Plugin = struct {
             .name = options.name,
             .manifest = options.manifest orelse b.path("wraith.json"),
             .schemas = schemas,
+            .api = apiJson(b, options.name, schemas, depends),
             .arches = arches,
         };
     }
@@ -155,6 +160,7 @@ pub const Plugin = struct {
             .name = options.name,
             .manifest = options.manifest orelse b.path("wraith.json"),
             .schemas = schemas,
+            .api = apiJson(b, options.name, schemas, depends),
             .arches = arches,
         };
     }
@@ -279,6 +285,7 @@ pub const Plugin = struct {
             .install_subdir = "schemas",
             .include_extensions = &.{".sal"},
         }).step);
+        if (self.api) |json| b.getInstallStep().dependOn(&b.addInstallFile(json, "api.json").step);
         for (picturesOf(b)) |path| b.getInstallStep().dependOn(&b.addInstallFile(b.path(path), path).step);
     }
 
@@ -397,6 +404,34 @@ pub const Plugin = struct {
             return .{ .sdk = wraith.module("wraith_sdk"), .api_zig = wraith.module("wraith_api_zig"), .schemas = wraith.path("src/api/schemas") };
         }
     };
+
+    /// Its own schemas as JSON, read as its Zig module reads them, with its dependencies' and Wraith's. Null without any.
+    fn apiJson(b: *std.Build, name: []const u8, schemas: ?std.Build.LazyPath, depends: []const Salamander.ZigOptions.With) ?std.Build.LazyPath {
+        const dir = schemas orelse return null;
+        // On the host, since it only runs there
+        const wraith = b.dependencyFromBuildZig(wraith_build, .{ .target = b.graph.host });
+        const salamander = wraith.builder.dependency("salamander", .{ .target = b.graph.host });
+        const own: Salamander.ZigOptions.With = .{ .name = "wraith", .folder = wraith.path("src/api/schemas") };
+        const with = std.mem.concat(b.allocator, Salamander.ZigOptions.With, &.{ &.{own}, depends }) catch @panic("OOM");
+        const global_uses = b.allocator.alloc([]const u8, depends.len + 1) catch @panic("OOM");
+        const file_namespaces = b.allocator.alloc([]const u8, depends.len) catch @panic("OOM");
+        global_uses[0] = "Wraith";
+        for (depends, global_uses[1..], file_namespaces) |d, *u, *f| {
+            u.* = namespaceOf(b, d.name);
+            f.* = b.fmt("{s}/={s}", .{ d.name, u.* });
+        }
+        return Salamander.jsonFile(salamander, .{
+            .folder = dir,
+            .name = "api.json",
+            .uses = &.{"wraith"},
+            .global_uses = global_uses,
+            .namespace = namespaceOf(b, name),
+            .file_namespaces = file_namespaces,
+            .instances = &.{instance_tag},
+            .groups = &.{sig_group},
+            .with = with,
+        });
+    }
 
     /// Its id in PascalCase, the namespace its schemas are in.
     fn namespaceOf(b: *std.Build, id: []const u8) []const u8 {

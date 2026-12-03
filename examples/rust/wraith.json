@@ -1,5 +1,5 @@
 {
-  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "$schema": "https://wraith.io/schema/v1/wraith.json",
   "id": "example_rust",
   "kind": "plugin",
   "version": "0.1.0",

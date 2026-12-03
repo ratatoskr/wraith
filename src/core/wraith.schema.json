@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hub.wraith.io/schema/v1/wraith.json",
+  "$id": "https://wraith.io/schema/v1/wraith.json",
   "title": "Wraith package",
   "description": "wraith.json, at the top of a plugin or project zip.",
   "type": "object",

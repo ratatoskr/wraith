@@ -11,7 +11,7 @@ const pack = @import("pack.zig");
 
 const log = core.log.scoped(.wraith_cli);
 
-pub const default_hub = "https://hub.wraith.io";
+pub const default_hub = "https://wraith.io";
 
 pub const usage =
     \\  publish [<file.zip | folder>] [--notes <text>] [--review] [--token <token>] [--hub <url>]
@@ -23,7 +23,7 @@ pub const usage =
     \\                                       review, unless --review; otherwise it waits for a
     \\                                       reviewer. A version the hub has already is fine.
     \\                                       --notes: what's new. --hub, or WRAITH_HUB_URL: another
-    \\                                       hub than hub.wraith.io
+    \\                                       hub than wraith.io
 ;
 
 pub fn run(ctx: ops.Context, args: *cli.Args) !u8 {

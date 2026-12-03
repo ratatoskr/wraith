@@ -1,4 +1,4 @@
-//! A package's `wraith.json` manifest. Schema: https://hub.wraith.io/schema/v1/wraith.json.
+//! A package's `wraith.json` manifest. Schema: https://wraith.io/schema/v1/wraith.json.
 
 const std = @import("std");
 
@@ -6,7 +6,7 @@ const Arch = @import("arch.zig").Arch;
 
 pub const file_name = "wraith.json";
 /// What editors check it against, the hub's.
-pub const schema_url = "https://hub.wraith.io/schema/v1/wraith.json";
+pub const schema_url = "https://wraith.io/schema/v1/wraith.json";
 
 /// A game a package is for. Any of its ids or exes will do.
 pub const Game = struct {

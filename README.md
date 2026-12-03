@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/github/license/ratatoskr/wraith)](https://github.com/ratatoskr/wraith/blob/main/LICENSE)
 [![Version](https://img.shields.io/github/v/tag/ratatoskr/wraith?label=version)](https://github.com/ratatoskr/wraith/tags)
 [![Zig](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fratatoskr%2Fwraith%2Fmain%2Fbuild.zig.zon&search=minimum_zig_version%5Cs%2A%3D%5Cs%2A%22%28%5B%5E%22%2B%5D%2B%29&replace=%241&label=zig&color=f7a41d&logo=zig&logoColor=white)](https://github.com/ratatoskr/wraith/blob/main/build.zig.zon)
-[![Docs](https://img.shields.io/badge/docs-docs.wraith.io-blue)](https://docs.wraith.io)
+[![Docs](https://img.shields.io/badge/docs-wraith.io%2Fdocs-blue)](https://wraith.io/docs)
 
 **More from the games you already own.** A photo studio, tweaks and mods for your single-player Windows games, in one overlay. Free and open source.
 
@@ -16,7 +16,7 @@ For offline and single-player games. Using it online can get you banned.
 
 ## Want to download?
 
-Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, finds your games, and installs mods from the [Hub](https://hub.wraith.io). New to it? [Start here](https://docs.wraith.io/play/).
+Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, finds your games, and installs mods from the [Hub](https://wraith.io). New to it? [Start here](https://wraith.io/docs/play/).
 
 ## Features
 
@@ -61,6 +61,6 @@ Want to help? See [CONTRIBUTING.md](https://github.com/ratatoskr/.github/blob/ma
 
 Copyright (c) 2026 Asgard. Wraith is under the GNU Affero General Public License v3.0, see [LICENSE](LICENSE). Plugins and scripts built on Wraith are works based on it, so if you share one, it's under the AGPL too.
 
-Want to build something closed-source or commercial on Wraith? Ask about a commercial license at https://docs.wraith.io/commercial.
+Want to build something closed-source or commercial on Wraith? Ask about a commercial license at https://wraith.io/docs/about/commercial/.
 
 Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
