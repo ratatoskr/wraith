@@ -75,6 +75,7 @@ const GameSpeed = @import("../GameSpeed.zig");
 const Managed = @import("../../Managed.zig");
 const plugin_panels = @import("../../host/workbench_panels.zig");
 const world_area = @import("../../host/world_area.zig");
+const resources_area = @import("../../host/resources_area.zig");
 const slots = @import("../../host/slots.zig");
 
 const AppWindow = tuft_imgui.AppWindow;
@@ -428,7 +429,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
         .scripts = .init(.{ .ratio = 0.75 }, .{ .of("Console", &p.console), .of("Sessions", &p.sessions) }),
     };
     errdefer self.removeOwnTabs();
-    inline for (comptime std.enums.values(Own)) |o| if (o != .csharp and o != .objects) try self.addOwnTab(o);
+    inline for (comptime std.enums.values(Own)) |o| if (comptime !addedLater(o)) try self.addOwnTab(o);
     try Documents.addKinds(self);
     self.tabs.sync();
     if (options.project) |project| {
@@ -610,7 +611,7 @@ fn takeFocusRequest(self: *Workbench) void {
         .id = if (r & (@as(u64, 1) << 32) != 0) @truncate(r) else null,
     };
     if (target.tag == .csharp) self.addOwnTab(.csharp) catch {};
-    if (target.tag == .objects) self.addOwnTab(.objects) catch {};
+    inline for (.{ .objects, .explorer, .requests }) |o| if (target.tag == o) self.addOwnTab(o) catch {};
     self.select(target.tag);
     const w = self.windowOf(target) orelse return;
     w.focus();
@@ -951,11 +952,20 @@ fn drawStatusBar(self: *Workbench) void {
     self.project_menu.ce.status(&bar);
 }
 
-/// Adds C# to Classes once there's C#, and Objects to World once a plugin has a world, and shows the
-/// classes plugins asked for.
+/// Tabs only added once there's something for them: C#, or a plugin's world or resources.
+pub fn addedLater(o: Own) bool {
+    return switch (o) {
+        .csharp, .objects, .explorer, .requests => true,
+        else => false,
+    };
+}
+
+/// Adds the `addedLater` tabs once there's something for them, and shows the classes plugins asked for.
 fn pollPluginPanels(self: *Workbench) void {
     if (Managed.global.running()) self.addOwnTab(.csharp) catch {};
     if (self.own.get(.objects) == null and world_area.any()) self.addOwnTab(.objects) catch {};
+    if (self.own.get(.explorer) == null and resources_area.anyLibrary()) self.addOwnTab(.explorer) catch {};
+    if (self.own.get(.requests) == null and resources_area.anyFeed()) self.addOwnTab(.requests) catch {};
     var buf: [256]u8 = undefined;
     if (plugin_panels.takeClass(&buf)) |name| {
         self.panels.classes.show(name);

@@ -20,6 +20,9 @@ pub const Outcome = enum(u8) { asked, loaded, missing };
 
 pub const Kinds = std.EnumSet(Kind);
 
+/// What the Workbench can show it as, as its plugin says.
+pub const Previews = @import("wraith_api").wraith.Resources.Previews;
+
 pub const Id = struct {
     form: Form = .path,
     value: u64 = 0,
@@ -52,6 +55,7 @@ pub const Entry = struct {
     ids: [max_ids]Id = @splat(.{}),
     id_count: u8 = 0,
     type: Message(64) = .{},
+    previews: Previews = .{},
     /// The plugin that reported it.
     source: Message(32) = .{},
 
@@ -60,7 +64,7 @@ pub const Entry = struct {
     }
 
     fn sameAs(a: *const Entry, b: *const Entry) bool {
-        if (a.kind != b.kind or a.outcome != b.outcome or a.thread != b.thread or a.id_count != b.id_count) return false;
+        if (a.kind != b.kind or a.outcome != b.outcome or a.thread != b.thread or a.id_count != b.id_count or a.previews != b.previews) return false;
         if (!std.mem.eql(u8, a.type.message(), b.type.message()) or !std.mem.eql(u8, a.source.message(), b.source.message())) return false;
         for (a.idList(), b.idList()) |*x, *y| if (!x.eql(y)) return false;
         return true;

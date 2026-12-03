@@ -124,7 +124,7 @@ test "default layout" {
     try testing.expect(tuft_imgui.dock.inFront(wb.tabTitle(.addresses)));
     try testing.expect(wb.document_dock != 0);
     // Open from the start, or what they're inside is
-    inline for (comptime std.enums.values(Workbench.Own)) |o| if (o != .csharp and o != .objects) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
+    inline for (comptime std.enums.values(Workbench.Own)) |o| if (comptime !Workbench.addedLater(o)) try testing.expect(wb.windowOf(.{ .tag = @field(Workbench.Tag, @tagName(o)) }).?.open);
     const search_spot = tuft_imgui.dock.of(wb.tabTitle(.search)).?;
     const names_spot = tuft_imgui.dock.of(wb.tabTitle(.names)).?;
     try testing.expect(search_spot != names_spot);
@@ -146,6 +146,8 @@ test "default layout" {
     // Most games have no C#, so there's no C# in Classes
     try testing.expectEqual(null, wb.own.get(.csharp));
     try testing.expectEqual(null, wb.own.get(.objects));
+    try testing.expectEqual(null, wb.own.get(.explorer));
+    try testing.expectEqual(null, wb.own.get(.requests));
     // Nothing's in Classes or World yet, so they aren't shown
     try testing.expect(!tabLabelled(wb, "Classes").?.was_open);
     try testing.expect(!tabLabelled(wb, "World").?.was_open);
@@ -510,6 +512,61 @@ test "a plugin's world brings in Objects, which watches it while it's shown" {
     wb.focus(.objects, null);
     frames.run(wb, 3);
     try testing.expect(view.watched());
+}
+
+test "a plugin's feed brings in Requests, and its library Explorer" {
+    const sdk = @import("wraith_sdk");
+    const W = @import("wraith_api").wraith;
+    const sal = @import("wraith_api").salamander;
+    const Loaded = @import("../../PluginLoader.zig").Loaded;
+    const wraith = @import("../../host/wraith.zig");
+    const L = W.Resources.Library;
+    var frames = try Frames.init();
+    defer frames.deinit();
+    const wb = try Workbench.create(testing.allocator, .{});
+    defer wb.destroy();
+    frames.run(wb, 3);
+    try testing.expectEqual(null, wb.own.get(.requests));
+
+    var game: Loaded = undefined;
+    game.initForTest(testing.allocator, "unity");
+    defer {
+        game.deinitForTest();
+        wraith.forget(&game);
+    }
+    sdk.Owner.attach(game.root());
+    _ = try sdk.wraith.root().?.resources().addFeed();
+    sdk.Owner.detach();
+    frames.run(wb, 3);
+    try testing.expect(wb.own.get(.requests) != null);
+    try testing.expectEqual(null, wb.own.get(.explorer));
+
+    const Empty = struct {
+        pub fn describe(_: *@This()) W.Resources.LibraryInfo {
+            return .{ .title = "Empty", .help = "" };
+        }
+        pub fn listFiles(_: *@This()) sal.Plain(L, "listFiles") {
+            return &.{};
+        }
+        pub fn listInside(_: *@This(), _: []const u8) sal.Plain(L, "listInside") {
+            return error.NotFound;
+        }
+        pub fn read(_: *@This(), _: []const u8, _: u64) sal.Plain(L, "read") {
+            return error.NotFound;
+        }
+        pub fn texture(_: *@This(), _: []const u8) sal.Plain(L, "texture") {
+            return error.NotFound;
+        }
+        pub fn pathOf(_: *@This(), _: W.Resources.Id) sal.Plain(L, "pathOf") {
+            return error.NotFound;
+        }
+    };
+    var empty: Empty = .{};
+    sdk.Owner.attach(game.root());
+    _ = try sdk.wraith.root().?.resources().addLibrary(.init(&empty, sal.implement(L, Empty)));
+    sdk.Owner.detach();
+    frames.run(wb, 3);
+    try testing.expect(wb.own.get(.explorer) != null);
 }
 
 test "its OS window's close button hides it, leaving its tabs open for next time" {

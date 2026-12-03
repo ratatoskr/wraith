@@ -10,7 +10,6 @@ const ui = @import("wraith_ui");
 
 const Resources = @import("../../../Resources.zig");
 const Workbench = @import("../Workbench.zig");
-const TextureViewer = @import("../documents/TextureViewer.zig");
 const Clip = @import("wraith_ui").Clip;
 const Entry = Resources.Entry;
 const Kind = Resources.Kind;
@@ -112,7 +111,7 @@ fn textureEntry(self: *const ResourcesPanel, count: usize) ?*const Entry {
         const e = self.at(i);
         if (self.picked.contains(e.seq)) break e;
     } else return null;
-    if (e.kind != .asset or e.id_count == 0 or !TextureViewer.mayShow(e.type.message())) return null;
+    if (e.id_count == 0 or !e.previews.texture) return null;
     return e;
 }
 

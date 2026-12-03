@@ -83,19 +83,6 @@ fn read(self: *TextureViewer) void {
         textures.Load.start(self.library, self.path, self.mip) catch null;
 }
 
-/// Types of the game's that may be textures, or that don't say.
-pub fn mayShow(type_: []const u8) bool {
-    return type_.len == 0 or std.mem.eql(u8, type_, "Object") or shows(type_);
-}
-
-/// Types that are textures or show one, like Unity's sprites, UI images and materials.
-pub fn shows(type_: []const u8) bool {
-    if (std.mem.indexOf(u8, type_, "Texture") != null) return true;
-    const short = type_[if (std.mem.lastIndexOfScalar(u8, type_, '.')) |dot| dot + 1 else 0..];
-    for ([_][]const u8{ "Sprite", "Image", "RawImage", "Material" }) |name| if (std.mem.eql(u8, short, name)) return true;
-    return false;
-}
-
 test "crops follow mips and stay inside" {
     var info = std.mem.zeroes(@TypeOf(@as(textures.Load, undefined).info));
     try std.testing.expectEqual(null, cropAt(info, 0, 64, 64));
@@ -107,7 +94,6 @@ test "crops follow mips and stay inside" {
     // Halved, it keeps every texel it touches
     try std.testing.expectEqual([4]u32{ 5, 10, 7, 4 }, cropAt(info, 1, 32, 32).?);
     try std.testing.expectEqual([4]u32{ 10, 20, 4, 8 }, cropAt(info, 0, 14, 64).?);
-    try std.testing.expect(shows("UnityEngine.UI.Image") and shows("Sprite") and shows("Texture2D") and !shows("GameObject"));
 }
 
 pub fn draw(self: *TextureViewer) void {

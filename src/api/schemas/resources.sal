@@ -53,6 +53,12 @@ namespace Resources {
         u64 value;
     }
 
+    // What the Workbench can show something as beyond its bytes, as its plugin says
+    bitfield Previews : u8 {
+        // A texture, from its library's `texture`
+        bool texture;
+    }
+
     enum Outcome : u8 {
         // Not known yet, like an async load that's still going
         asked,
@@ -67,6 +73,8 @@ namespace Resources {
         // What it's loaded as, like `Texture2D`, or empty
         string type;
         Outcome outcome;
+        // What it can be shown as, through the item its library's `pathOf` gives
+        Resources.Previews previews;
         // The plugin that reported it. Filled in by Wraith
         string source;
         // The thread that asked. Filled in by Wraith
@@ -105,8 +113,10 @@ namespace Resources {
         string type;
         // Bytes, or 0 if not known
         u64 size;
-        // Has items inside, from `Library.listInside`
+        // Has items inside, from `Library.listInside`, which can be containers too
         bool container;
+        // What it can be shown as
+        Resources.Previews previews;
     }
 
     // A texture on the GPU, for the Workbench's texture viewer.

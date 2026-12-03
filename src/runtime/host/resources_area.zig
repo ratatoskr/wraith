@@ -64,6 +64,7 @@ fn entryOf(request: W.Resources.Request, source: []const u8) Resources.Entry {
         .kind = kindOf(request.kind),
         .outcome = outcomeOf(request.outcome),
         .thread = @truncate(std.Thread.getCurrentId()),
+        .previews = request.previews,
     };
     const n = @min(request.ids.len, Resources.max_ids);
     for (request.ids[0..n], e.ids[0..n]) |id, *out| out.* = .init(formOf(id.form), id.scope, id.text, id.value);
@@ -87,6 +88,7 @@ fn requestOf(e: *const Resources.Entry, ids: *IdBuf) W.Resources.Request {
         .outcome = switch (e.outcome) {
             inline else => |t| @field(W.Resources.Outcome, @tagName(t)),
         },
+        .previews = e.previews,
         .source = e.source.message(),
         .thread = e.thread,
         .time_ms = e.time_ns / std.time.ns_per_ms,
@@ -243,6 +245,28 @@ pub const Library = struct {
 var libraries: host.Owned(Library) = .{};
 var next_library: Atomic(u64) = .init(1);
 
+/// A plugin reports what the game asks for, so Requests is worth showing.
+pub fn anyFeed() bool {
+    var found = false;
+    feeds.visitAll(&found, struct {
+        fn f(got: *bool, feed: *Feed) void {
+            if (!feed.removed.load(.acquire)) got.* = true;
+        }
+    }.f);
+    return found;
+}
+
+/// A plugin's added a library, so Explorer is worth showing.
+pub fn anyLibrary() bool {
+    var found = false;
+    libraries.visitAll(&found, struct {
+        fn f(got: *bool, l: *Library) void {
+            if (l.going()) got.* = true;
+        }
+    }.f);
+    return found;
+}
+
 /// A library as the explorer sees it.
 pub const Shelf = struct {
     id: u64,
@@ -263,6 +287,7 @@ pub const Item = struct {
     type: []const u8,
     size: u64,
     container: bool,
+    previews: Resources.Previews = .{},
 };
 
 /// Every library going now, copied into `a`.
@@ -309,6 +334,7 @@ pub fn listItems(a: std.mem.Allocator, id: u64, inside: ?[]const u8) ![]Item {
         .type = try a.dupe(u8, it.type),
         .size = it.size,
         .container = it.container,
+        .previews = it.previews,
     };
     return out;
 }
@@ -556,7 +582,7 @@ const library_tests = struct {
 
         pub fn listInside(_: *Bundles, path: []const u8) sal.Plain(L, "listInside") {
             if (!std.mem.eql(u8, path, "StreamingAssets/aa/chars.bundle")) return error.NotFound;
-            return &.{.{ .path = "StreamingAssets/aa/chars.bundle/7", .name = "Hero", .kind = .asset, .type = "Texture2D", .size = 64 }};
+            return &.{.{ .path = "StreamingAssets/aa/chars.bundle/7", .name = "Hero", .kind = .asset, .type = "Texture2D", .size = 64, .previews = .{ .texture = true } }};
         }
 
         pub fn read(_: *Bundles, _: []const u8, _: u64) sal.Plain(L, "read") {
@@ -602,6 +628,7 @@ const library_tests = struct {
         const inside = try listItems(a, id, files[0].path);
         try testing.expectEqualStrings("Hero", inside[0].name);
         try testing.expectEqualStrings("Texture2D", inside[0].type);
+        try testing.expect(inside[0].previews.texture and !files[0].previews.texture);
         try testing.expectError(error.NotFound, listItems(a, id, "nowhere"));
         try testing.expectEqualStrings("Unity", try readItem(a, id, files[0].path, 5));
         try testing.expectEqual(32, (try textureOf(id, inside[0].path)).height);

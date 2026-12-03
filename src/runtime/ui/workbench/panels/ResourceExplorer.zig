@@ -12,7 +12,6 @@ const imgui = @import("../../imgui.zig").c;
 
 const Jobs = @import("../../../Jobs.zig");
 const Workbench = @import("../Workbench.zig");
-const TextureViewer = @import("../documents/TextureViewer.zig");
 const Resources = @import("../../../Resources.zig");
 const area = @import("../../../host/resources_area.zig");
 
@@ -26,6 +25,8 @@ const shelves_busy_ns = std.time.ns_per_s / 4;
 const asked_every_ns = 2 * std.time.ns_per_s;
 /// Bytes shown
 const preview_len = 512;
+/// How deep containers inside open
+const max_nesting = 4;
 /// What says it's working
 const working_color: ui.Color = .{ 1, 0.75, 0.3, 1 };
 
@@ -54,14 +55,25 @@ find: [128:0]u8 = @splat(0),
 only_opened: bool = false,
 asked: Asked = .{},
 
-/// Into the files, and into what's inside it.
+/// Into the files, and what's inside it by path, since rows move as containers open.
 picked: ?u32 = null,
-picked_inside: ?u32 = null,
+picked_inside: std.ArrayList(u8) = .empty,
+/// Containers inside that are open, each with what's in it.
+nests: std.ArrayList(*Nest) = .empty,
 /// Double-clicked this frame, for their menus.
 file_activated: bool = false,
 inside_activated: bool = false,
-/// Into what's inside, the ones shown.
-shown: std.ArrayList(u32) = .empty,
+/// What's inside, as shown, opened containers' items under them. Remade each frame.
+shown: std.ArrayList(Row) = .empty,
+
+const Nest = struct { path: []u8, job: Job = .{} };
+
+const Row = struct {
+    item: ?*const Item,
+    depth: u8,
+    /// For a row with no item: what its container's doing
+    note: enum { none, looking, nothing, failed } = .none,
+};
 
 pub fn deinit(self: *ResourceExplorer) void {
     self.files.deinit();
@@ -71,6 +83,9 @@ pub fn deinit(self: *ResourceExplorer) void {
     self.open.deinit(gpa);
     self.rows.deinit(gpa);
     self.shown.deinit(gpa);
+    self.closeNests();
+    self.nests.deinit(gpa);
+    self.picked_inside.deinit(gpa);
     self.asked.deinit();
     self.shelves_arena.deinit();
 }
@@ -145,9 +160,43 @@ fn show(self: *ResourceExplorer, shelf: area.Shelf) void {
 
 fn unpick(self: *ResourceExplorer) void {
     self.picked = null;
-    self.picked_inside = null;
+    self.picked_inside.clearRetainingCapacity();
+    self.closeNests();
     self.inside.forget();
     self.bytes.forget();
+}
+
+fn closeNests(self: *ResourceExplorer) void {
+    for (self.nests.items) |n| freeNest(n);
+    self.nests.clearRetainingCapacity();
+}
+
+fn freeNest(n: *Nest) void {
+    n.job.deinit();
+    gpa.free(n.path);
+    gpa.destroy(n);
+}
+
+fn nestOf(self: *const ResourceExplorer, path: []const u8) ?*Nest {
+    for (self.nests.items) |n| if (std.mem.eql(u8, n.path, path)) return n;
+    return null;
+}
+
+/// Opens a container inside, asking what's in it, or closes it.
+fn setNest(self: *ResourceExplorer, path: []const u8, open: bool) void {
+    if (self.nestOf(path)) |n| {
+        if (open) return;
+        for (self.nests.items, 0..) |m, i| if (m == n) {
+            _ = self.nests.swapRemove(i);
+            break;
+        };
+        return freeNest(n);
+    }
+    if (!open) return;
+    const n = gpa.create(Nest) catch return;
+    n.* = .{ .path = gpa.dupe(u8, path) catch return gpa.destroy(n) };
+    self.nests.append(gpa, n) catch return freeNest(n);
+    n.job.want(.{ .what = .inside, .library = self.library, .path = path });
 }
 
 /// The newest files, kept in their folders with the same ones open.
@@ -228,8 +277,7 @@ fn drawFiles(self: *ResourceExplorer, shelf: area.Shelf) void {
 
 /// What the bytes were asked of: the item picked inside, else the file.
 fn bytesKind(self: *const ResourceExplorer) ?Resources.Kind {
-    const inside = self.inside.items();
-    if (self.picked_inside) |i| if (i < inside.len) return inside[i].kind;
+    if (self.pickedInside()) |it| return it.kind;
     const p = self.picked orelse return null;
     return self.tree.items[p].kind;
 }
@@ -310,7 +358,7 @@ fn fileCommands(self: *ResourceExplorer) void {
 
 /// Preview, for an item that's a texture. A double-click or Enter does it too.
 fn previewItem(self: *ResourceExplorer, menu: *ui.Commands, item: ?*const Item) void {
-    const texture = if (item) |it| self.wb != null and looksLikeTexture(it) else false;
+    const texture = if (item) |it| self.wb != null and it.previews.texture else false;
     if (menu.item(.{ .label = "Preview", .default = true, .enabled = texture, .tooltip = "Copies it from the GPU into a viewer" })) {
         const it = item.?;
         self.wb.?.openTexture(self.library, it.path, it.name, it.type);
@@ -384,11 +432,12 @@ fn drawInside(self: *ResourceExplorer) void {
         if (self.inside.failed()) |err| return ui.textDisabled("Couldn't look inside: {t}", .{err});
         return ui.textDisabled("{s}", .{if (self.inside.busy()) "Looking inside..." else "Nothing inside."});
     }
+    for (self.nests.items) |n| _ = n.job.poll();
     ui.setNextItemWidth(260);
     _ = ui.inputTextHint("##find", "Find by name, path or type", &self.find);
     ui.sameLine();
     ui.textDisabled("{d} inside", .{items.len});
-    const text = trimmed(&self.find);
+    self.layOutInside(items);
     const table = ui.table("inside", 4, .{
         .borders = true,
         .row_background = true,
@@ -400,57 +449,102 @@ fn drawInside(self: *ResourceExplorer) void {
     ui.tableColumnWith("Size", .{ .fixed = true });
     ui.tableColumnWith("Path", .{ .stretch = true });
     ui.tableHeaders();
-    self.shown.clearRetainingCapacity();
-    for (items, 0..) |*it, n| {
-        if (text.len > 0 and !matches(it, text)) continue;
-        if (self.only_opened and !self.asked.has(it)) continue;
-        self.shown.append(gpa, @intCast(n)) catch break;
-    }
+    const indent = ui.raw("ImGui_GetStyle")().*.IndentSpacing;
     var rows = ui.clip(self.shown.items.len);
-    while (rows.next()) |row| {
-        const n = self.shown.items[row];
-        const it = &items[n];
+    while (rows.next()) |r| {
+        const row = self.shown.items[r];
         ui.tableNextRow();
         _ = ui.tableNextColumn();
-        const picked = self.picked_inside == n;
-        const name = if (it.name.len > 0) it.name else std.fs.path.basenamePosix(it.path);
-        if (ui.selectableWith(ui.format("{s}###i{d}", .{ name, n }), picked, .{ .span_columns = true }) and !picked) self.pickInside(n, it);
-        if (ui.isItemClicked(.right) and !picked) self.pickInside(n, it);
-        if (ui.isItemDoubleClicked()) self.inside_activated = true;
-        _ = ui.tableNextColumn();
-        if (it.type.len > 0) ui.text("{s}", .{it.type}) else ui.textDisabled("{s}", .{@tagName(it.kind)});
-        _ = ui.tableNextColumn();
-        if (it.size > 0) ui.text("{f}", .{Size{ .bytes = it.size }}) else ui.textDisabled("-", .{});
-        _ = ui.tableNextColumn();
-        ui.textDisabled("{s}", .{it.path});
+        ui.raw("ImGui_SetCursorPosX")(ui.raw("ImGui_GetCursorPosX")() + indent * @as(f32, @floatFromInt(row.depth)));
+        const it = row.item orelse {
+            ui.textDisabled("{s}", .{switch (row.note) {
+                .looking => "Looking inside...",
+                .failed => "Couldn't look inside",
+                else => "Nothing inside",
+            }});
+            continue;
+        };
+        self.drawInsideRow(it, r);
     }
     table.end();
-    self.insideCommands(items);
+    self.insideCommands();
 }
 
-fn pickInside(self: *ResourceExplorer, n: u32, it: *const Item) void {
-    self.picked_inside = n;
+/// One item inside: an arrow to open it if it's a container, then its type, size and path.
+fn drawInsideRow(self: *ResourceExplorer, it: *const Item, r: usize) void {
+    const picked = std.mem.eql(u8, self.picked_inside.items, it.path);
+    const open = it.container and self.nestOf(it.path) != null;
+    var flags: c_int = imgui.ImGuiTreeNodeFlags_SpanAllColumns | imgui.ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    flags |= if (it.container) imgui.ImGuiTreeNodeFlags_OpenOnArrow else imgui.ImGuiTreeNodeFlags_Leaf;
+    if (picked) flags |= imgui.ImGuiTreeNodeFlags_Selected;
+    if (it.container) ui.raw("ImGui_SetNextItemOpen")(open, imgui.ImGuiCond_Always);
+    const name = if (it.name.len > 0) it.name else std.fs.path.basenamePosix(it.path);
+    _ = ui.raw("ImGui_TreeNodeEx")(ui.format("{s}###i{d}", .{ name, r }), flags);
+    const toggled = ui.raw("ImGui_IsItemToggledOpen")();
+    if (toggled) self.setNest(it.path, !open);
+    if (!toggled and !picked and (ui.isItemClicked(.left) or ui.isItemClicked(.right))) self.pickInside(it);
+    if (ui.isItemDoubleClicked()) self.inside_activated = true;
+    _ = ui.tableNextColumn();
+    if (it.type.len > 0) ui.text("{s}", .{it.type}) else ui.textDisabled("{s}", .{@tagName(it.kind)});
+    _ = ui.tableNextColumn();
+    if (it.size > 0) ui.text("{f}", .{Size{ .bytes = it.size }}) else ui.textDisabled("-", .{});
+    _ = ui.tableNextColumn();
+    ui.textDisabled("{s}", .{it.path});
+}
+
+/// The rows: the items that match, and under each open container what's in it.
+fn layOutInside(self: *ResourceExplorer, items: []const Item) void {
+    self.shown.clearRetainingCapacity();
+    const text = trimmed(&self.find);
+    for (items) |*it| {
+        if (text.len > 0 and !matches(it, text)) continue;
+        if (self.only_opened and !self.asked.has(it)) continue;
+        self.addRow(it, 0);
+    }
+}
+
+fn addRow(self: *ResourceExplorer, it: *const Item, depth: u8) void {
+    self.shown.append(gpa, .{ .item = it, .depth = depth }) catch return;
+    if (!it.container) return;
+    const n = self.nestOf(it.path) orelse return;
+    const under = depth + 1;
+    if (under > max_nesting) return;
+    const children = n.job.items();
+    if (children.len == 0) {
+        const note: @FieldType(Row, "note") = if (n.job.busy()) .looking else if (n.job.failed() != null) .failed else .nothing;
+        self.shown.append(gpa, .{ .item = null, .depth = under, .note = note }) catch {};
+        return;
+    }
+    for (children) |*child| self.addRow(child, under);
+}
+
+/// The item picked inside, from the rows laid out this frame.
+fn pickedInside(self: *const ResourceExplorer) ?*const Item {
+    if (self.picked_inside.items.len == 0) return null;
+    for (self.shown.items) |row| if (row.item) |it| if (std.mem.eql(u8, it.path, self.picked_inside.items)) return it;
+    return null;
+}
+
+fn pickInside(self: *ResourceExplorer, it: *const Item) void {
+    self.picked_inside.clearRetainingCapacity();
+    self.picked_inside.appendSlice(gpa, it.path) catch return;
     self.bytes.want(.{ .what = .bytes, .library = self.library, .path = it.path });
 }
 
-fn insideCommands(self: *ResourceExplorer, items: []const Item) void {
+fn insideCommands(self: *ResourceExplorer) void {
     var menu = ui.commands("inside", .{ .activated = self.inside_activated });
     defer menu.end();
     self.inside_activated = false;
-    self.previewItem(&menu, if (self.picked_inside) |n| (if (n < items.len) &items[n] else null) else null);
-    if (menu.item(.{ .label = "Copy path", .chord = ui.copy_chord, .enabled = self.picked_inside != null, .tooltip = "The picked one's path in its library" })) {
+    const picked = self.pickedInside();
+    self.previewItem(&menu, picked);
+    if (menu.item(.{ .label = "Copy path", .chord = ui.copy_chord, .enabled = picked != null, .tooltip = "The picked one's path in its library" })) {
         var clip: Clip = .{};
-        clip.line("{s}", .{items[self.picked_inside.?].path});
+        clip.line("{s}", .{picked.?.path});
         clip.copy();
     }
     if (menu.item(.{ .label = "Copy every one shown", .tooltip = "Tab-separated: name, type, size and path" })) {
-        const text = trimmed(&self.find);
         var clip: Clip = .{};
-        for (items) |*it| {
-            if (text.len > 0 and !matches(it, text)) continue;
-            if (self.only_opened and !self.asked.has(it)) continue;
-            clip.line("{s}\t{s}\t{d}\t{s}", .{ it.name, it.type, it.size, it.path });
-        }
+        for (self.shown.items) |row| if (row.item) |it| clip.line("{s}\t{s}\t{d}\t{s}", .{ it.name, it.type, it.size, it.path });
         clip.copy();
     }
 }
@@ -485,11 +579,6 @@ fn drawHex(bytes: []const u8) void {
         for (row) |b| w.writeByte(if (b >= 0x20 and b < 0x7F) b else '.') catch {};
         ui.text("{x:0>4}  {s}", .{ at, w.buffered() });
     }
-}
-
-/// Its library names it a texture, like Unity's `Texture2D`.
-fn looksLikeTexture(item: *const Item) bool {
-    return TextureViewer.shows(item.type);
 }
 
 fn matches(item: *const Item, text: []const u8) bool {
