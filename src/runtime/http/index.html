@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wraith</title>
+<style>
+  :root { color-scheme: dark; --bg: #16171b; --panel: #1f2026; --line: #2e3038; --text: #d9dbe2; --dim: #8b8f9c; --accent: #8fb3ff; --bad: #ff8f8f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+  header { display: flex; align-items: baseline; gap: 12px; }
+  h1 { font-size: 18px; margin: 0; }
+  #game { color: var(--dim); }
+  textarea, pre { width: 100%; margin: 0; font: 13px/1.5 ui-monospace, Consolas, monospace; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+  textarea { min-height: 200px; resize: vertical; tab-size: 2; }
+  pre { min-height: 80px; white-space: pre-wrap; word-break: break-word; }
+  pre.bad { color: var(--bad); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  button { background: var(--accent); color: #10131a; border: 0; border-radius: 6px; padding: 6px 16px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 140px; }
+  .dim { color: var(--dim); font-size: 12px; }
+  details summary { cursor: pointer; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Wraith</h1><span id="game">…</span></header>
+  <textarea id="code" spellcheck="false">return { title: "Hello from the game", now: new Date().toISOString() }</textarea>
+  <div class="row">
+    <button id="run">Run</button>
+    <label class="dim">Session <input id="session" value="default"></label>
+    <span class="dim">Ctrl+Enter runs it. An expression gives its value, statements what they <code>return</code>.</span>
+  </div>
+  <pre id="out"></pre>
+  <details><summary>Plugins</summary><pre id="plugins"></pre></details>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  async function call(path, body) {
+    const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return res.json();
+  }
+  async function run() {
+    $("run").disabled = true;
+    $("out").className = "";
+    $("out").textContent = "Running…";
+    try {
+      const r = await call("/api/run", { code: $("code").value, session: $("session").value || "default" });
+      $("out").className = r.ok ? "" : "bad";
+      $("out").textContent = r.ok ? JSON.stringify(r.value, null, 2) : r.error + (r.stack ? "\n" + r.stack : "");
+    } catch (e) {
+      $("out").className = "bad";
+      $("out").textContent = String(e);
+    }
+    $("run").disabled = false;
+  }
+  $("run").onclick = run;
+  $("code").onkeydown = (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); run(); } };
+  call("/api/info").then((i) => {
+    $("game").textContent = `${i.game.title || i.game.exe} · Wraith ${i.wraith}`;
+    $("plugins").textContent = i.plugins.map((p) => `${p.title || p.name} ${p.version}  (${p.state})`).join("\n") || "None";
+    if (!i.scripts) $("out").textContent = "Script sessions aren't running.";
+  });
+</script>
+</body>
+</html>

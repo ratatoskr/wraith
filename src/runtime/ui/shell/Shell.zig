@@ -99,7 +99,7 @@ tweaks: ?*Tweaks = null,
 tweak_layout: TweakLayout = .{},
 /// Hold `loader_lock` to use it.
 loader: ?*PluginLoader = null,
-/// Script sessions and tweaks, while there's a loader. Under `loader_lock` too.
+/// Script sessions and tweaks, while there's a loader, which the runtime owns. Under `loader_lock` too.
 sessions: ?*Sessions = null,
 loader_lock: tuft_sys.sync.RwLock = .{},
 /// Reading installed projects' tweaks when the loader comes.
@@ -251,7 +251,7 @@ fn tickCamera(self: *Shell) void {
 pub fn destroy(self: *Shell) void {
     self.scope.deinit(); // waits for a draw in flight
     // Before the keys its scripts bound go
-    self.setLoader(null);
+    self.setLoader(null, null);
     if (self.options.io) |io| {
         self.mod_projects.await(io) catch {};
         self.dev_plugins.deinit(io);
@@ -292,25 +292,15 @@ pub fn destroy(self: *Shell) void {
     self.allocator.destroy(self);
 }
 
-/// Waits for any window using it. Set null before the loader goes away.
-pub fn setLoader(self: *Shell, loader: ?*PluginLoader) void {
-    const gone = blk: {
+/// Waits for any window using it. Set null before the loader or sessions go away. The caller owns
+/// `sessions`, which may be null, like when they couldn't start.
+pub fn setLoader(self: *Shell, loader: ?*PluginLoader, sessions: ?*Sessions) void {
+    {
         self.loader_lock.lock();
         defer self.loader_lock.unlock();
         self.loader = loader;
-        if (loader) |l| {
-            if (self.sessions == null) self.sessions = Sessions.create(self.allocator, l.config_dir, l.game_config_dir, l) catch |err| s: {
-                log.warn("Couldn't start script sessions: {t}", .{err});
-                break :s null;
-            };
-            break :blk null;
-        }
-        const s = self.sessions;
-        self.sessions = null;
-        break :blk s;
-    };
-    // Unlocked, since it waits for a pump that may be asking
-    if (gone) |s| s.destroy();
+        self.sessions = if (loader != null) sessions else null;
+    }
     if (loader != null) if (self.options.io) |io| if (self.tweaks != null) {
         self.mod_projects.concurrent(io, readModProjects, .{ self, io }) catch |err| log.warn("Couldn't read the installed projects: {t}", .{err});
     };
@@ -1272,8 +1262,8 @@ const tests = struct {
 
         const shell = try Shell.create(testing.allocator, rig.overlay, rig.keybinds, .{ .io = io });
         defer shell.destroy();
-        shell.setLoader(&install.loader);
-        defer shell.setLoader(null);
+        shell.setLoader(&install.loader, null);
+        defer shell.setLoader(null, null);
         shell.dev_plugins.refresh(shell);
         try shell.dev_plugins.group.await(io);
         {
@@ -1336,8 +1326,8 @@ const tests = struct {
 
         const shell = try Shell.create(testing.allocator, rig.overlay, rig.keybinds, .{ .io = io });
         defer shell.destroy();
-        shell.setLoader(&install.loader);
-        defer shell.setLoader(null);
+        shell.setLoader(&install.loader, null);
+        defer shell.setLoader(null, null);
 
         // The hub's answer, without asking it
         const page = &shell.windows.mods;
@@ -1642,8 +1632,10 @@ const tests = struct {
         defer install.deinit();
         try install.loader.start(&.{});
         try testing.expect(!shell.scriptsReady());
-        shell.setLoader(&install.loader);
-        defer shell.setLoader(null);
+        const sessions = try Sessions.create(testing.allocator, install.loader.config_dir, install.loader.game_config_dir, &install.loader);
+        defer sessions.destroy();
+        shell.setLoader(&install.loader, sessions);
+        defer shell.setLoader(null, null);
         try testing.expect(shell.scriptsReady());
 
         const scripts = &shell.workbench.scripts;

@@ -40,15 +40,53 @@ pub fn wrap(gpa: std.mem.Allocator, code: []const u8, form: Form) ![]u8 {
         },
         .statements => {
             try w.writeAll("(async () => {\n");
-            var lines = std.mem.splitScalar(u8, code, '\n');
-            while (lines.next()) |line| {
-                try w.writeAll(hoisted(line));
-                if (hoisted(line).ptr != line.ptr) try w.writeAll(line[declarationEnd(line)..]);
-                try w.writeByte('\n');
-            }
+            try writeHoisted(w, code);
             try w.print("}})().then(() => {{}}, {s})", .{fail});
         },
     }
+    return out.toOwnedSlice();
+}
+
+/// Each line, with a top-level declaration put on `globalThis` so it outlasts the function.
+fn writeHoisted(w: *std.Io.Writer, code: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, code, '\n');
+    while (lines.next()) |line| {
+        try w.writeAll(hoisted(line));
+        if (hoisted(line).ptr != line.ptr) try w.writeAll(line[declarationEnd(line)..]);
+        try w.writeByte('\n');
+    }
+}
+
+/// Keeps what it settles to as JSON in `globalThis.__wraith_http` under its key: `{"ok":true,"value":...}`
+/// or `{"ok":false,"error":"..."}`. 64-bit numbers too big for JS numbers go as strings.
+const keep_json =
+    \\(() => {
+    \\const h = globalThis.__wraith_http ??= { done: new Map(), take(k) { const v = this.done.get(k); this.done.delete(k); return v; } };
+    \\const plain = (_, v) => typeof v === "bigint" ? (v >= -9007199254740991n && v <= 9007199254740991n ? Number(v) : v.toString()) : v;
+    \\const put = (k, r) => { let s; try { s = JSON.stringify(r, plain); } catch (e) { s = JSON.stringify({ ok: false, error: "What it gave can't be JSON: " + String(e) }); } h.done.set(k, s); };
+    \\const k =
+;
+const keep_json_run = ";\n(async () => ";
+const keep_json_end =
+    \\)().then((v) => put(k, { ok: true, value: v === undefined ? null : v }), (e) => put(k, { ok: false, error: String(e), stack: e && e.stack ? String(e.stack) : "" }));
+    \\})()
+;
+
+/// For `evaluate`: an expression gives its value, statements what they `return`. The caller frees it.
+pub fn wrapForJson(gpa: std.mem.Allocator, code: []const u8, form: Form, key: u64) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    try w.print("{s}{d}{s}", .{ keep_json, key, keep_json_run });
+    switch (form) {
+        .expression => try w.print("(\n{s}\n)", .{std.mem.trimEnd(u8, code, " \t\r\n;")}),
+        .statements => {
+            try w.writeAll("{\n");
+            try writeHoisted(w, code);
+            try w.writeAll("}");
+        },
+    }
+    try w.writeAll(keep_json_end);
     return out.toOwnedSlice();
 }
 

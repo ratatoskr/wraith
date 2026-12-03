@@ -13,12 +13,12 @@
     },
     .dependencies = .{
         .salamander = .{
-            .url = "git+https://github.com/ratatoskr/salamander.git#46b27ffbd8e5edbef60774aaf54e4cb696f803f1",
+            .url = "git+https://github.com/ratatoskr/salamander.git#4da2cd666b37a1559a62c849c17594da4cf05322",
             .hash = "salamander-0.0.1-6ZeDNrVwGQAdXU68WadNXaCTROsavVBnma79TXC5yACj",
         },
         .tuft = .{
-            .url = "git+https://github.com/ratatoskr/tuft.git#5dcd1b02985163c381e542ceedae5150feff20d2",
-            .hash = "tuft-0.0.0-DNo4yoUkLgCLr73NntbUFu83VXFH3e_H6J32UDLKoC29",
+            .url = "git+https://github.com/ratatoskr/tuft.git#1cd83f5aaa804418e4abcbfc324747c0525c324e",
+            .hash = "tuft-0.0.0-DNo4yoUkLgCV4jNnBkCYMwVVUMqteln_hgI7IlrcL-Xf",
         },
         .sqlite = .{
             .url = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",

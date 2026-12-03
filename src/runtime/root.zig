@@ -107,6 +107,7 @@ test {
     _ = @import("ui/workbench/Workbench.zig");
     _ = @import("ui/shell/Shell.zig");
     _ = @import("sessions/Sessions.zig");
+    _ = @import("http/Http.zig");
     _ = @import("sessions/ce_tests.zig");
     _ = Runtime;
     _ = @import("Game.zig");

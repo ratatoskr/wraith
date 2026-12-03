@@ -51,6 +51,42 @@ work: sync.Mutex = .{},
 sessions: std.ArrayList(*Session) = .empty,
 reported: std.ArrayList(protocol.Running) = .empty,
 report_all: bool = true,
+/// `evaluate`s whose code is still going, like one waiting on the game.
+waiting: std.ArrayList(Waiting) = .empty,
+next_key: u64 = 0,
+
+/// What `evaluate` gives back. The asker and the sessions each `release` it.
+pub const Reply = struct {
+    gpa: std.mem.Allocator,
+    refs: std.atomic.Value(u8) = .init(2),
+    finished: std.atomic.Value(bool) = .init(false),
+    /// The asker's stopped waiting, so it's dropped.
+    abandoned: std.atomic.Value(bool) = .init(false),
+    /// Like `{"ok":true,"value":3}` or `{"ok":false,"error":"..."}`, once it's `done`.
+    json: []u8 = &.{},
+
+    pub fn done(self: *const Reply) bool {
+        return self.finished.load(.acquire);
+    }
+
+    /// Any thread.
+    pub fn abandon(self: *Reply) void {
+        self.abandoned.store(true, .release);
+    }
+
+    pub fn release(self: *Reply) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.gpa.free(self.json);
+        self.gpa.destroy(self);
+    }
+};
+
+const Waiting = struct {
+    reply: *Reply,
+    session: u32,
+    /// Its result's key in the script's `__wraith_http`.
+    key: u64,
+};
 
 pub const Session = struct {
     owner: *Sessions,
@@ -107,7 +143,7 @@ const Live = struct {
 };
 
 const Request = struct {
-    op: enum { run, reset, stop },
+    op: enum { run, reset, stop, evaluate },
     session: u32,
     name: []u8 = &.{},
     code: []u8 = &.{},
@@ -119,6 +155,8 @@ const Request = struct {
     shared_values: []tweak.Value = &.{},
     project: []u8 = &.{},
     thread: Thread = .game,
+    /// An `evaluate`'s, finished and let go by whoever handles it.
+    reply: ?*Reply = null,
 
     fn free(self: Request, gpa: std.mem.Allocator) void {
         gpa.free(self.project);
@@ -167,7 +205,11 @@ pub fn destroy(self: *Sessions) void {
         self.end(s);
     }
     self.sessions.deinit(self.gpa);
-    for (self.queue.items) |r| r.free(self.gpa);
+    self.waiting.deinit(self.gpa);
+    for (self.queue.items) |r| {
+        if (r.reply) |reply| self.fail(reply, "Script sessions stopped");
+        r.free(self.gpa);
+    }
     self.queue.deinit(self.gpa);
     for (self.reported.items) |r| self.gpa.free(r.name);
     self.reported.deinit(self.gpa);
@@ -209,6 +251,145 @@ fn pumpOn(self: *Sessions, thread: Thread) void {
         defer live.script.leave();
         live.script.pump();
     }
+    self.collect(thread);
+}
+
+/// Any thread. Runs JS in session `id`, opening it on the game thread if it's new, and gives its value
+/// as JSON once it's settled. An expression gives its value; statements give what they `return`.
+pub fn evaluate(self: *Sessions, id: u32, name: []const u8, code: []const u8) !*Reply {
+    const reply = try self.gpa.create(Reply);
+    reply.* = .{ .gpa = self.gpa };
+    errdefer self.gpa.destroy(reply);
+    var r: Request = .{ .op = .evaluate, .session = id, .reply = reply };
+    errdefer r.free(self.gpa);
+    r.name = try self.gpa.dupe(u8, name);
+    r.code = try self.gpa.dupe(u8, code);
+    r.language = try self.gpa.dupe(u8, "js");
+    self.lock.lock();
+    defer self.lock.unlock();
+    try self.queue.append(self.gpa, r);
+    return reply;
+}
+
+/// Under `work`. Starts an `evaluate`'s code, finishing it now if it's done already.
+fn evaluateNow(self: *Sessions, r: Request) void {
+    const reply = r.reply.?;
+    const session = self.find(r.session) orelse (self.open(r.session, r.name, .js, r.thread) catch |err| {
+        return self.failFmt(reply, "Couldn't start a session: {t}", .{err});
+    });
+    if (session.tweak) return self.fail(reply, "A tweak gets a session of its own");
+    if (session.language != .js or session.thread != r.thread) {
+        self.reset(session);
+        session.language = .js;
+        session.thread = r.thread;
+    }
+    const live = session.live orelse (self.makeLive(session, "") catch |err| {
+        return self.failFmt(reply, "Couldn't start a script: {t}", .{err});
+    });
+    const buf = self.gpa.alloc(u8, max_result) catch return self.fail(reply, "Out of memory");
+    defer self.gpa.free(buf);
+    self.next_key += 1;
+    const key = self.next_key;
+    live.script.enter();
+    defer live.script.leave();
+    for ([_]repl.Form{ .expression, .statements }) |form| {
+        const wrapped = repl.wrapForJson(self.gpa, r.code, form, key) catch return self.fail(reply, "Out of memory");
+        defer self.gpa.free(wrapped);
+        switch (live.script.eval(wrapped, buf)) {
+            .value => break,
+            .thrown => |t| {
+                // Not an expression, like `const x = 1; return x`
+                if (form == .expression and std.mem.indexOf(u8, t, "SyntaxError") != null) continue;
+                return self.fail(reply, t);
+            },
+        }
+    }
+    if (self.take(live, key, buf)) |json| return self.finish(reply, json);
+    self.waiting.append(self.gpa, .{ .reply = reply, .session = session.id, .key = key }) catch {
+        self.fail(reply, "Out of memory");
+    };
+}
+
+/// Under `work`. Finishes what's settled of the `evaluate`s waiting in sessions on `thread`.
+fn collect(self: *Sessions, thread: Thread) void {
+    if (self.waiting.items.len == 0) return;
+    const buf = self.gpa.alloc(u8, max_result) catch return;
+    defer self.gpa.free(buf);
+    var i: usize = 0;
+    while (i < self.waiting.items.len) {
+        const w = self.waiting.items[i];
+        const session = self.find(w.session) orelse {
+            _ = self.waiting.orderedRemove(i);
+            self.fail(w.reply, "Its session ended");
+            continue;
+        };
+        const live = session.live orelse {
+            _ = self.waiting.orderedRemove(i);
+            self.fail(w.reply, "Its session was reset");
+            continue;
+        };
+        if (session.thread != thread or !live.script.tryEnter()) {
+            i += 1;
+            continue;
+        }
+        defer live.script.leave();
+        if (w.reply.abandoned.load(.acquire)) {
+            _ = self.waiting.orderedRemove(i);
+            var drop_buf: [64]u8 = undefined;
+            const drop = std.fmt.bufPrint(&drop_buf, "globalThis.__wraith_http?.done.delete({d})", .{w.key}) catch unreachable;
+            _ = live.script.eval(drop, buf);
+            w.reply.release();
+            continue;
+        }
+        const json = self.take(live, w.key, buf) orelse {
+            i += 1;
+            continue;
+        };
+        _ = self.waiting.orderedRemove(i);
+        self.finish(w.reply, json);
+    }
+}
+
+/// Inside its script. The JSON `key`'s code gave, if it's settled.
+fn take(_: *Sessions, live: *Live, key: u64, buf: []u8) ?[]const u8 {
+    var code_buf: [64]u8 = undefined;
+    const code = std.fmt.bufPrint(&code_buf, "globalThis.__wraith_http?.take({d})", .{key}) catch unreachable;
+    return switch (live.script.eval(code, buf)) {
+        // It's always an object, else it isn't there yet
+        .value => |v| if (v.len > 0 and v[0] == '{') v else null,
+        .thrown => null,
+    };
+}
+
+/// Finishes the waiting ones in session `id` with `why`, as it's going.
+fn failWaiting(self: *Sessions, id: u32, why: []const u8) void {
+    var i: usize = 0;
+    while (i < self.waiting.items.len) {
+        if (self.waiting.items[i].session != id) {
+            i += 1;
+            continue;
+        }
+        self.fail(self.waiting.orderedRemove(i).reply, why);
+    }
+}
+
+fn finish(self: *Sessions, reply: *Reply, json: []const u8) void {
+    reply.json = self.gpa.dupe(u8, json) catch &.{};
+    reply.finished.store(true, .release);
+    reply.release();
+}
+
+fn fail(self: *Sessions, reply: *Reply, why: []const u8) void {
+    const json = std.json.Stringify.valueAlloc(self.gpa, .{ .ok = false, .@"error" = why }, .{}) catch
+        return self.finish(reply, "{\"ok\":false,\"error\":\"Out of memory\"}");
+    defer self.gpa.free(json);
+    self.finish(reply, json);
+}
+
+fn failFmt(self: *Sessions, reply: *Reply, comptime fmt: []const u8, args: anytype) void {
+    const why = std.fmt.allocPrint(self.gpa, fmt, args) catch return self.fail(reply, "Out of memory");
+    defer self.gpa.free(why);
+    self.fail(reply, why);
 }
 
 // Requests
@@ -292,6 +473,7 @@ fn handleQueued(self: *Sessions, thread: Thread) void {
         defer r.free(self.gpa);
         switch (r.op) {
             .run => if (r.tweak) self.runTweak(r) else self.run(r),
+            .evaluate => self.evaluateNow(r),
             .reset => if (self.find(r.session)) |s| self.reset(s),
             .stop => if (self.find(r.session)) |s| {
                 if (r.part.len > 0) {
@@ -697,6 +879,7 @@ fn freeProject(live: *Live, gpa: std.mem.Allocator) void {
 
 /// Stops what it started and forgets its variables.
 fn reset(self: *Sessions, session: *Session) void {
+    self.failWaiting(session.id, "Its session was reset");
     const live = session.live orelse return;
     session.live = null;
     // Scopes go with the script
@@ -861,6 +1044,57 @@ const tests = struct {
         rig.step();
         try testing.expectEqualStrings("42", rig.heard.line(10));
         try testing.expectEqualStrings("function", rig.heard.line(12));
+    }
+
+    test "evaluate gives what JS settles to as JSON, now or once it's done" {
+        var rig: Rig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        const Ask = struct {
+            /// Steps till it's done, then its JSON, which the caller frees.
+            fn json(r: *Rig, code: []const u8) ![]u8 {
+                const reply = try r.sessions.evaluate(900, "HTTP", code);
+                defer reply.release();
+                for (0..20) |_| {
+                    if (reply.done()) break;
+                    r.step();
+                }
+                try testing.expect(reply.done());
+                return testing.allocator.dupe(u8, reply.json);
+            }
+
+            fn expect(r: *Rig, code: []const u8, want: []const u8) !void {
+                const got = try json(r, code);
+                defer testing.allocator.free(got);
+                try testing.expectEqualStrings(want, got);
+            }
+        };
+        // An expression, then statements giving what they return
+        try Ask.expect(&rig, "40 + 2", "{\"ok\":true,\"value\":42}");
+        try Ask.expect(&rig, "const hp = 7;\nreturn { hp, name: 'Rean' }", "{\"ok\":true,\"value\":{\"hp\":7,\"name\":\"Rean\"}}");
+        // What statements made at the top outlasts them, like in the Console
+        try Ask.expect(&rig, "hp * 2", "{\"ok\":true,\"value\":14}");
+        // Waiting on a later tick, and nothing given
+        try Ask.expect(&rig, "await threads.nextTick(); return 'later'", "{\"ok\":true,\"value\":\"later\"}");
+        try Ask.expect(&rig, "undefined", "{\"ok\":true,\"value\":null}");
+        // Numbers past JS's go as strings
+        try Ask.expect(&rig, "[5n, 2n ** 64n]", "{\"ok\":true,\"value\":[5,\"18446744073709551616\"]}");
+        // Thrown, and not even JS
+        const thrown = try Ask.json(&rig, "throw new Error('nope')");
+        defer testing.allocator.free(thrown);
+        try testing.expect(std.mem.startsWith(u8, thrown, "{\"ok\":false,\"error\":\"Error: nope\""));
+        const broken = try Ask.json(&rig, "return )");
+        defer testing.allocator.free(broken);
+        try testing.expect(std.mem.indexOf(u8, broken, "SyntaxError") != null);
+
+        // Given up on, it's dropped once it settles
+        const reply = try rig.sessions.evaluate(900, "HTTP", "await new Promise(() => {})");
+        rig.step();
+        try testing.expect(!reply.done());
+        reply.abandon();
+        reply.release();
+        rig.step();
+        try testing.expectEqual(0, rig.sessions.waiting.items.len);
     }
 
     test "JS can await at the top, like in the Console" {

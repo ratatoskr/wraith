@@ -11,6 +11,8 @@ const Mute = @import("tuft_audio").Mute;
 const RuntimeInfo = core.runtime_abi.RuntimeInfo;
 
 const PluginLoader = @import("PluginLoader.zig");
+const Sessions = @import("sessions/Sessions.zig");
+const Http = @import("http/Http.zig");
 const Settings = @import("Settings.zig");
 const Jobs = @import("Jobs.zig");
 const SigCache = @import("SigCache.zig");
@@ -45,6 +47,8 @@ registry: *Registry,
 own: Settings.Own,
 game: ?*Game,
 loader: PluginLoader,
+/// Script sessions and tweaks. Null if they couldn't start.
+sessions: ?*Sessions,
 previous_recorder: ?memory.scans.Recorder = null,
 previous_sig_cache: ?*const memory.scans.Cache = null,
 
@@ -168,8 +172,17 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
     self.loader.learnAlso();
     if (GameInfo.global.game_engine) |e| self.loader.game_engine.set(@tagName(e));
     self.loader.game_engine_variant.set(GameInfo.global.engineVariant());
-    if (self.game) |g| g.shell.setLoader(&self.loader);
-    errdefer if (self.game) |g| g.shell.setLoader(null);
+    // Script sessions and tweaks, for the workbench and the HTTP API
+    self.sessions = Sessions.create(allocator, self.loader.config_dir, self.loader.game_config_dir, &self.loader) catch |err| s: {
+        log.warn("Couldn't start script sessions: {t}", .{err});
+        break :s null;
+    };
+    errdefer if (self.sessions) |s| s.destroy();
+    if (self.game) |g| g.shell.setLoader(&self.loader, self.sessions);
+    errdefer if (self.game) |g| g.shell.setLoader(null, null);
+    // Starts it if it's turned on
+    Http.global.setup(allocator, io, self.sessions, &self.loader);
+    errdefer Http.global.shutdown();
     try self.loader.forceAtStart(self.game_settings.value.forced_plugins);
     try self.loader.start(self.game_settings.value.disabled_plugins);
     self.loader.watchDev();
@@ -183,7 +196,11 @@ pub fn create(allocator: std.mem.Allocator, info: *const RuntimeInfo) !*Runtime 
 
 pub fn destroy(self: *Runtime) void {
     GameInfo.global.stop();
-    if (self.game) |g| g.shell.setLoader(null);
+    if (self.game) |g| g.shell.setLoader(null, null);
+    // Before what it runs code in
+    Http.global.shutdown();
+    // Lets tweaks clean up, while plugins are still there
+    if (self.sessions) |s| s.destroy();
     self.loader.deinit();
     if (self.game) |g| g.destroy();
     // After plugins and the game, which register settings in it

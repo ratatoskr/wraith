@@ -10,6 +10,7 @@ pub const Registry = @import("settings/Registry.zig");
 const Console = @import("Console.zig");
 const Names = @import("Names.zig");
 const DevWatch = @import("plugins/DevWatch.zig");
+const Http = @import("http/Http.zig");
 
 /// What Wraith's own settings are listed under.
 pub const group = "Wraith";
@@ -62,6 +63,8 @@ pub const Own = struct {
     sounds: *Registry.Setting,
     sources: *Registry.Setting,
     reload_dev: *Registry.Setting,
+    http: *Registry.Setting,
+    http_port: *Registry.Setting,
 
     /// For `wraith.address_sources`, in the order of `sources_options`.
     const sources_options = [_][]const u8{ "Live, then snapshot, then disk", "Live, then snapshot", "Live only" };
@@ -137,8 +140,27 @@ pub const Own = struct {
             .section = "Developer",
             .kind = .{ .toggle = true },
         }, .{ .changed = .{ .ctx = registry, .call = reloadDevChanged } });
-        const own: Own = .{ .registry = registry, .log_level = log_level, .console = console, .file_io = file_io, .ime = ime, .sounds = sounds, .sources = sources, .reload_dev = reload_dev };
+        errdefer registry.remove(reload_dev);
+        const http = try registry.add(.{
+            .id = "wraith.http",
+            .name = "HTTP API",
+            .help = "A JSON API and a page on 127.0.0.1 that run JS in the game, for your own tools. Anything on this PC can use it; there's no password yet.",
+            .group = group,
+            .section = "Developer",
+            .kind = .{ .toggle = false },
+        }, .{ .changed = .{ .ctx = registry, .call = httpChanged } });
+        errdefer registry.remove(http);
+        const http_port = try registry.add(.{
+            .id = "wraith.http_port",
+            .name = "HTTP API port",
+            .group = group,
+            .section = "Developer",
+            .kind = .{ .number = .{ .default = default_http_port, .min = 1024, .max = 65535, .step = 1 } },
+        }, .{ .changed = .{ .ctx = registry, .call = httpPortChanged } });
+        const own: Own = .{ .registry = registry, .log_level = log_level, .console = console, .file_io = file_io, .ime = ime, .sounds = sounds, .sources = sources, .reload_dev = reload_dev, .http = http, .http_port = http_port };
         DevWatch.reload_on_rebuild.store(registry.get(reload_dev).toggle, .release);
+        Http.global.setPort(portOf(registry.get(http_port).number));
+        Http.global.setEnabled(registry.get(http).toggle);
         Names.setDefaultSources(own.addressSources());
         return own;
     }
@@ -151,6 +173,24 @@ pub const Own = struct {
         self.registry.remove(self.sounds);
         self.registry.remove(self.sources);
         self.registry.remove(self.reload_dev);
+        self.registry.remove(self.http);
+        self.registry.remove(self.http_port);
+    }
+
+    const default_http_port = 7870;
+
+    fn portOf(n: f64) u16 {
+        return @intFromFloat(std.math.clamp(n, 1024, 65535));
+    }
+
+    fn httpChanged(ctx: *anyopaque, s: *Registry.Setting) void {
+        const registry: *Registry = @ptrCast(@alignCast(ctx));
+        Http.global.setEnabled(registry.get(s).toggle);
+    }
+
+    fn httpPortChanged(ctx: *anyopaque, s: *Registry.Setting) void {
+        const registry: *Registry = @ptrCast(@alignCast(ctx));
+        Http.global.setPort(portOf(registry.get(s).number));
     }
 
     pub fn addressSources(self: Own) memory.Sources {
