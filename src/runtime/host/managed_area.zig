@@ -471,13 +471,32 @@ const Outcome = values.Outcome;
 
 fn invokeOn(rt: *const Runtime, a: Allocator, class_name: []const u8, method_name: []const u8, target: usize, args: []const Value) E!Outcome {
     if (args.len > values.max_args) return error.Failed;
-    const c = try classCalled(rt, class_name);
     var kinds: [values.max_args]W.Managed.ValueKind = undefined;
     for (args, kinds[0..args.len]) |arg, *k| k.* = arg.kind;
-    const m = values.pickMethod(rt, c, method_name, kinds[0..args.len]) orelse return error.NotFound;
+    // Looking it up walks every assembly, and callers ask for the same few over and over
+    var key_buf: [512]u8 = undefined;
+    const key = pickKey(&key_buf, class_name, method_name, kinds[0..args.len]);
+    const g = global();
+    const seen = rt.changes();
+    const pick = (if (key) |k| g.cachedPick(k) else null) orelse blk: {
+        const class = try classCalled(rt, class_name);
+        const p: ManagedRuntime.Pick = .{ .class = class, .method = values.pickMethod(rt, class, method_name, kinds[0..args.len]) orelse return error.NotFound };
+        if (key) |k| g.rememberPick(k, p, seen);
+        break :blk p;
+    };
+    const c = pick.class;
+    const m = pick.method;
     // A constructor with no object makes one, and gives it back
     if (target == 0 and std.mem.eql(u8, method_name, ".ctor")) return values.construct(rt, a, c, m, args);
     return values.call(rt, a, m, target, args);
+}
+
+/// The class, method and argument kinds, NUL between names, or null if it doesn't fit.
+fn pickKey(buf: []u8, class_name: []const u8, method_name: []const u8, kinds: []const W.Managed.ValueKind) ?[]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("{s}\x00{s}\x00", .{ class_name, method_name }) catch return null;
+    for (kinds) |k| w.writeByte(@intCast(@backingInt(k))) catch return null;
+    return w.buffered();
 }
 
 /// What the runtime's class struct reads at most, comfortably, before we trust it.

@@ -205,6 +205,8 @@ pub const Library = struct {
     help: []u8,
     /// Bumped by `changed`, so the explorer lists it again
     generation: Atomic(u32) = .init(0),
+    /// Set by `busy` while the plugin finds more behind
+    finding: Atomic(bool) = .init(false),
     removed: Atomic(bool) = .init(false),
     /// One call at a time, and none once it's released
     calling: sync.Mutex = .{},
@@ -244,6 +246,8 @@ pub const Shelf = struct {
     /// The plugin's
     plugin: []const u8,
     generation: u32,
+    /// The plugin's still finding more
+    finding: bool,
 };
 
 /// An item, copied out of its library.
@@ -270,6 +274,7 @@ pub fn shelves(a: std.mem.Allocator) ![]Shelf {
                 .help = c.a.dupe(u8, l.help) catch return fail(c),
                 .plugin = c.a.dupe(u8, l.loaded.name) catch return fail(c),
                 .generation = l.generation.load(.acquire),
+                .finding = l.finding.load(.acquire),
             };
             c.out.append(c.a, s) catch fail(c);
         }
@@ -386,6 +391,10 @@ pub const ListingImpl = struct {
 
     pub fn remove(l: *Library) void {
         l.stop();
+    }
+
+    pub fn busy(l: *Library, finding: bool) void {
+        l.finding.store(finding, .release);
     }
 };
 
@@ -558,6 +567,16 @@ const library_tests = struct {
         listing.changed();
         sdk.Owner.detach();
         try testing.expectEqual(all[0].generation + 1, (try shelves(a))[0].generation);
+        // Busy finding more, then done
+        try testing.expect(!all[0].finding);
+        sdk.Owner.attach(game.root());
+        listing.busy(true);
+        sdk.Owner.detach();
+        try testing.expect((try shelves(a))[0].finding);
+        sdk.Owner.attach(game.root());
+        listing.busy(false);
+        sdk.Owner.detach();
+        try testing.expect(!(try shelves(a))[0].finding);
         sdk.Owner.attach(game.root());
         listing.remove();
         sdk.Owner.detach();

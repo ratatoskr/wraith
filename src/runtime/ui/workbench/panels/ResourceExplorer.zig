@@ -8,6 +8,7 @@ const std = @import("std");
 const core = @import("wraith_core");
 const ui = @import("wraith_ui");
 const Clip = ui.Clip;
+const imgui = @import("../../imgui.zig").c;
 
 const Jobs = @import("../../../Jobs.zig");
 const Resources = @import("../../../Resources.zig");
@@ -16,12 +17,15 @@ const area = @import("../../../host/resources_area.zig");
 const gpa = core.heap.main;
 const Item = area.Item;
 
-/// Libraries are looked at again this often
+/// Libraries are looked at again this often, and more often while one's working
 const shelves_every_ns = std.time.ns_per_s;
+const shelves_busy_ns = std.time.ns_per_s / 4;
 /// What the game's asked for is gone over again this often, while it's wanted
 const asked_every_ns = 2 * std.time.ns_per_s;
 /// Bytes shown
 const preview_len = 512;
+/// What says it's working
+const working_color: ui.Color = .{ 1, 0.75, 0.3, 1 };
 
 shelves_arena: std.heap.ArenaAllocator = .init(gpa),
 shelves: []const area.Shelf = &.{},
@@ -94,7 +98,8 @@ pub fn draw(self: *ResourceExplorer) void {
 
 fn lookAtShelves(self: *ResourceExplorer) void {
     const now = core.timing.now();
-    if (self.shelves_at != 0 and now -| self.shelves_at < shelves_every_ns) return;
+    const every: u64 = if (self.working()) shelves_busy_ns else shelves_every_ns;
+    if (self.shelves_at != 0 and now -| self.shelves_at < every) return;
     self.shelves_at = now;
     _ = self.shelves_arena.reset(.retain_capacity);
     self.shelves = area.shelves(self.shelves_arena.allocator()) catch &.{};
@@ -106,6 +111,12 @@ fn lookAtShelves(self: *ResourceExplorer) void {
         self.generation = shelf.generation;
         self.files.want(.{ .what = .files, .library = self.library });
     }
+}
+
+/// Listing, or its plugin's still finding more.
+fn working(self: *const ResourceExplorer) bool {
+    if (self.files.busy()) return true;
+    return if (self.current()) |s| s.finding else false;
 }
 
 fn current(self: *const ResourceExplorer) ?area.Shelf {
@@ -175,24 +186,57 @@ fn drawFiles(self: *ResourceExplorer, shelf: area.Shelf) void {
     _ = ui.checkbox("Only opened", &self.only_opened);
     ui.tooltip("Only what the game's asked for, as Requests has it", .{});
     if (self.only_opened) self.asked.refresh();
+    const listing = self.files.busy();
+    const busy = listing or shelf.finding;
+    if (busy) busyBar();
     const footer = ui.raw("ImGui_GetFrameHeightWithSpacing")();
     if (ui.child("paths", .{ 0, -footer }, .{})) |paths| {
         defer paths.end();
         if (self.tree.items.len == 0) {
-            if (self.files.failed()) |err| {
+            if (listing) {
+                ui.textColored(working_color, "Listing {s}'s files...", .{shelf.title});
+            } else if (self.files.failed()) |err| {
                 ui.textDisabled("Couldn't list them: {t}", .{err});
-            } else if (self.files.busy()) {
-                ui.textDisabled("Listing...", .{});
-            } else if (shelf.help.len > 0) {
-                ui.textWrapped("{s}", .{shelf.help});
-            } else ui.textDisabled("Nothing here.", .{});
+            } else if (shelf.finding) {
+                ui.textColored(working_color, "{s} is still looking...", .{shelf.title});
+            } else if (shelf.help.len == 0) ui.textDisabled("Nothing here.", .{});
+            if (!listing and self.files.failed() == null and shelf.help.len > 0) ui.textWrapped("{s}", .{shelf.help});
         } else if (trimmed(&self.filter).len > 0 or self.only_opened) {
             self.drawMatches();
         } else self.drawTree();
     }
-    ui.textDisabled("{d} files from {s}{s}", .{ self.tree.items.len, shelf.plugin, if (self.files.busy()) ", listing..." else "" });
+    ui.textDisabled("{d} files from {s}", .{ self.tree.items.len, shelf.plugin });
     ui.sameLine();
-    if (ui.smallButton("Refresh")) self.files.want(.{ .what = .files, .library = self.library });
+    {
+        const off = ui.disabled(busy);
+        defer off.end();
+        if (ui.smallButton("Refresh")) self.files.want(.{ .what = .files, .library = self.library });
+    }
+    if (busy) {
+        ui.sameLine();
+        ui.textColored(working_color, "{s}{s}", .{ if (listing) "Refreshing" else "Still finding more", dots() });
+    }
+}
+
+/// What the bytes were asked of: the item picked inside, else the file.
+fn bytesKind(self: *const ResourceExplorer) ?Resources.Kind {
+    const inside = self.inside.items();
+    if (self.picked_inside) |i| if (i < inside.len) return inside[i].kind;
+    const p = self.picked orelse return null;
+    return self.tree.items[p].kind;
+}
+
+/// A bar that runs back and forth while something's working.
+fn busyBar() void {
+    const t: f32 = @floatCast(ui.raw("ImGui_GetTime")());
+    imgui.ImGui_ProgressBar(-t, .{ .x = -std.math.floatMin(f32), .y = 3 }, "");
+}
+
+/// Dots that count up, so it's plain it's still going.
+fn dots() []const u8 {
+    const t: f64 = ui.raw("ImGui_GetTime")();
+    const n: usize = @intFromFloat(@mod(t * 3, 4));
+    return "..."[0..n];
 }
 
 fn drawMatches(self: *ResourceExplorer) void {
@@ -368,7 +412,14 @@ fn insideCommands(self: *ResourceExplorer, items: []const Item) void {
 
 fn drawBytes(self: *ResourceExplorer) void {
     const bytes = self.bytes.bytes();
-    if (self.bytes.failed()) |err| return ui.textDisabled("Can't read it: {t}", .{err});
+    if (self.bytes.failed()) |err| {
+        // A library that has no bytes for it
+        if (err == error.NotFound) {
+            if (self.bytesKind() == .asset) return ui.textWrapped("An asset lives inside its bundle, packed with the rest, so it has no bytes of its own here. Pick the bundle for its file's bytes.", .{});
+            return ui.textDisabled("No bytes to show.", .{});
+        }
+        return ui.textDisabled("Can't read it: {t}", .{err});
+    }
     if (bytes.len == 0) return ui.textDisabled("{s}", .{if (self.bytes.busy()) "Reading..." else "No bytes."});
     ui.textDisabled("The first {d} bytes", .{bytes.len});
     if (ui.child("bytes", .{ 0, 0 }, .{})) |c| {

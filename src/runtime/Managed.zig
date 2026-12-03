@@ -63,6 +63,8 @@ tail: ?*Job = null,
 attaches: bool = true,
 /// `Class:Method` names to their code, which stays put once compiled. Under `lock`.
 methods: std.StringHashMapUnmanaged(usize) = .empty,
+/// What `invoke` picked, by its class, method and argument kinds, under `lock`. Forgotten with `methods`.
+picks: std.StringHashMapUnmanaged(Pick) = .empty,
 /// The runtime's `changes` when `methods` was last known good.
 methods_seen: Atomic(u32) = .init(0),
 /// Counts stops, so what's kept from one runtime isn't used with the next.
@@ -170,6 +172,9 @@ pub fn stop(self: *Managed) void {
     while (it.next()) |e| gpa.free(e.key_ptr.*);
     self.methods.deinit(gpa);
     self.methods = .empty;
+    self.forgetPicks();
+    self.picks.deinit(gpa);
+    self.picks = .empty;
     self.lock.unlock();
     if (self.clr_dir) |d| gpa.free(d);
     self.clr_dir = null;
@@ -321,6 +326,10 @@ fn fail(self: *Managed, comptime message: []const u8, args: anytype) void {
     self.state.store(.failed, .release);
 }
 
+/// How long the thread stays attached once its calls run out, so a run of calls one after another
+/// attaches once, not once each.
+const linger_ms = 50;
+
 /// Attached only while it has calls, since the game's exit waits for every attached thread.
 fn drain(self: *Managed, drop: bool) void {
     var attached: ?*tuft_managed.Thread = null;
@@ -329,10 +338,13 @@ fn drain(self: *Managed, drop: bool) void {
         const job = blk: {
             self.lock.lock();
             defer self.lock.unlock();
-            const j = self.head orelse return;
+            const j = self.head orelse break :blk null;
             self.head = j.next;
             if (self.head == null) self.tail = null;
             break :blk j;
+        } orelse {
+            if (attached == null or self.stopping.load(.acquire) or !self.wake.wait(linger_ms)) return;
+            continue;
         };
         if (!drop and attached == null and self.attaches) attached = self.rt.attach();
         if (drop) job.dropped = true else job.run(job.ctx, &self.rt);
@@ -506,7 +518,35 @@ fn forgetStale(self: *Managed) void {
     var it = self.methods.iterator();
     while (it.next()) |e| gpa.free(e.key_ptr.*);
     self.methods.clearRetainingCapacity();
+    self.forgetPicks();
     self.methods_seen.store(now, .release);
+}
+
+/// Under `lock`.
+fn forgetPicks(self: *Managed) void {
+    var it = self.picks.keyIterator();
+    while (it.next()) |k| gpa.free(k.*);
+    self.picks.clearRetainingCapacity();
+}
+
+pub const Pick = struct { class: *Class, method: *Method };
+
+/// What `invoke` picked for `key` before.
+pub fn cachedPick(self: *Managed, key: []const u8) ?Pick {
+    self.forgetStale();
+    self.lock.lockShared();
+    defer self.lock.unlockShared();
+    return self.picks.get(key);
+}
+
+/// Keeps what `invoke` picked, unless something unloaded since `seen`, the runtime's `changes` before it looked.
+pub fn rememberPick(self: *Managed, key: []const u8, pick: Pick, seen: u32) void {
+    self.lock.lock();
+    defer self.lock.unlock();
+    if (self.rt.changes() != seen or self.methods_seen.load(.acquire) != seen) return;
+    if (self.picks.contains(key)) return;
+    const owned = gpa.dupe(u8, key) catch return;
+    self.picks.put(gpa, owned, pick) catch gpa.free(owned);
 }
 
 /// Why a `Class:Method` name wasn't found, for address problems. Null if it's not one.

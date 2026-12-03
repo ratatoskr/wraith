@@ -148,11 +148,12 @@ pub fn describe(rt: *const Runtime, a: Allocator, e: *Object) []const u8 {
 pub fn call(rt: *const Runtime, a: Allocator, picked: *Method, target: usize, args: []const Value) E!Outcome {
     if (args.len > max_args) return error.Failed;
     const m = if (target == 0) picked else overrideOf(rt, @ptrFromInt(target), picked);
+    const this = if (target == 0) null else thisFor(rt, picked, m, @ptrFromInt(target)) orelse return error.Failed;
     var slots: [max_args]u64 = undefined;
     var pointers: [max_args]?*anyopaque = undefined;
     for (args, 0..) |arg, i| pointers[i] = try argument(rt, a, rt.paramType(m, @intCast(i)) orelse return error.Failed, arg, &slots[i]);
     var exception: ?*Object = null;
-    const result = rt.invoke(m, if (target == 0) null else @ptrFromInt(target), &pointers, &exception);
+    const result = rt.invoke(m, this, &pointers, &exception);
     if (exception) |e| return .{ .threw = describe(rt, a, e) };
     return .{ .value = try fromResult(rt, a, rt.returnType(m), result) };
 }
@@ -164,6 +165,14 @@ fn overrideOf(rt: *const Runtime, object: *Object, m: *Method) *Method {
     const c = rt.methodClass(m) orelse return m;
     if (rt.isValueType(c)) return m;
     return rt.virtualMethod(object, m) orelse m;
+}
+
+/// What `m` runs on. A class's or interface's method that lands on a struct's override, like a boxed
+/// enumerator's `MoveNext`, runs on the unboxed struct, as every runtime's `invoke` wants.
+fn thisFor(rt: *const Runtime, picked: *Method, m: *Method, object: *Object) ?*anyopaque {
+    if (m == picked) return object;
+    const c = rt.methodClass(m) orelse return object;
+    return if (rt.isValueType(c)) rt.unbox(object) else object;
 }
 
 /// A new object of `c` from constructor `m`. CoreCLR makes and constructs it in one go, since its GC

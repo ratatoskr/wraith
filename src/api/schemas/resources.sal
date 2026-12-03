@@ -136,6 +136,8 @@ namespace Resources {
         void changed();
         // Fine to call twice.
         void remove();
+        // It's still finding more in the background, like a slow catalog, so the explorer says it's working
+        void busy(bool finding);
     }
 }
 
