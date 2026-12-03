@@ -1,7 +1,7 @@
 .{
     .name = .wraith,
     .version = "0.0.0",
-    .minimum_zig_version = "0.18.0-dev.1374+ee68fbe0c",
+    .minimum_zig_version = "0.18.0-dev.1385+f20d3fbca",
     .fingerprint = 0xe8511a24f73f9ab1,
     .paths = .{
         "src",
@@ -13,12 +13,12 @@
     },
     .dependencies = .{
         .salamander = .{
-            .url = "git+https://github.com/ratatoskr/salamander.git#33c2c86f497a176eeb173c4c051b8d4e20623cd9",
-            .hash = "salamander-0.0.1-6ZeDNrVwGQDB5G__Dv7sKJuqDsqajyUQBOOwItzHyAQK",
+            .url = "git+https://github.com/ratatoskr/salamander.git#46b27ffbd8e5edbef60774aaf54e4cb696f803f1",
+            .hash = "salamander-0.0.1-6ZeDNrVwGQAdXU68WadNXaCTROsavVBnma79TXC5yACj",
         },
         .tuft = .{
-            .url = "git+https://github.com/ratatoskr/tuft.git#fab6facf6f45b258e704d8c290c918595da6e3bd",
-            .hash = "tuft-0.0.0-DNo4yoUkLgA1tLtx4zSrrgR3pEfY2_2zjMK1U_QczJUO",
+            .url = "git+https://github.com/ratatoskr/tuft.git#5dcd1b02985163c381e542ceedae5150feff20d2",
+            .hash = "tuft-0.0.0-DNo4yoUkLgCLr73NntbUFu83VXFH3e_H6J32UDLKoC29",
         },
         .sqlite = .{
             .url = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
