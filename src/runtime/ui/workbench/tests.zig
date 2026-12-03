@@ -117,8 +117,9 @@ test "default layout" {
     frames.run(wb, 6);
 
     try testing.expect(wb.dockspace != 0 and tuft_imgui.dock.exists(wb.dockspace));
-    try testing.expectEqual(5, wb.documents.items.len);
-    inline for (.{ .code, .memory, .schema, .script, .tweak }, 0..) |kind, i| try testing.expectEqual(kind, std.meta.activeTag(wb.documents.items[i].body));
+    // Disassembly and Memory; new scripts, schemas and tweaks only when asked for
+    try testing.expectEqual(2, wb.documents.items.len);
+    inline for (.{ .code, .memory }, 0..) |kind, i| try testing.expectEqual(kind, std.meta.activeTag(wb.documents.items[i].body));
     try testing.expect(tuft_imgui.dock.inFront(wb.documents.items[1].window().title));
     try testing.expect(tuft_imgui.dock.inFront(wb.tabTitle(.addresses)));
     try testing.expect(wb.document_dock != 0);
@@ -133,7 +134,7 @@ test "default layout" {
     const tabs = singles(wb, &buf);
     try testing.expectEqual(12, tabs.len);
     // The documents are tabs too, Memory and Disassembly first along the top
-    try testing.expectEqual(12 + 5, wb.tabs.list.items.len);
+    try testing.expectEqual(12 + 2, wb.tabs.list.items.len);
     try testing.expectEqualStrings("Memory", wb.tabs.list.items[0].window.label());
     try testing.expectEqualStrings("Disassembly", wb.tabs.list.items[1].window.label());
     try testing.expectEqualStrings("Addresses", tabs[1].window.label());
@@ -325,7 +326,7 @@ test "a tab of many: New makes one, each with its own label and dot, gone when c
 
     // A kind for View's New, after the documents' kinds, with none of it yet
     frames.run(wb, 2);
-    try testing.expectEqual(5 + 1, wb.tabs.kinds.items.len);
+    try testing.expectEqual(6 + 1, wb.tabs.kinds.items.len);
     const kind = for (wb.tabs.kinds.items) |k| {
         if (std.mem.eql(u8, k.title, "Notes")) break k;
     } else return error.NoNotes;
@@ -361,7 +362,7 @@ test "a tab of many: New makes one, each with its own label and dot, gone when c
     // All of it goes with the plugin
     loaded.owner.close();
     frames.run(wb, 2);
-    try testing.expectEqual(5, wb.tabs.kinds.items.len);
+    try testing.expectEqual(6, wb.tabs.kinds.items.len);
     try testing.expectEqual(null, wb.tabs.findOne(key, "1"));
     loaded.deinitForTest();
 }
@@ -594,8 +595,9 @@ test "script document" {
     const heard = try messages.subscribeRuntime(&provider, Provider.onMessage);
     defer heard.unsubscribe();
 
+    wb.openNew(.script);
     frames.run(wb, 2);
-    const doc = wb.documents.items[3];
+    const doc = wb.documents.items[2];
     const session = doc.body.script.session;
     try testing.expectEqual(1, session);
     try testing.expectEqualStrings("New script", wb.scripts.find(session).?.label());
@@ -795,24 +797,24 @@ test "going places" {
     wb.openCode(text.start);
     wb.openCode(text.start + 16);
     frames.run(wb, 3);
-    try testing.expectEqual(5, wb.documents.items.len);
+    try testing.expectEqual(2, wb.documents.items.len);
     const code = wb.active_code.?;
     try testing.expectEqual(text.start + 16, code.body.code.code.selection().?.start);
 
     wb.openNew(.code);
     frames.run(wb, 2);
-    try testing.expectEqual(6, wb.documents.items.len);
-    const added = wb.documents.items[5];
-    try testing.expectEqualStrings("Disassembly 2###wraith/wraith/workbench/code/6", added.window().title);
+    try testing.expectEqual(3, wb.documents.items.len);
+    const added = wb.documents.items[2];
+    try testing.expectEqualStrings("Disassembly 2###wraith/wraith/workbench/code/3", added.window().title);
     try testing.expect(added.dock != 0);
     try testing.expectEqual(code.dock, added.dock);
 
     added.window().open = false;
     code.window().open = false;
     frames.run(wb, 1);
-    try testing.expectEqual(4, wb.documents.items.len);
+    try testing.expectEqual(1, wb.documents.items.len);
     wb.openCode(text.start);
-    try testing.expectEqual(5, wb.documents.items.len);
+    try testing.expectEqual(2, wb.documents.items.len);
 
     // From another UI it waits for the next frame
     wb.going.put(.{ .memory = .{ .address = text.start, .len = 8, .highlight = null } });
@@ -839,8 +841,8 @@ test "schema document" {
     defer wb.destroy();
     wb.openSchema(path);
     frames.run(wb, 2);
-    const doc = wb.documents.items[5];
-    try testing.expectEqualStrings("player.sal###wraith/wraith/workbench/schema/6", doc.window().title);
+    const doc = wb.documents.items[2];
+    try testing.expectEqualStrings("player.sal###wraith/wraith/workbench/schema/3", doc.window().title);
     const editor = &doc.body.schema;
     try testing.expectEqual(null, editor.problem);
     // Base comes from the file next to it, and Vec3 from Wraith's, which aren't listed
@@ -869,11 +871,13 @@ test "schema document" {
     defer testing.allocator.free(written);
     try testing.expectEqualStrings(editor.source(), written);
     wb.openSchema(path);
-    try testing.expectEqual(6, wb.documents.items.len);
+    try testing.expectEqual(3, wb.documents.items.len);
 
-    try testing.expectEqual(null, wb.documents.items[2].body.schema.problem);
-    // The one it starts with is empty, the example only a hint
-    try testing.expectEqualStrings("", wb.documents.items[2].body.schema.source());
+    // A new one is empty, the example only a hint
+    wb.openNew(.schema);
+    const fresh = wb.documents.items[3];
+    try testing.expectEqual(null, fresh.body.schema.problem);
+    try testing.expectEqualStrings("", fresh.body.schema.source());
 }
 
 test "search panel" {
@@ -1065,9 +1069,10 @@ test "tweaks panel and editor" {
     defer wb.destroy();
     wb.tweaks = tweaks;
     wb.focus(.tweaks, null);
+    wb.openNewTweak(.tweak);
     frames.run(wb, 3);
 
-    // The one it starts with is new and empty, with no file till something's typed
+    // A new one is empty, with no file till something's typed
     const fresh = for (wb.documents.items) |d| {
         if (d.body == .tweak) break d;
     } else return error.NotOpened;
@@ -1170,6 +1175,8 @@ test "schemas and scripts go in the project once changed" {
     defer frames.deinit();
     const wb = try Workbench.create(testing.allocator, .{ .io = io, .project = project });
     defer wb.destroy();
+    wb.openNew(.schema);
+    wb.openNew(.script);
     frames.run(wb, 2);
     try testing.expect(!project.isDirty());
 
@@ -1725,4 +1732,91 @@ test "what writes and reads" {
     defer frames.deinit();
     frames.run(wb, 5);
     try testing.expectEqual(reads.key, accesses.shown_key);
+}
+
+test "a texture from a library opens in one viewer, which says why it can't copy it" {
+    const sdk = @import("wraith_sdk");
+    const W = @import("wraith_api").wraith;
+    const sal = @import("wraith_api").salamander;
+    const Loaded = @import("../../PluginLoader.zig").Loaded;
+    const area = @import("../../host/resources_area.zig");
+    const wraith = @import("../../host/wraith.zig");
+    const L = W.Resources.Library;
+    var frames = try Frames.init();
+    defer frames.deinit();
+    const wb = try Workbench.create(testing.allocator, .{});
+    defer wb.destroy();
+
+    const Pictures = struct {
+        pub fn describe(_: *@This()) W.Resources.LibraryInfo {
+            return .{ .title = "Pictures", .help = "" };
+        }
+        pub fn listFiles(_: *@This()) sal.Plain(L, "listFiles") {
+            return &.{.{ .path = "hero", .name = "Hero", .kind = .asset, .type = "Texture2D" }};
+        }
+        pub fn listInside(_: *@This(), _: []const u8) sal.Plain(L, "listInside") {
+            return error.NotFound;
+        }
+        pub fn read(_: *@This(), _: []const u8, _: u64) sal.Plain(L, "read") {
+            return error.NotFound;
+        }
+        pub fn texture(_: *@This(), _: []const u8) sal.Plain(L, "texture") {
+            return .{ .api = .opengl, .handle = 3, .state = 0, .format = 0, .width = 4, .height = 4, .mips = 1, .crop_x = 0, .crop_y = 0, .crop_width = 0, .crop_height = 0 };
+        }
+        pub fn pathOf(_: *@This(), id: W.Resources.Id) sal.Plain(L, "pathOf") {
+            return if (std.mem.eql(u8, id.text, "hero.png")) "hero" else error.NotFound;
+        }
+    };
+    var game: Loaded = undefined;
+    game.initForTest(testing.allocator, "unity");
+    defer {
+        game.deinitForTest();
+        wraith.forget(&game);
+    }
+    var pictures: Pictures = .{};
+    sdk.Owner.attach(game.root());
+    _ = try sdk.wraith.root().?.resources().addLibrary(.init(&pictures, sal.implement(L, Pictures)));
+    sdk.Owner.detach();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const id = (try area.shelves(arena.allocator()))[0].id;
+
+    wb.openTexture(id, "hero", "Hero", "Texture2D");
+    wb.openTexture(id, "hero", "Hero", "Texture2D");
+    var viewers: usize = 0;
+    var viewer: ?*@import("documents/TextureViewer.zig") = null;
+    for (wb.documents.items) |d| if (d.body == .texture) {
+        viewers += 1;
+        viewer = &d.body.texture;
+    };
+    try testing.expectEqual(1, viewers);
+    // No overlay in tests to copy it through
+    var tries: usize = 0;
+    while (viewer.?.load.?.poll() != .failed and tries < 500) : (tries += 1) {
+        frames.run(wb, 1);
+        tuft_sys.thread.sleepMs(2);
+    }
+    try testing.expectEqual(.no_overlay, viewer.?.load.?.failure);
+    frames.run(wb, 2);
+
+    // A request's texture is found by the plugin that reported it, and gets a viewer of its own
+    var asked: @import("../../host/textures.zig").Asked = .{ .plugin = .{}, .id = .init(.name, "chars", "hero.png", 0) };
+    asked.plugin.set("unity");
+    wb.openAskedTexture(asked, "hero.png", "Texture2D");
+    wb.openAskedTexture(asked, "hero.png", "Texture2D");
+    viewers = 0;
+    for (wb.documents.items) |d| if (d.body == .texture) {
+        viewers += 1;
+        viewer = &d.body.texture;
+    };
+    try testing.expectEqual(2, viewers);
+    tries = 0;
+    while (viewer.?.load.?.poll() != .failed and tries < 500) : (tries += 1) {
+        frames.run(wb, 1);
+        tuft_sys.thread.sleepMs(2);
+    }
+    // Found, it got as far as copying
+    try testing.expectEqual(.no_overlay, viewer.?.load.?.failure);
+    try testing.expectEqualStrings("hero", viewer.?.load.?.path);
+    frames.run(wb, 2);
 }

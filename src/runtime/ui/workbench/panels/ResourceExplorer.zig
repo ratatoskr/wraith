@@ -11,6 +11,8 @@ const Clip = ui.Clip;
 const imgui = @import("../../imgui.zig").c;
 
 const Jobs = @import("../../../Jobs.zig");
+const Workbench = @import("../Workbench.zig");
+const TextureViewer = @import("../documents/TextureViewer.zig");
 const Resources = @import("../../../Resources.zig");
 const area = @import("../../../host/resources_area.zig");
 
@@ -27,6 +29,8 @@ const preview_len = 512;
 /// What says it's working
 const working_color: ui.Color = .{ 1, 0.75, 0.3, 1 };
 
+/// Opens textures in viewers. Null in tests
+wb: ?*Workbench = null,
 shelves_arena: std.heap.ArenaAllocator = .init(gpa),
 shelves: []const area.Shelf = &.{},
 shelves_at: u64 = 0,
@@ -53,6 +57,9 @@ asked: Asked = .{},
 /// Into the files, and into what's inside it.
 picked: ?u32 = null,
 picked_inside: ?u32 = null,
+/// Double-clicked this frame, for their menus.
+file_activated: bool = false,
+inside_activated: bool = false,
 /// Into what's inside, the ones shown.
 shown: std.ArrayList(u32) = .empty,
 
@@ -205,6 +212,7 @@ fn drawFiles(self: *ResourceExplorer, shelf: area.Shelf) void {
             self.drawMatches();
         } else self.drawTree();
     }
+    self.fileCommands();
     ui.textDisabled("{d} files from {s}", .{ self.tree.items.len, shelf.plugin });
     ui.sameLine();
     {
@@ -248,6 +256,7 @@ fn drawMatches(self: *ResourceExplorer) void {
         n += 1;
         const picked = self.picked == @as(u32, @intCast(i));
         if (ui.selectable(ui.format("{s}###f{d}", .{ item.path, i }), picked) and !picked) self.pick(@intCast(i));
+        self.rowClicks(@intCast(i), picked);
     }
     if (n == 0) ui.textDisabled("{s}", .{if (self.only_opened) "Nothing here that the game's asked for." else "Nothing matches."});
 }
@@ -274,7 +283,37 @@ fn drawTree(self: *ResourceExplorer) void {
             const picked = self.picked == node.item;
             const row = ui.pickNode(label, .{ .picked = picked, .leaf = true });
             if (row.clicked and !picked) self.pick(node.item);
+            self.rowClicks(node.item, picked);
         }
+    }
+}
+
+/// Right-click picks it for its menu; double-click previews it.
+fn rowClicks(self: *ResourceExplorer, i: u32, picked: bool) void {
+    if (ui.isItemClicked(.right) and !picked) self.pick(i);
+    if (ui.isItemDoubleClicked()) self.file_activated = true;
+}
+
+/// The picked file's menu.
+fn fileCommands(self: *ResourceExplorer) void {
+    var menu = ui.commands("files", .{ .activated = self.file_activated });
+    defer menu.end();
+    self.file_activated = false;
+    const item: ?*const Item = if (self.picked) |i| &self.tree.items[i] else null;
+    self.previewItem(&menu, item);
+    if (menu.item(.{ .label = "Copy path", .chord = ui.copy_chord, .enabled = item != null, .tooltip = "Its path in its library" })) {
+        var clip: Clip = .{};
+        clip.line("{s}", .{item.?.path});
+        clip.copy();
+    }
+}
+
+/// Preview, for an item that's a texture. A double-click or Enter does it too.
+fn previewItem(self: *ResourceExplorer, menu: *ui.Commands, item: ?*const Item) void {
+    const texture = if (item) |it| self.wb != null and looksLikeTexture(it) else false;
+    if (menu.item(.{ .label = "Preview", .default = true, .enabled = texture, .tooltip = "Copies it from the GPU into a viewer" })) {
+        const it = item.?;
+        self.wb.?.openTexture(self.library, it.path, it.name, it.type);
     }
 }
 
@@ -375,10 +414,9 @@ fn drawInside(self: *ResourceExplorer) void {
         _ = ui.tableNextColumn();
         const picked = self.picked_inside == n;
         const name = if (it.name.len > 0) it.name else std.fs.path.basenamePosix(it.path);
-        if (ui.selectableWith(ui.format("{s}###i{d}", .{ name, n }), picked, .{ .span_columns = true }) and !picked) {
-            self.picked_inside = @intCast(n);
-            self.bytes.want(.{ .what = .bytes, .library = self.library, .path = it.path });
-        }
+        if (ui.selectableWith(ui.format("{s}###i{d}", .{ name, n }), picked, .{ .span_columns = true }) and !picked) self.pickInside(n, it);
+        if (ui.isItemClicked(.right) and !picked) self.pickInside(n, it);
+        if (ui.isItemDoubleClicked()) self.inside_activated = true;
         _ = ui.tableNextColumn();
         if (it.type.len > 0) ui.text("{s}", .{it.type}) else ui.textDisabled("{s}", .{@tagName(it.kind)});
         _ = ui.tableNextColumn();
@@ -390,9 +428,16 @@ fn drawInside(self: *ResourceExplorer) void {
     self.insideCommands(items);
 }
 
+fn pickInside(self: *ResourceExplorer, n: u32, it: *const Item) void {
+    self.picked_inside = n;
+    self.bytes.want(.{ .what = .bytes, .library = self.library, .path = it.path });
+}
+
 fn insideCommands(self: *ResourceExplorer, items: []const Item) void {
-    var menu = ui.commands("inside", .{});
+    var menu = ui.commands("inside", .{ .activated = self.inside_activated });
     defer menu.end();
+    self.inside_activated = false;
+    self.previewItem(&menu, if (self.picked_inside) |n| (if (n < items.len) &items[n] else null) else null);
     if (menu.item(.{ .label = "Copy path", .chord = ui.copy_chord, .enabled = self.picked_inside != null, .tooltip = "The picked one's path in its library" })) {
         var clip: Clip = .{};
         clip.line("{s}", .{items[self.picked_inside.?].path});
@@ -440,6 +485,11 @@ fn drawHex(bytes: []const u8) void {
         for (row) |b| w.writeByte(if (b >= 0x20 and b < 0x7F) b else '.') catch {};
         ui.text("{x:0>4}  {s}", .{ at, w.buffered() });
     }
+}
+
+/// Its library names it a texture, like Unity's `Texture2D`.
+fn looksLikeTexture(item: *const Item) bool {
+    return TextureViewer.shows(item.type);
 }
 
 fn matches(item: *const Item, text: []const u8) bool {

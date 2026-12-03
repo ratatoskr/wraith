@@ -24,6 +24,13 @@ pub fn setOverlay(o: ?*Overlay) void {
     overlay = o;
 }
 
+/// Copies a game texture back through the overlay. False with no overlay, and the sink hears nothing. Any thread.
+pub fn readTexture(request: @import("tuft_imgui").readback.Request) bool {
+    const o = overlay orelse return false;
+    o.host.readTexture(request);
+    return true;
+}
+
 pub fn isAvailable(_: *Loaded) bool {
     return overlay != null;
 }

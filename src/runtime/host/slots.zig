@@ -442,6 +442,8 @@ pub const Taken = struct {
     len: usize = 0,
     /// Past `inline_buf`, all of them
     more: std.ArrayList(*Entry) = .empty,
+    /// Where `more` came from and goes back to, so a caller each frame keeps its room
+    spare: ?*std.ArrayList(*Entry) = null,
 
     pub fn items(self: *Taken) []*Entry {
         return if (self.more.items.len > 0) self.more.items else self.inline_buf[0..self.len];
@@ -466,13 +468,29 @@ pub const Taken = struct {
             if (std.mem.indexOfScalar(*Entry, held.items, e)) |at| _ = held.swapRemove(at);
             e.put();
         }
+        // A take inside this one may have handed its list back already; the bigger's kept
+        if (self.spare) |s| if (self.more.capacity > s.capacity) {
+            s.deinit(gpa);
+            s.* = self.more;
+            s.clearRetainingCapacity();
+            return;
+        };
         self.more.deinit(gpa);
     }
 };
 
 /// The live ones in `slot`, however many. On the slot's thread.
 pub fn take(slot: Slot) Taken {
-    var out: Taken = .{};
+    return takeInto(slot, null);
+}
+
+/// `take`, growing into `spare` past the first few, and handing it back at `end`. Free it with the slots' allocator.
+pub fn takeInto(slot: Slot, spare: ?*std.ArrayList(*Entry)) Taken {
+    var out: Taken = .{ .spare = spare };
+    if (spare) |s| {
+        out.more = s.*;
+        s.* = .empty;
+    }
     {
         lock.lockShared();
         defer lock.unlockShared();

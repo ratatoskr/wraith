@@ -447,6 +447,23 @@ fn forgetOldProjectFile(self: *Shell) void {
     game.save() catch |err| log.warn("Couldn't save the game's settings: {t}", .{err});
 }
 
+/// Whether texture viewers flip this game's textures. Any thread.
+pub fn textureFlip(self: *Shell) bool {
+    const game = self.options.game orelse return false;
+    self.settings_lock.lock();
+    defer self.settings_lock.unlock();
+    return game.value.texture_flip;
+}
+
+pub fn setTextureFlip(self: *Shell, on: bool) void {
+    const game = self.options.game orelse return;
+    self.settings_lock.lock();
+    defer self.settings_lock.unlock();
+    if (game.value.texture_flip == on) return;
+    game.value.texture_flip = on;
+    game.save() catch |err| log.warn("Couldn't save whether textures flip: {t}", .{err});
+}
+
 /// Where the file dialogs start. Empty if they never ran.
 pub fn projectFolder(self: *Shell, gpa: std.mem.Allocator) ![]u8 {
     const game = self.options.game orelse return gpa.dupe(u8, "");

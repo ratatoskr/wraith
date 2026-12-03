@@ -18,6 +18,8 @@ const MemoryViewer = @import("documents/MemoryViewer.zig");
 const ScriptEditor = @import("documents/ScriptEditor.zig");
 const SchemaEditor = @import("documents/SchemaEditor.zig");
 const TweakEditor = @import("documents/TweakEditor.zig");
+const TextureViewer = @import("documents/TextureViewer.zig");
+const textures = @import("../../host/textures.zig");
 
 const max_documents = 32;
 
@@ -32,6 +34,7 @@ pub const Document = struct {
         script: ScriptEditor,
         schema: SchemaEditor,
         tweak: TweakEditor,
+        texture: TextureViewer,
     },
 
     /// Its tab's, which the Workbench's tabs keep.
@@ -58,6 +61,7 @@ fn kindTitle(kind: Kind) []const u8 {
         .script => "Script",
         .schema => "Schema",
         .tweak => "Tweak",
+        .texture => "Texture",
     };
 }
 
@@ -69,6 +73,7 @@ fn kindOrder(kind: Kind) i32 {
         .script => 20_000,
         .schema => 20_100,
         .tweak => 20_200,
+        .texture => 20_300,
     };
 }
 
@@ -93,8 +98,9 @@ pub const KindTab = struct {
         return .{ .title = d.label(), .unsaved = d.body == .schema and !d.body.schema.saved };
     }
 
-    /// View's New.
+    /// View's New. Textures open from the Resources explorer instead.
     pub fn create(self: *KindTab) []const u8 {
+        if (self.kind == .texture) return "";
         const d = make(self.wb, self.kind) catch |err| {
             self.wb.fail("Couldn't open another: {t}", .{err});
             return "";
@@ -163,7 +169,7 @@ pub fn go(self: *Workbench, request: Navigator.Request) void {
             focusOnceActive(self, doc);
         },
         .address => |address| switch (self.last_kind) {
-            .code, .script, .schema, .tweak => go(self, .{ .code = address }),
+            .code, .script, .schema, .tweak, .texture => go(self, .{ .code = address }),
             .memory => go(self, .{ .memory = .{ .address = address, .len = 1, .highlight = null } }),
         },
     }
@@ -233,6 +239,7 @@ pub fn newDocument(self: *Workbench, kind: Kind) !*Document {
             .script => .{ .script = .{ .wb = self } },
             .schema => .{ .schema = .{ .wb = self, .view = .{ .allocator = self.allocator, .symbols = Names.global_symbols, .claims = .local } } },
             .tweak => .{ .tweak = .{ .wb = self } },
+            .texture => .{ .texture = .{ .wb = self } },
         },
     };
     // Its tab's ID is its kind and id, so it keeps its spot. Empty ones are new till saved somewhere
@@ -242,6 +249,7 @@ pub fn newDocument(self: *Workbench, kind: Kind) !*Document {
         .script => "New script",
         .schema => "New schema",
         .tweak => "New tweak",
+        .texture => "Texture",
     };
     const others = countOf(self, kind);
     if (others == 0) {
@@ -262,7 +270,7 @@ pub fn newDocument(self: *Workbench, kind: Kind) !*Document {
     switch (kind) {
         .code => self.active_code = doc,
         .memory => self.active_memory = doc,
-        .script, .schema, .tweak => {},
+        .script, .schema, .tweak, .texture => {},
     }
     return doc;
 }
@@ -317,6 +325,7 @@ pub fn freeDocument(self: *Workbench, d: *Document) void {
         .script => |*s| s.deinit(),
         .schema => |*l| l.deinit(),
         .tweak => |*t| t.deinit(),
+        .texture => |*t| t.deinit(),
         else => {},
     }
     self.allocator.destroy(d);
@@ -513,6 +522,46 @@ pub fn openSchema(self: *Workbench, path: []const u8) void {
     doc.window().focus();
 }
 
+/// A game texture from a Resources library, or its viewer if it has one.
+pub fn openTexture(self: *Workbench, library: u64, path: []const u8, name: []const u8, type_: []const u8) void {
+    for (self.documents.items) |d| switch (d.body) {
+        .texture => |*t| if (d.window().open and t.isOf(library, path)) return d.window().focus(),
+        else => {},
+    };
+    const doc = newDocument(self, .texture) catch |err| {
+        self.fail("Couldn't open it: {t}", .{err});
+        return;
+    };
+    doc.body.texture.open(library, path, name, type_) catch |err| {
+        _ = self.documents.pop();
+        freeDocument(self, doc);
+        self.fail("Couldn't open it: {t}", .{err});
+        return;
+    };
+    retitle(doc, if (name.len > 0) name else std.fs.path.basenamePosix(path));
+    doc.window().focus();
+}
+
+/// The item an id a plugin reported names, like a request's, once it's found in the plugin's libraries.
+pub fn openAskedTexture(self: *Workbench, asked: textures.Asked, name: []const u8, type_: []const u8) void {
+    for (self.documents.items) |d| switch (d.body) {
+        .texture => |*t| if (d.window().open and t.isAsked(&asked)) return d.window().focus(),
+        else => {},
+    };
+    const doc = newDocument(self, .texture) catch |err| {
+        self.fail("Couldn't open it: {t}", .{err});
+        return;
+    };
+    doc.body.texture.openAsked(asked, name, type_) catch |err| {
+        _ = self.documents.pop();
+        freeDocument(self, doc);
+        self.fail("Couldn't open it: {t}", .{err});
+        return;
+    };
+    retitle(doc, if (name.len > 0) name else std.fs.path.basenamePosix(asked.id.text.message()));
+    doc.window().focus();
+}
+
 pub fn openNew(self: *Workbench, kind: Kind) void {
     const doc = make(self, kind) catch |err| {
         self.fail("Couldn't open another: {t}", .{err});
@@ -554,7 +603,7 @@ fn drawBody(self: *Workbench, d: *Document) void {
         switch (d.body) {
             .code => self.active_code = d,
             .memory => self.active_memory = d,
-            .script, .schema, .tweak => {},
+            .script, .schema, .tweak, .texture => {},
         }
         if (d.body == .code or d.body == .memory) self.last_kind = d.body;
         if (d.body == .schema and d.body.schema.ownFile()) self.own_file_focused = true;

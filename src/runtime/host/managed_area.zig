@@ -148,8 +148,10 @@ pub const Impl = struct {
         if (!g.running()) return error.NotRunning;
         const lease = held_cleanup.lease(&loaded.owner) orelse return error.Failed;
         defer lease.end();
-        // Pinned, so `heldAt` stays put under CoreCLR too
-        return keep(loaded, g.call(Runtime.newHandle, .{ @as(*ManagedRuntime.Object, @ptrFromInt(object)), true }) catch 0);
+        // Pinned under CoreCLR, so `heldAt` stays put. Mono's and IL2CPP's don't move, and pinning there is
+        // slow enough to stall a frame of holds
+        const pinned = g.rt == .coreclr;
+        return keep(loaded, g.call(Runtime.newHandle, .{ @as(*ManagedRuntime.Object, @ptrFromInt(object)), pinned }) catch 0);
     }
 
     pub fn holdGameHandle(loaded: *Loaded, gc: usize) sal.Plain(Managed, "holdGameHandle") {
@@ -519,8 +521,11 @@ fn objectClass(rt: *const Runtime, address: usize) E!*Class {
         if (!likeMethodTable(class_at, @intFromPtr(object))) return error.Unreadable;
     }
     const image = rt.classImage(@ptrFromInt(class_at)) orelse return error.Unreadable;
-    const list = rt.assemblies(gpa) catch return error.Failed;
-    defer gpa.free(list);
+    // On the stack, since every field read and call checks this
+    var buf: [2048]usize = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(std.mem.sliceAsBytes(&buf));
+    const list = rt.assemblies(fba.allocator()) catch rt.assemblies(gpa) catch return error.Failed;
+    defer if (!fba.ownsSlice(std.mem.sliceAsBytes(list))) gpa.free(list);
     for (list) |asm_entry| {
         if (rt.assemblyImage(asm_entry) == image) return rt.objectClass(@ptrFromInt(address)) orelse error.Unreadable;
     }

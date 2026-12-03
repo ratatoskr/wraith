@@ -9,10 +9,14 @@ const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 
 const Resources = @import("../../../Resources.zig");
+const Workbench = @import("../Workbench.zig");
+const TextureViewer = @import("../documents/TextureViewer.zig");
 const Clip = @import("wraith_ui").Clip;
 const Entry = Resources.Entry;
 const Kind = Resources.Kind;
 
+/// Opens textures in viewers. Null in tests
+wb: ?*Workbench = null,
 /// Render thread only, oldest at `head`.
 entries: [Resources.capacity]Entry = undefined,
 head: usize = 0,
@@ -63,9 +67,15 @@ pub fn draw(self: *ResourcesPanel) void {
     if (self.follow and added and ui.getScrollY() >= ui.getScrollMaxY()) ui.setScrollHereY(1);
     table.end();
 
-    var menu = ui.commands("requests", .{});
+    var menu = ui.commands("requests", .{ .activated = self.picked.activated });
     defer menu.end();
     const any = self.picked.count() > 0;
+    const texture = self.textureEntry(count);
+    if (menu.item(.{ .label = "Preview", .default = true, .enabled = texture != null, .tooltip = "Copies the texture it asked for from the GPU into a viewer" })) {
+        const e = texture.?;
+        self.wb.?.openAskedTexture(.{ .plugin = e.source, .id = e.ids[0] }, std.fs.path.basenamePosix(e.ids[0].text.message()), e.type.message());
+    }
+    menu.separator();
     if (menu.item(.{ .label = "Copy", .chord = devtools.keys.copy, .enabled = any, .tooltip = "The picked lines as shown" })) {
         var clip: Clip = .{};
         for (self.shown[0..count]) |i| {
@@ -90,6 +100,20 @@ pub fn draw(self: *ResourcesPanel) void {
         self.len = 0;
         self.picked.clear();
     }
+}
+
+/// The line in focus, else the first picked, if it's an asset that may be a texture.
+fn textureEntry(self: *const ResourcesPanel, count: usize) ?*const Entry {
+    if (self.wb == null) return null;
+    const e = for (self.shown[0..count]) |i| {
+        const e = self.at(i);
+        if (self.picked.current == e.seq and self.picked.contains(e.seq)) break e;
+    } else for (self.shown[0..count]) |i| {
+        const e = self.at(i);
+        if (self.picked.contains(e.seq)) break e;
+    } else return null;
+    if (e.kind != .asset or e.id_count == 0 or !TextureViewer.mayShow(e.type.message())) return null;
+    return e;
 }
 
 fn drawRow(picking: anytype, row: usize, e: *const Entry) void {

@@ -97,6 +97,18 @@ pub const scriptDocument = Documents.scriptDocument;
 pub const openScript = Documents.openScript;
 pub const closeScript = Documents.closeScript;
 pub const openTweak = Documents.openTweak;
+pub const openTexture = Documents.openTexture;
+pub const openAskedTexture = Documents.openAskedTexture;
+
+/// Whether texture viewers flip, kept with the game.
+pub fn textureFlip(self: *Workbench) bool {
+    return if (self.shell) |shell| shell.textureFlip() else self.texture_flip;
+}
+
+pub fn setTextureFlip(self: *Workbench, on: bool) void {
+    self.texture_flip = on;
+    if (self.shell) |shell| shell.setTextureFlip(on);
+}
 pub const closeTweak = Documents.closeTweak;
 pub const openSchema = Documents.openSchema;
 pub const openProjectSchema = Documents.openProjectSchema;
@@ -268,6 +280,8 @@ io: ?std.Io,
 overlay: ?*Overlay,
 /// Null in tests.
 shell: ?*Shell,
+/// Texture viewers flip, for the session when there's no game to keep it with.
+texture_flip: bool = false,
 /// The project's tweaks, set by the shell. Null without a project.
 tweaks: ?*Tweaks = null,
 /// Shared with the overlay's Tweaks window. Without it the Tweaks panel keeps its own.
@@ -404,6 +418,8 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
             .registers = .{ .wb = self },
             .breakpoints = .{ .wb = self },
             .tweaks = .{ .wb = self },
+            .explorer = .{ .wb = self },
+            .resources = .{ .wb = self },
         },
         .groups = undefined,
     };
@@ -419,12 +435,9 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*Workbench {
         self.project = project;
         self.panels.addresses.useProject(project);
     }
-    // One of each to start, so the layout has them and their spots are kept
+    // Disassembly and Memory to start, so the layout has them and their spots are kept
     _ = try Documents.newDocument(self, .code);
     _ = try Documents.newDocument(self, .memory);
-    _ = try Documents.newSchemaDocument(self, null);
-    _ = try Documents.newScriptDocument(self, null);
-    _ = try Documents.newTweakDocument(self, .tweak);
     // No focus on appearing, or the last one made would keep its tab in front
     for (self.documents.items) |d| d.window().flags.no_focus_on_appearing = true;
     self.starting_documents = self.documents.items.len;
@@ -518,6 +531,7 @@ pub const Tag = enum {
     script,
     schema,
     tweak,
+    texture,
 };
 
 pub const Target = struct { tag: Tag, id: ?u32 = null };
@@ -1066,6 +1080,8 @@ fn drawMenuBar(self: *Workbench) void {
         }
         if (self.tabs.kinds.items.len > 0) ui.separator();
         for (self.tabs.kinds.items) |k| {
+            // Textures open from the Resources explorer
+            if (self.doc_entries.get(.texture)) |e| if (std.mem.eql(u8, k.key, e.label)) continue;
             var buf: [80]u8 = undefined;
             const label = std.fmt.bufPrintSentinel(&buf, "New {s}", .{k.title}, 0) catch continue;
             if (ui.menuItem(label, .{})) self.tabs.newOne(k.key);

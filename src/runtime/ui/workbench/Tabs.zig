@@ -77,6 +77,8 @@ pub const Places = struct {
 
 list: std.ArrayList(*Tab) = .empty,
 kinds: std.ArrayList(Kind) = .empty,
+/// For taking the slot's entries each frame without allocating
+spare: std.ArrayList(*slots.Entry) = .empty,
 next_sub: u32 = 1,
 
 pub fn deinit(self: *Tabs) void {
@@ -84,18 +86,19 @@ pub fn deinit(self: *Tabs) void {
     self.list.deinit(gpa);
     for (self.kinds.items) |k| freeKind(k);
     self.kinds.deinit(gpa);
+    self.spare.deinit(gpa);
 }
 
 /// A window for what's new in the slot, and none for what's gone. Workbench thread.
 pub fn sync(self: *Tabs) void {
-    var held = slots.take(.workbench);
+    var held = slots.takeInto(.workbench, &self.spare);
     defer held.end();
     self.update(held.items());
 }
 
 /// Each frame on the Workbench's thread. `before` runs before each window.
 pub fn draw(self: *Tabs, places: Places, before: ui.WindowSystem.Hook) void {
-    var held = slots.take(.workbench);
+    var held = slots.takeInto(.workbench, &self.spare);
     defer held.end();
     const taken = held.items();
     slots.settle(taken);

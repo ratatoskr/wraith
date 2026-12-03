@@ -33,7 +33,7 @@ pub const Id = struct {
         return id;
     }
 
-    fn eql(a: *const Id, b: *const Id) bool {
+    pub fn eql(a: *const Id, b: *const Id) bool {
         return a.form == b.form and a.value == b.value and
             std.mem.eql(u8, a.scope.message(), b.scope.message()) and
             std.mem.eql(u8, a.text.message(), b.text.message());

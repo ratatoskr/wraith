@@ -109,6 +109,27 @@ namespace Resources {
         bool container;
     }
 
+    // A texture on the GPU, for the Workbench's texture viewer.
+    struct Texture {
+        GraphicsApi api;
+        // An `ID3D11Texture2D`, `ID3D10Texture2D`, `ID3D12Resource` or `IDirect3DTexture9` with a ref
+        // Wraith releases, a GL texture name, or a `VkImage`
+        u64 handle;
+        // D3D12's resource state or Vulkan's image layout between frames. 0 for shader read
+        u32 state;
+        // A `VkFormat`, for Vulkan
+        u32 format;
+        u32 width;
+        u32 height;
+        u32 mips;
+        // The part that's the item, like a sprite's in its atlas, in mip 0 texels from the first row the GPU
+        // keeps. 0 wide for all of it
+        u32 crop_x;
+        u32 crop_y;
+        u32 crop_width;
+        u32 crop_height;
+    }
+
     struct LibraryInfo {
         // Its tab in the explorer, like "Bundles". Defaults to the plugin's name
         string title;
@@ -128,6 +149,10 @@ namespace Resources {
         []Resources.Item!ResourceError listInside(string path);
         // An item's bytes, at most `max`
         blob!ResourceError read(string path, u64 max);
+        // An item's texture on the GPU, for ones that are textures. `NotFound` for the rest
+        Resources.Texture!ResourceError texture(string path);
+        // The path of its item that an id it reported names, like a request's. `NotFound` if there's none
+        string!ResourceError pathOf(Resources.Id id);
     }
 
     // A library in the explorer.

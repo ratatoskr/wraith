@@ -19,6 +19,9 @@ project_folder: []const u8 = "",
 
 tweaks: Tweaks = .{},
 
+/// Texture viewers show bottom row first, as the game keeps them.
+texture_flip: bool = false,
+
 /// How the tweak lists are laid out, by `TweakLayout`'s ids.
 tweak_layout: Layout = .{},
 

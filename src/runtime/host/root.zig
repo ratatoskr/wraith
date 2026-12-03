@@ -76,6 +76,9 @@ test {
     _ = sound;
     _ = resources;
     _ = @import("../Resources.zig");
+    _ = @import("textures.zig");
+    _ = @import("../ui/TextureView.zig");
+    _ = @import("../ui/workbench/documents/TextureViewer.zig");
     _ = workbench_panels;
     _ = slots;
     _ = windows;
