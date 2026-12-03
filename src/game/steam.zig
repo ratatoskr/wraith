@@ -40,6 +40,7 @@ const anticheat = std.StaticStringMap(Product).initComptime(.{
 
     .{ "1808500", .denuvo }, // ARC Raiders
     .{ "2767030", .netease_security }, // Marvel Rivals
+    .{ "1817230", .denuvo }, // Hi-Fi Rush
 });
 
 pub fn anticheatOf(app_id: []const u8) ?Product {
