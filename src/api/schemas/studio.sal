@@ -1,0 +1,132 @@
+// The Studio for scripts: its characters and their bones, posing them, the free camera, keys and the
+// clock. Reading's any thread; changing is the render thread's, see `Threads.toRender`. Changes are
+// one undo step once `snapshot` is called.
+
+namespace Wraith;
+
+error StudioError {
+    // Posing or the scene hasn't started
+    Unavailable = 1,
+    // Changes go on the render thread
+    WrongThread,
+    // No such character, bone or chain, or it's gone
+    NotFound,
+    // It hasn't been posed yet, so where its bones are isn't known
+    NotPosed,
+    // There's no camera on screen to key
+    NoCamera,
+    Failed,
+}
+
+namespace Studio {
+    // A character, as `characters` gives it. Stable while it's around.
+    struct Ref {
+        u64 owner;
+        Scene.Kind kind;
+        u64 key;
+    }
+
+    struct Character {
+        Ref ref;
+        string name;
+    }
+
+    // A bone as posed this frame, in the world.
+    struct Bone {
+        string name;
+        // Index of its parent, -1 for a root. Parents come first
+        i32 parent;
+        Vec3 position;
+        Quat rotation;
+    }
+
+    struct Shape {
+        string mesh;
+        string name;
+        // As posed this frame
+        f32 weight;
+    }
+
+    // Where the camera is, its turn from the world's own axes, and its vertical field of view in
+    // degrees, 0 for the game's.
+    struct Shot {
+        Vec3 position;
+        Quat rotation;
+        f32 fov;
+    }
+
+    // The world's own axes, as the game lays them out. A camera with no turn looks along `look`.
+    struct Axes {
+        Vec3 up;
+        Vec3 look;
+        Vec3 right;
+    }
+
+    // How a key leads to the next.
+    enum Interp : u8 {
+        // Eased through the keys around it
+        smooth,
+        linear,
+        // Held till the next
+        step,
+    }
+}
+
+trait Studio {
+    // Every character with a name.
+    []Studio.Character characters();
+    // Its bones, as posed this frame.
+    []Studio.Bone!StudioError bones(Studio.Ref character);
+    []Studio.Shape!StudioError shapes(Studio.Ref character);
+
+    // A bone's change from its animation, in its own axes, as the Pose tab edits it.
+    void!StudioError setBone(Studio.Ref character, string bone, Posing.Transform change);
+    // Back to its animation.
+    void!StudioError clearBone(Studio.Ref character, string bone);
+    // A shape's weight, 0 to 1, in place of the game's. An empty `mesh` is every mesh's shape of that name.
+    void!StudioError setShape(Studio.Ref character, string mesh, string shape, f32 weight);
+    void!StudioError clearShape(Studio.Ref character, string mesh, string shape);
+    // Every bone at rest, where its engine knows it.
+    void!StudioError restPose(Studio.Ref character);
+    // Every edit and IK chain off.
+    void!StudioError reset(Studio.Ref character);
+
+    // An IK chain ending at `tip`, `bones` long with it, reaching for where the tip is now. An empty
+    // solver is `wraith.ccd`, see `Ik.Info` for the rest.
+    void!StudioError addChain(Studio.Ref character, string tip, u32 bones, string solver);
+    // Where the chain ending at `tip` reaches for, in the world.
+    void!StudioError setIkTarget(Studio.Ref character, string tip, Vec3 position);
+    // How much of the way, 0 for its animation, 1 for all the way.
+    void!StudioError setIkWeight(Studio.Ref character, string tip, f32 weight);
+    void!StudioError removeChain(Studio.Ref character, string tip);
+
+    // Where the camera on screen is, or null before the game's handed one over.
+    ?Studio.Shot camera();
+    // Puts the free camera there, turning it on.
+    void!StudioError setCamera(Studio.Shot shot);
+    // From `position` looking at `target`, upright, with `fov` in degrees, 0 to keep it.
+    void!StudioError aimCamera(Vec3 position, Vec3 target, f32 fov);
+    // The world's axes, for turns of a script's own, or null before the game's said.
+    ?Studio.Axes worldAxes();
+
+    // Keys every bone, shape and IK chain of its that's edited or keyed already, at `time` in seconds.
+    void!StudioError keyPose(Studio.Ref character, f64 time);
+    // Keys the camera on screen where it is now.
+    void!StudioError keyCamera(f64 time);
+    // How every key of its at `time` leads to the next.
+    void!StudioError setKeyInterp(Studio.Ref character, f64 time, Studio.Interp interp);
+    void!StudioError setCameraKeyInterp(f64 time, Studio.Interp interp);
+    void!StudioError clearKeys(Studio.Ref character);
+    void!StudioError clearCameraKeys();
+
+    // The clock, in seconds.
+    f64 time();
+    bool playing();
+    void!StudioError seek(f64 time);
+    void!StudioError play(bool on);
+    // How fast it plays clips and keys, 1 for real time.
+    void!StudioError setRate(f64 rate);
+
+    // What's changed since the last one, as one undo step.
+    void!StudioError snapshot();
+}

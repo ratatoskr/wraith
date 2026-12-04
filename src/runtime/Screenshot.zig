@@ -56,6 +56,16 @@ asked_ns: u64 = 0,
 subscription: capture.Subscription = undefined,
 /// The last one saving. Joined before the next starts, and when it goes.
 saver: ?*Jobs.Pending = null,
+/// Who asked for the one in flight, if not the key.
+waiter: ?Waiter = null,
+
+/// Told once a shot it asked for is saved, with the PNG's path, or null if it wasn't. Any thread.
+pub const Waiter = struct {
+    ctx: *anyopaque,
+    done: *const fn (ctx: *anyopaque, png: ?[]const u8) void,
+};
+
+pub const Took = enum { started, no_frames, busy };
 
 /// Wraith's settings, carried over from the plugin.
 const ids = struct {
@@ -142,6 +152,8 @@ pub fn deinit(self: *Screenshot) void {
     if (self.state.cmpxchgStrong(.waiting, .idle, .acq_rel, .acquire) == null) capture.unwant(self.point);
     if (self.saver) |p| p.wait();
     self.saver = null;
+    // One the overlay never finished copying
+    self.finish(null);
     inline for (.{ "folder", "clipboard", "exr", "overlay" }) |name| self.registry.remove(@field(self, name));
 }
 
@@ -153,22 +165,35 @@ fn keyPressed(ctx: *anyopaque, phase: Keybinds.Phase) void {
 
 /// The next frame. Render thread, like the key.
 pub fn take(self: *Screenshot) void {
-    if (!frame.framesOn()) {
-        _ = self.toasts.push(.{ .kind = .@"error", .title = title, .text = "There's no frame to take yet." });
-        return;
+    switch (self.request(null)) {
+        .started => {},
+        .no_frames => _ = self.toasts.push(.{ .kind = .@"error", .title = title, .text = "There's no frame to take yet." }),
+        .busy => _ = self.toasts.push(.{ .kind = .info, .title = title, .text = "Still saving the last one.", .seconds = 2 }),
     }
+}
+
+/// Like `take`, telling `waiter` once it's saved if it started. Render thread.
+pub fn request(self: *Screenshot, waiter: ?Waiter) Took {
+    if (!frame.framesOn()) return .no_frames;
     // The overlay may have stopped drawing since, so it'd never come
     if (core.timing.now() -| self.asked_ns > give_up_ns and self.state.cmpxchgStrong(.waiting, .idle, .acq_rel, .acquire) == null) {
         capture.unwant(self.point);
+        self.finish(null);
     }
-    if (self.state.load(.acquire) != .idle) {
-        _ = self.toasts.push(.{ .kind = .info, .title = title, .text = "Still saving the last one.", .seconds = 2 });
-        return;
-    }
+    if (self.state.load(.acquire) != .idle) return .busy;
     self.point = if (self.registry.get(self.overlay).toggle) .after_overlay else .before_overlay;
     self.asked_ns = core.timing.now();
+    self.waiter = waiter;
     self.state.store(.waiting, .release);
     capture.want(self.point);
+    return .started;
+}
+
+/// Tells the waiter, if there is one.
+fn finish(self: *Screenshot, png: ?[]const u8) void {
+    const w = self.waiter orelse return;
+    self.waiter = null;
+    w.done(w.ctx, png);
 }
 
 const give_up_ns = 2 * std.time.ns_per_s;
@@ -184,6 +209,7 @@ fn fire(self: *Screenshot, event: *const capture.Event) void {
             if (self.state.cmpxchgStrong(.waiting, .idle, .acq_rel, .acquire) == null) {
                 capture.unwant(point);
             } else if (self.state.cmpxchgStrong(.copying, .idle, .acq_rel, .acquire) != null) return;
+            self.finish(null);
             _ = self.toasts.push(.{ .kind = .@"error", .title = title, .text = "Couldn't capture the frame." });
         },
     }
@@ -203,6 +229,7 @@ const Shot = struct {
 fn startSaving(self: *Screenshot, image: *const api.Image) void {
     const pixels = self.allocator.dupe(u8, image.pixels) catch {
         self.state.store(.idle, .release);
+        self.finish(null);
         _ = self.toasts.push(.{ .kind = .@"error", .title = title, .text = "Not enough memory for the screenshot." });
         return;
     };
@@ -223,6 +250,7 @@ fn startSaving(self: *Screenshot, image: *const api.Image) void {
         self.saver = null;
         self.allocator.free(pixels);
         self.state.store(.idle, .release);
+        self.finish(null);
         log.err("Couldn't start saving the screenshot: {t}", .{err});
         _ = self.toasts.push(.{ .kind = .@"error", .title = title, .text = "Couldn't save the screenshot." });
         return;
@@ -239,10 +267,13 @@ fn saveShot(self: *Screenshot, shot: Shot) void {
         .clipboard = self.registry.get(self.clipboard).toggle,
         .exr = self.registry.get(self.exr).toggle,
     };
-    const result: Toasts.Toast = if (save(self.allocator, self.io, shot, options)) |saved|
-        .{ .kind = .success, .title = title, .text = if (saved.exr) "Saved, with an EXR." else "Saved." }
-    else |err| blk: {
+    const result: Toasts.Toast = if (save(self.allocator, self.io, shot, options)) |saved| blk: {
+        defer self.allocator.free(saved.png);
+        self.finish(saved.png);
+        break :blk .{ .kind = .success, .title = title, .text = if (saved.exr) "Saved, with an EXR." else "Saved." };
+    } else |err| blk: {
         log.err("Couldn't save the screenshot: {t}", .{err});
+        self.finish(null);
         break :blk .{ .kind = .@"error", .title = title, .text = "Couldn't save the screenshot." };
     };
     if (!self.toasts.update(busy, result)) _ = self.toasts.push(result);
@@ -255,7 +286,11 @@ const Options = struct {
     exr: bool,
 };
 
-const Saved = struct { exr: bool };
+const Saved = struct {
+    exr: bool,
+    /// The caller's.
+    png: []u8,
+};
 
 fn save(allocator: std.mem.Allocator, io: std.Io, shot: Shot, options: Options) !Saved {
     const linear = try tuft_image.linearFromCapture(allocator, shot);
@@ -277,22 +312,25 @@ fn save(allocator: std.mem.Allocator, io: std.Io, shot: Shot, options: Options) 
     };
     const png = try tuft_image.encodePng(allocator, rgba);
     defer allocator.free(png);
-    try write(allocator, io, folder, stamp, "png", png);
+    const png_path = try write(allocator, io, folder, stamp, "png", png);
+    errdefer allocator.free(png_path);
 
-    if (!options.exr or !linear.hdr) return .{ .exr = false };
+    if (!options.exr or !linear.hdr) return .{ .exr = false, .png = png_path };
     const exr = try tuft_image.encodeExr(allocator, linear);
     defer allocator.free(exr);
-    try write(allocator, io, folder, stamp, "exr", exr);
-    return .{ .exr = true };
+    allocator.free(try write(allocator, io, folder, stamp, "exr", exr));
+    return .{ .exr = true, .png = png_path };
 }
 
-fn write(allocator: std.mem.Allocator, io: std.Io, folder: []const u8, stamp: i64, extension: []const u8, bytes: []const u8) !void {
+/// The path it wrote, the caller's.
+fn write(allocator: std.mem.Allocator, io: std.Io, folder: []const u8, stamp: i64, extension: []const u8, bytes: []const u8) ![]u8 {
     const name = try std.fmt.allocPrint(allocator, "Screenshot-{d}.{s}", .{ stamp, extension });
     defer allocator.free(name);
     const path = try std.fs.path.join(allocator, &.{ folder, name });
-    defer allocator.free(path);
+    errdefer allocator.free(path);
     try Files.write(io, path, bytes);
     log.info("Saved {s}", .{path});
+    return path;
 }
 
 const testing = std.testing;
@@ -372,7 +410,43 @@ test "a key press saves the next frame, with an EXR for HDR, and carries the plu
     capture.deliver(.{ .failed = .before_overlay });
     try testing.expect(!capture.wants(.before_overlay));
     try testing.expectEqual(.idle, shot.state.load(.acquire));
+
+    // A waiter hears where it went, or that it didn't
+    var heard: Heard = .{};
+    try testing.expectEqual(.started, shot.request(heard.waiter()));
+    try testing.expectEqual(.busy, shot.request(heard.waiter()));
+    capture.deliver(.{ .started = .before_overlay });
+    capture.deliver(.{ .done = .{ .point = .before_overlay, .image = &image } });
+    shot.saver.?.wait();
+    shot.saver = null;
+    try testing.expect(std.mem.startsWith(u8, heard.png(), shots) and std.mem.endsWith(u8, heard.png(), ".png"));
+    heard = .{};
+    _ = shot.request(heard.waiter());
+    capture.deliver(.{ .failed = .before_overlay });
+    try testing.expect(heard.told and heard.len == 0);
 }
+
+const Heard = struct {
+    told: bool = false,
+    buf: [512]u8 = undefined,
+    len: usize = 0,
+
+    fn waiter(self: *Heard) Waiter {
+        return .{ .ctx = self, .done = done };
+    }
+
+    fn done(ctx: *anyopaque, path: ?[]const u8) void {
+        const self: *Heard = @ptrCast(@alignCast(ctx));
+        self.told = true;
+        const p = path orelse return;
+        @memcpy(self.buf[0..p.len], p);
+        self.len = p.len;
+    }
+
+    fn png(self: *const Heard) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
 
 fn lastToast(toasts: *const Toasts) []const u8 {
     const s = &toasts.slots[toasts.len - 1];

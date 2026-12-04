@@ -24,6 +24,7 @@ const camera_area = @import("camera_area.zig");
 const scene_area = @import("scene_area.zig");
 const posing_area = @import("posing_area.zig");
 const animation_area = @import("animation_area.zig");
+const studio_area = @import("studio_area.zig");
 const resources_area = @import("resources_area.zig");
 const world_area = @import("world_area.zig");
 const lists = @import("lists.zig");
@@ -125,6 +126,7 @@ pub const Tables = struct {
     camera: *const sal.Table(FreeCamera),
     posing: *const sal.Table(Posing),
     animation: *const sal.Table(animation_area.Area),
+    studio: *const sal.Table(studio_area.Area),
     resources: *const sal.Table(resources_area.Area),
     resource_feed: *const sal.Table(resources_area.FeedHandle),
     resource_watch: *const sal.Table(resources_area.WatchHandle),
@@ -223,6 +225,7 @@ pub fn tablesOf(loaded: *Loaded) ?*Tables {
         .camera = h.adopt(FreeCamera, sal.implement(FreeCamera, camera_area.CameraImpl), o) catch return null,
         .posing = h.adopt(Posing, sal.implement(Posing, posing_area.Impl), o) catch return null,
         .animation = h.adopt(animation_area.Area, sal.implement(animation_area.Area, animation_area.Impl), o) catch return null,
+        .studio = h.adopt(studio_area.Area, sal.implement(studio_area.Area, studio_area.Impl), o) catch return null,
         .resources = h.adopt(resources_area.Area, sal.implement(resources_area.Area, resources_area.Impl), o) catch return null,
         .resource_feed = h.adopt(resources_area.FeedHandle, sal.implement(resources_area.FeedHandle, resources_area.FeedImpl), o) catch return null,
         .resource_watch = h.adopt(resources_area.WatchHandle, sal.implement(resources_area.WatchHandle, resources_area.WatchImpl), o) catch return null,
@@ -343,6 +346,10 @@ const Root = struct {
 
     pub fn animation(loaded: *Loaded) sal.Object(animation_area.Area) {
         return area(loaded, animation_area.Area, "animation");
+    }
+
+    pub fn studio(loaded: *Loaded) sal.Object(studio_area.Area) {
+        return area(loaded, studio_area.Area, "studio");
     }
 
     pub fn scene(loaded: *Loaded) sal.Object(SceneArea) {
@@ -902,6 +909,10 @@ const DisplayImpl = struct {
             .before_overlay => .before_overlay,
             else => .after_overlay,
         });
+    }
+
+    pub fn screenshot(loaded: *Loaded) sal.Plain(Display, "screenshot") {
+        return host.capture.screenshot(loaded);
     }
 
     pub fn frameStats(loaded: *Loaded) W.Display.Stats {

@@ -52,70 +52,19 @@ fn infoOf(solvers: []const Info, id: []const u8) ?Info {
     return null;
 }
 
-/// How many bones a chain ending at `tip` can have.
-fn depthOf(bones: []const C.Bone, tip: []const u8) u32 {
-    const b = Posing.boneIndex(bones, tip) orelse return 0;
-    var buf: [Posing.max_chain]u32 = undefined;
-    return @intCast(Posing.chainOf(bones, b, Posing.max_chain, &buf).len);
-}
-
 fn drawAdd(s: *Scene, p: *Posing, e: Entity, bones: []const C.Bone, tip: []const u8, solvers: []const Info) void {
-    const depth = depthOf(bones, tip);
+    const depth = Posing.depthOf(bones, tip);
     if (ui.smallButton("Add IK")) ui.openPopup("##ik_add");
     ui.tooltip("Turn the bones above it so it reaches a target you move", .{});
     const menu = ui.popup("##ik_add") orelse return;
     defer menu.end();
     for (solvers) |info| {
         if (ui.menuItem(ui.format("{s}##{s}", .{ info.title, info.id }), .{ .enabled = info.min_bones <= depth })) {
-            p.setChain(e, newChain(p, e, bones, tip, info, depth));
+            p.setChain(e, p.newChain(e, bones, tip, info, null, host.game.metre()));
             s.undo.snapshot(s);
         }
         if (info.help.len > 0) ui.tooltip("{s}", .{info.help});
     }
-}
-
-/// Its bones as posed this frame, in the character's space.
-fn posedAt(p: *Posing, e: Entity, b: u32) ?Mat4 {
-    return p.posed.at(e, b);
-}
-
-/// A chain from `tip` with the target where the tip is now, so nothing moves.
-fn newChain(p: *Posing, e: Entity, bones: []const C.Bone, tip: []const u8, info: Info, depth: u32) own.IkChain {
-    const count = std.math.clamp(info.default_bones, info.min_bones, if (info.max_bones == 0) depth else @min(info.max_bones, depth));
-    // Close enough is a millimetre, in the game's units
-    var c: own.IkChain = .{ .tip = tip, .bones = count, .solver = info.id, .tolerance = 1e-3 * host.game.metre() };
-    const b = Posing.boneIndex(bones, tip) orelse return c;
-    const m = posedAt(p, e, b) orelse return c;
-    c.target = .{ .position = m.getTranslation(), .rotation = m.rotation() };
-    if (info.pole) c.pole = poleFromBend(p, e, bones, tip, count);
-    // Look at aims down the bone, toward its first child
-    if (std.mem.eql(u8, info.id, "wraith.look_at")) for (bones, 0..) |bone, i| {
-        if (bone.parent != b) continue;
-        const child = posedAt(p, e, @intCast(i)) orelse break;
-        const undo = m.inverse() orelse break;
-        c.options = ik.nearestAxis(undo.transformDir(child.getTranslation().sub(m.getTranslation())));
-        break;
-    };
-    return c;
-}
-
-/// Out from the chain's middle, the way it bends now, in the character's space. Null when it's straight.
-fn poleFromBend(p: *Posing, e: Entity, bones: []const C.Bone, tip: []const u8, count: u32) ?Vec3 {
-    const b = Posing.boneIndex(bones, tip) orelse return null;
-    var buf: [Posing.max_chain]u32 = undefined;
-    const idx = Posing.chainOf(bones, b, count, &buf);
-    if (idx.len < 3) return null;
-    const root = (posedAt(p, e, idx[0]) orelse return null).getTranslation();
-    const mid = (posedAt(p, e, idx[idx.len / 2]) orelse return null).getTranslation();
-    const end = (posedAt(p, e, idx[idx.len - 1]) orelse return null).getTranslation();
-    const line = end.sub(root);
-    const len = line.length();
-    if (len < 1e-5) return null;
-    const dir = line.scale(1 / len);
-    const rel = mid.sub(root);
-    const off = rel.sub(dir.scale(rel.dot(dir)));
-    if (off.length() < len * 1e-3) return null;
-    return mid.add(off.normalize().scale(len * 0.5));
 }
 
 /// A point in the character's space, in a chain's.
@@ -165,7 +114,7 @@ fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Po
     var dragged = false;
     var clicked = false;
     const info = infoOf(solvers, c.solver);
-    const depth = depthOf(bones, c.tip);
+    const depth = Posing.depthOf(bones, c.tip);
     drawKeyButton(s, p, e, c);
     ui.sameLine();
     ui.alignTextToFramePadding();
@@ -181,7 +130,7 @@ fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Po
             if (ui.selectable(ui.format("{s}##{s}", .{ i.title, i.id }), std.mem.eql(u8, i.id, c.solver)) and !std.mem.eql(u8, i.id, c.solver)) {
                 next.solver = i.id;
                 if (!i.takes(next.bones)) next.bones = std.math.clamp(i.default_bones, i.min_bones, if (i.max_bones == 0) depth else @min(i.max_bones, depth));
-                if (i.pole and next.pole == null) next.pole = inSpace(s, v, e, next.space, poleFromBend(p, e, bones, c.tip, next.bones));
+                if (i.pole and next.pole == null) next.pole = inSpace(s, v, e, next.space, p.poleFromBend(e, bones, c.tip, next.bones));
                 if (!std.mem.eql(u8, i.id, "wraith.look_at")) next.options = "";
                 clicked = true;
             }
@@ -220,7 +169,7 @@ fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Po
     if (info != null and info.?.pole) {
         var has = next.pole != null;
         if (ui.checkbox("Pole##ik", &has)) {
-            next.pole = if (has) inSpace(s, v, e, next.space, poleFromBend(p, e, bones, c.tip, next.bones)) orelse next.target.position.add(upMetre()) else null;
+            next.pole = if (has) inSpace(s, v, e, next.space, p.poleFromBend(e, bones, c.tip, next.bones)) orelse next.target.position.add(upMetre()) else null;
             clicked = true;
         }
         ui.tooltip("Where the bend points, like a knee or an elbow", .{});
@@ -234,7 +183,7 @@ fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Po
             if (actionDone()) clicked = true;
             ui.sameLine();
             if (ui.smallButton("From bend##ik")) {
-                if (inSpace(s, v, e, next.space, poleFromBend(p, e, bones, c.tip, next.bones))) |got| {
+                if (inSpace(s, v, e, next.space, p.poleFromBend(e, bones, c.tip, next.bones))) |got| {
                     next.pole = got;
                     clicked = true;
                 }

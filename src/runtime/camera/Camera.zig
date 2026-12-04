@@ -649,6 +649,20 @@ pub fn transform(self: *Camera) ?math.Mat4 {
     return rig.matrixOf(pose, basis);
 }
 
+/// The world's axes, once a game's plugin has handed a camera over. Any thread.
+pub fn worldBasis(self: *Camera) ?rig.Basis {
+    self.shared.acquire();
+    defer self.shared.release();
+    return if (self.shared.seen) self.shared.basis else null;
+}
+
+/// From `position` looking at `target`, upright, turning on. Render thread.
+pub fn aim(self: *Camera, position: math.Vec3, target: math.Vec3) void {
+    const b = self.worldBasis() orelse return;
+    const facing: rig.Camera = .{ .position = position, .aim = .target, .target = target, .rotation = .identity, .roll = 0, .fov = 0 };
+    self.setTransform(rig.matrixOf(.fromCamera(b, facing), b));
+}
+
 /// Puts it there, as `transform` gives, turning the free camera on to. Orbiting keeps its distance,
 /// moving what it orbits along. Straight there, with no easing to fight. Render thread.
 pub fn setTransform(self: *Camera, m: math.Mat4) void {

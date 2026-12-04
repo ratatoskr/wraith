@@ -38,6 +38,7 @@ const ShellSettings = @import("ShellSettings.zig");
 const Screenshot = @import("../../Screenshot.zig");
 const FreeCamera = @import("../../camera/Camera.zig");
 const camera_area = @import("../../host/camera_area.zig");
+const capture = @import("../../host/capture.zig");
 pub const DevPlugins = @import("DevPlugins.zig");
 pub const Registry = @import("../../settings/Registry.zig");
 const Chord = wraith_platform.input.Chord;
@@ -167,8 +168,10 @@ pub fn create(allocator: std.mem.Allocator, overlay: *Overlay, keybinds: *Keybin
         errdefer allocator.destroy(shot);
         try shot.init(allocator, io, registry, &overlay.host.toasts);
         self.screenshot = shot;
+        capture.setShooter(shot);
     }
     errdefer if (self.screenshot) |s| {
+        capture.setShooter(null);
         s.deinit();
         allocator.destroy(s);
     };
@@ -268,6 +271,7 @@ pub fn destroy(self: *Shell) void {
     }
     // Waits for one saving
     if (self.screenshot) |s| {
+        capture.setShooter(null);
         s.deinit();
         self.allocator.destroy(s);
     }

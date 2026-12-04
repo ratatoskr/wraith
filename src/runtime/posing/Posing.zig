@@ -1004,6 +1004,55 @@ fn putChain(self: *Posing, e: Entity, given: own.IkChain, track: bool) void {
     self.scene.set(own.IkChains, &self.chains, e, .{ .chains = next.items }) catch {};
 }
 
+/// How many bones a chain ending at `tip` can have.
+pub fn depthOf(bones: []const C.Bone, tip: []const u8) u32 {
+    const b = boneIndex(bones, tip) orelse return 0;
+    var buf: [max_chain]u32 = undefined;
+    return @intCast(chainOf(bones, b, max_chain, &buf).len);
+}
+
+/// A chain from `tip` with the target where the tip is now, so nothing moves. `count` bones, or the
+/// solver's own, within what it takes. Strings are the caller's.
+pub fn newChain(self: *Posing, e: Entity, bones: []const C.Bone, tip: []const u8, info: Solvers.Info, count: ?u32, metre: f32) own.IkChain {
+    const depth = depthOf(bones, tip);
+    const hi = if (info.max_bones == 0) depth else @min(info.max_bones, depth);
+    const n = std.math.clamp(count orelse info.default_bones, info.min_bones, @max(hi, info.min_bones));
+    // Close enough is a millimetre, in the game's units
+    var c: own.IkChain = .{ .tip = tip, .bones = n, .solver = info.id, .tolerance = 1e-3 * metre };
+    const b = boneIndex(bones, tip) orelse return c;
+    const m = self.posed.at(e, b) orelse return c;
+    c.target = .{ .position = m.getTranslation(), .rotation = m.rotation() };
+    if (info.pole) c.pole = self.poleFromBend(e, bones, tip, n);
+    // Look at aims down the bone, toward its first child
+    if (std.mem.eql(u8, info.id, "wraith.look_at")) for (bones, 0..) |bone, i| {
+        if (bone.parent != b) continue;
+        const child = self.posed.at(e, @intCast(i)) orelse break;
+        const undo = m.inverse() orelse break;
+        c.options = ik.nearestAxis(undo.transformDir(child.getTranslation().sub(m.getTranslation())));
+        break;
+    };
+    return c;
+}
+
+/// Out from the chain's middle, the way it bends now, in the character's space. Null when it's straight.
+pub fn poleFromBend(self: *Posing, e: Entity, bones: []const C.Bone, tip: []const u8, count: u32) ?math.Vec3 {
+    const b = boneIndex(bones, tip) orelse return null;
+    var buf: [max_chain]u32 = undefined;
+    const idx = chainOf(bones, b, count, &buf);
+    if (idx.len < 3) return null;
+    const root = (self.posed.at(e, idx[0]) orelse return null).getTranslation();
+    const mid = (self.posed.at(e, idx[idx.len / 2]) orelse return null).getTranslation();
+    const end = (self.posed.at(e, idx[idx.len - 1]) orelse return null).getTranslation();
+    const line = end.sub(root);
+    const len = line.length();
+    if (len < 1e-5) return null;
+    const dir = line.scale(1 / len);
+    const rel = mid.sub(root);
+    const off = rel.sub(dir.scale(rel.dot(dir)));
+    if (off.length() < len * 1e-3) return null;
+    return mid.add(off.normalize().scale(len * 0.5));
+}
+
 /// The chain ending at `tip`, with its strings in `a`.
 pub fn chainFor(self: *Posing, e: Entity, tip: []const u8, a: std.mem.Allocator) ?own.IkChain {
     const v = self.scene.view();

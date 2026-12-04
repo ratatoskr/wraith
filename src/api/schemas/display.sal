@@ -59,6 +59,8 @@ error CaptureError {
     Failed,
     // Its wraith.json doesn't list "capture" in "permissions"
     NotDeclared,
+    // A screenshot's still saving
+    Busy,
 }
 
 error DisplayError { Failed = 1 }
@@ -118,6 +120,8 @@ trait Display {
     void setColorSpace(ColorSpace space);
     // The next frame drawn at `point`. Any thread.
     async Capture!CaptureError capture(Capture.Point point);
+    // Saves the next frame like the screenshot key, to its folder, giving the PNG's path. Any thread.
+    async string!CaptureError screenshot();
     // Updated a few times a second, so cheap every frame. Any thread.
     Stats frameStats();
     // Newest frame times in ms, oldest first. Good till the thread's next call into Wraith. Any thread.

@@ -259,6 +259,72 @@ pub fn capture(loaded: *Loaded, point: Point) Promise {
     return pair.promise;
 }
 
+const Screenshot = @import("../Screenshot.zig");
+const threads = @import("threads.zig");
+
+/// The Shell's, for `screenshot`. Set and cleared on the render thread, where it's used.
+var shooter: ?*Screenshot = null;
+
+pub fn setShooter(s: ?*Screenshot) void {
+    shooter = s;
+}
+
+const ShotPromise = sal.Plain(W.Display, "screenshot");
+
+/// Through `display.sal`. Settles once the PNG's written.
+pub fn screenshot(loaded: *Loaded) ShotPromise {
+    const pair = ShotPromise.make() catch return .{};
+    if (!loaded.allows(.capture)) {
+        Activity.refused(.capture, "screenshot", loaded.name, "");
+        pair.resolver.fail(host.wraith.undeclared(error.NotDeclared, "capture"));
+        return pair.promise;
+    }
+    Activity.note(.{ .area = .capture, .what = "screenshot" }, loaded.name, "");
+    if (!frame.framesOn()) {
+        pair.resolver.fail(error.NoFrames);
+        return pair.promise;
+    }
+    const t = host.wraith.tablesOf(loaded) orelse {
+        pair.resolver.drop();
+        return pair.promise;
+    };
+    const job = core.heap.main.create(Shoot) catch {
+        pair.resolver.fail(error.Failed);
+        return pair.promise;
+    };
+    job.* = .{ .owner = t.owner, .resolver = .of(pair.resolver, loaded) };
+    threads.post(.render, sal.Task.init(job, Shoot.run)) catch job.end(error.Failed);
+    return pair.promise;
+}
+
+/// One plugin's screenshot, from asking to saved.
+const Shoot = struct {
+    owner: *sal.Owner,
+    resolver: threads.Back(host.wraith.ResolverOf(ShotPromise)),
+
+    fn run(self: *Shoot) void {
+        const s = shooter orelse return self.end(error.Failed);
+        switch (s.request(.{ .ctx = self, .done = done })) {
+            .started => {},
+            .no_frames => self.end(error.NoFrames),
+            .busy => self.end(error.Busy),
+        }
+    }
+
+    fn done(ctx: *anyopaque, png: ?[]const u8) void {
+        const self: *Shoot = @ptrCast(@alignCast(ctx));
+        defer core.heap.main.destroy(self);
+        if (!self.owner.enter()) return self.resolver.drop();
+        defer self.owner.leave();
+        if (png) |p| self.resolver.settleCopy(p) else self.resolver.fail(error.Failed);
+    }
+
+    fn end(self: *Shoot, err: anyerror) void {
+        self.resolver.fail(err);
+        core.heap.main.destroy(self);
+    }
+};
+
 fn makeQueue(loaded: *Loaded) api.FrameError!*Queue {
     creating.lock();
     defer creating.unlock();

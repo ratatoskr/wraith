@@ -33,6 +33,18 @@ pub fn set(c: ?*Camera) void {
     camera = c;
 }
 
+/// The free camera, held so it can't go till `release`. Null without one, which needs no release.
+pub fn acquire() ?*Camera {
+    lock.lockShared();
+    if (camera) |c| return c;
+    lock.unlockShared();
+    return null;
+}
+
+pub fn release() void {
+    lock.unlockShared();
+}
+
 /// A lease on `part` as the plugin's `Lease`, for `claim`s.
 pub fn claimFor(loaded: *Loaded, comptime part: leases.Part, changed: ?W.Lease.Changed) api.salamander.Plain(if (part == .camera) W.FreeCamera else W.Posing, "claim") {
     const t = wraith.tablesOf(loaded) orelse {
