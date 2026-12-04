@@ -1705,4 +1705,5 @@ test {
     _ = tests;
     _ = ShellSettings;
     _ = @import("Selection.zig");
+    _ = @import("ClipLists.zig");
 }

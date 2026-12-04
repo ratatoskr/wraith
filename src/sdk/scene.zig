@@ -98,6 +98,13 @@ pub fn setAttached(entity: Id, parent: Id, bone: []const u8) void {
     set(entity, .{ .attachment = bone });
 }
 
+pub const Transform = W.Posing.Transform;
+
+/// Each of `entity`'s bones at rest, relative to its parent, in its skeleton's order. Set it with the skeleton.
+pub fn setRest(entity: Id, locals: []const Transform) void {
+    set(entity, .{ .rest = locals });
+}
+
 /// A character's blend shapes, in the order `Posing.shapes` gets their weights.
 pub fn setShapes(key: u64, shapes: []const Shape) void {
     set(character(key), .{ .shapes = shapes });

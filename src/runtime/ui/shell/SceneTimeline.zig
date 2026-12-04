@@ -10,6 +10,7 @@ const icons = @import("wraith_ui").icons;
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Animation = @import("../../posing/Animation.zig");
+const Posing = @import("../../posing/Posing.zig");
 const buttons = @import("buttons.zig");
 const ClipLists = @import("ClipLists.zig");
 
@@ -43,6 +44,12 @@ selected: ?Pick = null,
 drag: ?Drag = null,
 /// Times blocks snap to this frame: 0, the clock, and every other block's ends
 snaps: std.ArrayList(f64) = .empty,
+/// Edits keyed at the clock as each action ends
+auto_key: bool = false,
+/// A character's keys at one time, picked for Delete and the menu
+key_pick: ?KeyPick = null,
+/// Keys being dragged to another time
+key_drag: ?KeyDrag = null,
 /// Asked for by a track this frame, opened once they're drawn
 want: ?Want = null,
 /// The character clicked this frame, for the window to pick
@@ -53,7 +60,13 @@ search: [96:0]u8 = @splat(0),
 
 const Pick = struct { entity: Entity, index: usize };
 const Browse = struct { entity: Entity, at: f64 };
-const Want = union(enum) { browse: Browse, block_menu, add_track };
+const Want = union(enum) { browse: Browse, block_menu, key_menu, add_track };
+
+const KeyPick = struct { entity: Entity, time: f64 };
+const KeyDrag = struct { entity: Entity, from: f64, to: f64 };
+
+/// Height of a key's diamond, as a share of the lane's.
+const key_size = 0.32;
 
 const Part = enum { move, left, right };
 
@@ -169,6 +182,16 @@ pub fn draw(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, cast: Cast) v
 fn rowsOf(a: std.mem.Allocator, anim: *Animation, cast: Cast) []const Row {
     var ids: std.ArrayList(Entity) = .empty;
     anim.tracked(a, &ids);
+    if (host.posing.posing) |p| {
+        var keyed: std.ArrayList(Entity) = .empty;
+        p.keyedCharacters(a, &keyed);
+        for (keyed.items) |e| {
+            const known = for (ids.items) |i| {
+                if (std.meta.eql(i, e)) break true;
+            } else false;
+            if (!known) ids.append(a, e) catch break;
+        }
+    }
     var out: std.ArrayList(Row) = .empty;
     for (ids.items) |e| out.append(a, .{ .entity = e, .label = cast.labelOf(e) orelse "" }) catch break;
     const Order = struct {
@@ -202,6 +225,8 @@ fn drawTransport(self: *SceneTimeline, a: std.mem.Allocator, anim: *Animation, r
     if (ui.sliderWith("##tl_rate", &r, 0.1, 4, .{ .format = "Clip speed %.2fx", .logarithmic = true })) anim.setRate(r);
     ui.tooltip("How fast the Studio's clock plays clips, apart from the game's speed. Ctrl+click to type one", .{});
     ui.sameLine();
+    if (buttons.toolButton(icons.circle_dot ++ "##tl_auto_key", self.auto_key, "Auto-key: {s}. Each change to a bone or shape is keyed at the clock as it's made", .{if (self.auto_key) "on" else "off"})) self.auto_key = !self.auto_key;
+    ui.sameLine();
     if (buttons.toolButton(icons.scan ++ "##tl_fit", false, "Fit the clips in view. Ctrl+wheel zooms, Shift+wheel scrolls", .{})) self.fit(a, anim, rows);
     if (!available()) {
         ui.sameLine();
@@ -213,6 +238,9 @@ fn endOf(a: std.mem.Allocator, anim: *Animation, rows: []const Row) f64 {
     var hi: f64 = 0;
     for (rows) |r| if (anim.trackOf(r.entity, a)) |t| {
         hi = @max(hi, t.end());
+    };
+    for (rows) |r| for (keyTimes(a, r.entity)) |t| {
+        hi = @max(hi, t);
     };
     return hi;
 }
@@ -367,9 +395,15 @@ fn wheel(self: *SceneTimeline, left: f32, width: f32) void {
 
 /// Delete takes the picked block off, while the lanes have focus.
 fn keys(self: *SceneTimeline, s: *Scene, anim: *Animation) void {
-    const p = self.selected orelse return;
     if (!ui.isWindowFocused() or ui.isAnyItemActive() or ui.getIO().WantTextInput) return;
     if (!ui.isKeyPressed(.delete, false) and !ui.isKeyPressed(.backspace, false)) return;
+    if (self.key_pick) |k| if (host.posing.posing) |posing| {
+        posing.removeKeysAt(k.entity, k.time);
+        self.key_pick = null;
+        s.undo.snapshot(s);
+        return;
+    };
+    const p = self.selected orelse return;
     anim.removeBlock(p.entity, p.index);
     self.selected = null;
     s.undo.snapshot(s);
@@ -388,6 +422,18 @@ fn findSnaps(self: *SceneTimeline, a: std.mem.Allocator, anim: *Animation, rows:
             self.snaps.append(gpa, b.end()) catch return;
         }
     }
+    for (rows) |r| for (keyTimes(a, r.entity)) |t| {
+        if (self.key_drag) |d| if (std.meta.eql(d.entity, r.entity) and @abs(d.from - t) < 1e-4) continue;
+        self.snaps.append(gpa, t) catch return;
+    };
+}
+
+/// The times `e` has keys at, sorted.
+fn keyTimes(a: std.mem.Allocator, e: Entity) []const f64 {
+    const p = host.posing.posing orelse return &.{};
+    var out: std.ArrayList(f64) = .empty;
+    p.keyTimes(e, a, &out);
+    return out.items;
 }
 
 /// How far to move `t` to the nearest snap within reach. Alt turns it off.
@@ -406,8 +452,9 @@ fn snapBy(self: *const SceneTimeline, t: f64, width: f32) ?f64 {
 fn drawTrack(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Animation, r: Row, picked: bool, left: f32, width: f32) void {
     const scope = ui.id(ui.format("{x}-{t}-{x}", .{ r.entity.owner, r.entity.kind, r.entity.id }));
     defer scope.end();
-    if (buttons.toolButton(icons.x ++ "##remove_track", false, "Take the track off, and its clips", .{})) {
+    if (buttons.toolButton(icons.x ++ "##remove_track", false, "Take the track off, its clips and keys", .{})) {
         anim.removeTrack(r.entity);
+        if (host.posing.posing) |p| p.clearKeys(r.entity);
         if (self.selected) |p| if (std.meta.eql(p.entity, r.entity)) {
             self.selected = null;
         };
@@ -428,12 +475,12 @@ fn drawTrack(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Anima
     _ = self.lists.of(anim, r.entity);
     ui.sameLine();
     ui.setCursorScreenPos(.{ left, ui.getCursorScreenPos()[1] });
-    const track = anim.trackOf(r.entity, a) orelse return ui.newLine();
-    self.drawLane(s, anim, r.entity, track, picked, left, width);
+    const track = anim.trackOf(r.entity, a) orelse Animation.Track{};
+    self.drawLane(s, anim, r.entity, track, keyTimes(a, r.entity), picked, left, width);
 }
 
 /// The blocks: click picks, drag moves or trims, right-click's the menu; double-click adds, empty drag scrubs.
-fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track: Animation.Track, picked: bool, left: f32, width: f32) void {
+fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track: Animation.Track, times: []const f64, picked: bool, left: f32, width: f32) void {
     const top = ui.getCursorScreenPos()[1];
     const h = ui.getFrameHeight();
     _ = ui.invisibleButtonWith("##lane", .{ width, h }, .{ .right = true });
@@ -443,13 +490,14 @@ fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track:
     dl.addRectFilled(.{ left, top }, .{ left + width, top + h }, ui.getColorU32(.frame_bg));
     if (picked) dl.addRectFilled(.{ left, top }, .{ left + width, top + h }, ui.getColorU32(.header));
     beforeZero(dl, self.view, left, width, top, h);
-    if (track.blocks.len == 0) dl.addText(.{ @max(left, self.view.xOf(0, left, width)) + ui.scaled(6), top + (h - ui.getTextLineHeight()) / 2 }, ui.getColorU32(.text_disabled), "Its own animation. Double-click to add a clip");
+    if (track.blocks.len == 0 and times.len == 0) dl.addText(.{ @max(left, self.view.xOf(0, left, width)) + ui.scaled(6), top + (h - ui.getTextLineHeight()) / 2 }, ui.getColorU32(.text_disabled), "Its own animation. Double-click to add a clip");
 
-    // What's under the mouse: the last drawn, which is the one that plays
+    // What's under the mouse: a key, else the last block drawn, which is the one that plays
     const mouse = ui.getMousePos()[0];
+    const key_hit = if (hovered) self.keyAt(times, ui.getMousePos(), left, width, top, h) else null;
     var hit: ?usize = null;
     var part: Part = .move;
-    if (hovered) for (track.blocks, 0..) |b, i| {
+    if (hovered and key_hit == null) for (track.blocks, 0..) |b, i| {
         const x0 = self.view.xOf(b.start, left, width);
         const x1 = self.view.xOf(b.end(), left, width);
         if (mouse < x0 - edge_px or mouse > x1 + edge_px) continue;
@@ -465,19 +513,30 @@ fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track:
     };
     if (hovered and hit != null and part != .move) ui.setMouseCursor(.resize_ew);
 
-    if (ui.isItemClicked(.left)) {
+    if (ui.isItemClicked(.left)) if (key_hit) |t| {
+        self.key_pick = .{ .entity = e, .time = t };
+        self.key_drag = .{ .entity = e, .from = t, .to = t };
+        self.selected = null;
+        self.clicked = e;
+        anim.seek(t);
+    } else {
+        self.key_pick = null;
         if (hit) |i| {
             const b = track.blocks[i];
             self.selected = .{ .entity = e, .index = i };
             self.clicked = e;
             self.drag = .{ .entity = e, .index = i, .part = part, .start = b.start, .duration = b.duration, .trim = b.trim, .from = self.view.timeAt(mouse, left, width) };
         } else self.selected = null;
-    }
-    if (ui.isItemClicked(.right)) if (hit) |i| {
+    };
+    if (ui.isItemClicked(.right)) if (key_hit) |t| {
+        self.key_pick = .{ .entity = e, .time = t };
+        self.want = .key_menu;
+    };
+    if (ui.isItemClicked(.right) and key_hit == null) if (hit) |i| {
         self.selected = .{ .entity = e, .index = i };
         self.want = .block_menu;
     };
-    if (hovered and hit == null and ui.isMouseDoubleClicked(.left)) self.want = .{ .browse = .{ .entity = e, .at = @max(0, self.view.timeAt(mouse, left, width)) } };
+    if (hovered and hit == null and key_hit == null and ui.isMouseDoubleClicked(.left)) self.want = .{ .browse = .{ .entity = e, .at = @max(0, self.view.timeAt(mouse, left, width)) } };
 
     if (self.drag) |d| if (std.meta.eql(d.entity, e)) {
         if (active) self.dragTo(anim, d, track, mouse, left, width) else {
@@ -485,7 +544,22 @@ fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track:
             s.undo.snapshot(s);
         }
     };
-    if (active and self.drag == null) self.scrubTo(left, width);
+    if (self.key_drag) |*d| if (std.meta.eql(d.entity, e)) {
+        if (active) {
+            var t = @max(0, self.view.timeAt(mouse, left, width));
+            if (self.snapBy(t, width)) |by| t += by;
+            d.to = t;
+            anim.seek(t);
+        } else {
+            if (@abs(d.to - d.from) > 1e-4) if (host.posing.posing) |p| {
+                p.moveKeys(e, d.from, d.to);
+                self.key_pick = .{ .entity = e, .time = d.to };
+                s.undo.snapshot(s);
+            };
+            self.key_drag = null;
+        }
+    };
+    if (active and self.drag == null and self.key_drag == null) self.scrubTo(left, width);
 
     for (track.blocks, 0..) |b, i| {
         const chosen = if (self.selected) |p| std.meta.eql(p.entity, e) and p.index == i else false;
@@ -497,7 +571,48 @@ fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track:
         dl.addText(.{ left + ui.scaled(6), top + (h - ui.getTextLineHeight()) / 2 }, ui.getColorU32(.text), ui.format("Playing {s} from its Animation tab", .{x.shown()}));
         return;
     }
+    self.drawKeys(dl, e, times, left, width, top, h);
+    if (key_hit) |t| if (self.key_drag == null) ui.tooltip("Keys at {d:.2} s. Drag to move them, right-click for more", .{t});
     if (hit) |i| if (self.drag == null) blockTip(track.blocks[i]);
+}
+
+/// The key time under `at`, if a diamond's there.
+fn keyAt(self: *const SceneTimeline, times: []const f64, at: ui.Vec2, left: f32, width: f32, top: f32, h: f32) ?f64 {
+    const r = h * key_size;
+    const y = top + h - r - ui.scaled(2);
+    if (@abs(at[1] - y) > r + ui.scaled(2)) return null;
+    var best: ?f64 = null;
+    var best_d: f32 = r + ui.scaled(3);
+    for (times) |t| {
+        const d = @abs(self.view.xOf(t, left, width) - at[0]);
+        if (d <= best_d) {
+            best = t;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+/// A diamond at each key time along the lane's foot, the one being dragged where it's going.
+fn drawKeys(self: *const SceneTimeline, dl: ui.DrawList, e: Entity, times: []const f64, left: f32, width: f32, top: f32, h: f32) void {
+    const r = h * key_size;
+    const y = top + h - r - ui.scaled(2);
+    const fill = ui.getColorU32(.text);
+    const lit = ui.getColorU32(.plot_histogram);
+    for (times) |t| {
+        var at = t;
+        var picked = false;
+        if (self.key_drag) |d| if (std.meta.eql(d.entity, e) and @abs(d.from - t) < 1e-4) {
+            at = d.to;
+            picked = true;
+        };
+        if (self.key_pick) |k| if (std.meta.eql(k.entity, e) and @abs(k.time - t) < 1e-4) {
+            picked = true;
+        };
+        const x = self.view.xOf(at, left, width);
+        if (x < left - r or x > left + width + r) continue;
+        dl.addQuadFilled(.{ x, y - r }, .{ x + r, y }, .{ x, y + r }, .{ x - r, y }, if (picked) lit else fill);
+    }
 }
 
 /// Moves or trims the block being dragged, snapping its ends.
@@ -587,6 +702,7 @@ fn drawPopups(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Anim
             ui.openPopup("##tl_clips");
         },
         .block_menu => ui.openPopup("##tl_block"),
+        .key_menu => ui.openPopup("##tl_key"),
         .add_track => ui.openPopup("##tl_add_track"),
     };
     if (ui.popup("##tl_clips")) |pop| {
@@ -597,9 +713,45 @@ fn drawPopups(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Anim
         defer pop.end();
         self.drawBlockMenu(a, s, anim);
     }
+    if (ui.popup("##tl_key")) |pop| {
+        defer pop.end();
+        self.drawKeyMenu(s, anim);
+    }
     if (ui.popup("##tl_add_track")) |pop| {
         defer pop.end();
         drawAddTrack(s, anim, cast);
+    }
+}
+
+/// What can be done to the keys picked: how they lead to the next, moving them to the clock, taking them off.
+fn drawKeyMenu(self: *SceneTimeline, s: *Scene, anim: *Animation) void {
+    const k = self.key_pick orelse return ui.closeCurrentPopup();
+    const p = host.posing.posing orelse return ui.closeCurrentPopup();
+    ui.textDisabled("Keys at {d:.2} s", .{k.time});
+    ui.separator();
+    const ways = [_]struct { Posing.Interp, [:0]const u8, []const u8 }{
+        .{ .smooth, "Smooth", "Eased through the keys either side" },
+        .{ .linear, "Linear", "Straight to the next key" },
+        .{ .step, "Step", "Held till the next key" },
+    };
+    for (ways) |w| {
+        if (ui.menuItem(w[1], .{})) {
+            p.setKeyInterp(k.entity, k.time, w[0]);
+            s.undo.snapshot(s);
+        }
+        ui.tooltip("{s}", .{w[2]});
+    }
+    ui.separator();
+    if (ui.menuItem("Move to the clock", .{})) {
+        const now = anim.time();
+        p.moveKeys(k.entity, k.time, now);
+        self.key_pick = .{ .entity = k.entity, .time = now };
+        s.undo.snapshot(s);
+    }
+    if (ui.menuItem("Remove", .{ .shortcut = "Delete" })) {
+        p.removeKeysAt(k.entity, k.time);
+        self.key_pick = null;
+        s.undo.snapshot(s);
     }
 }
 

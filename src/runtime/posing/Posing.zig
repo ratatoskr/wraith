@@ -21,12 +21,17 @@ const Mat4 = math.Mat4;
 const Quat = math.Quat;
 pub const Local = own.Local;
 const kinds = Scene.edit_kinds;
+const keys = Scene.keys;
 /// Each bone's change from its animation, keyed by bone name
 pub const BoneEdits = kinds.Edits(kinds.Transform);
 pub const BoneEdit = BoneEdits.One;
 /// Each shape's weight, by its mesh, or for every mesh's of that `shapeKey`, which a mesh's own wins over
 pub const ShapeEdits = kinds.Edits(kinds.Weight);
 pub const ShapeEdit = ShapeEdits.One;
+/// Bones' changes from their animation, and shapes' weights, at times on the Studio's clock
+pub const BoneKeys = keys.Keyed(kinds.Transform);
+pub const ShapeKeys = keys.Keyed(kinds.Weight);
+pub const Interp = keys.Interp;
 /// Where the player's moved it from where the game has it, unkeyed
 pub const Placements = Scene.Placements;
 pub const IkChain = own.IkChain;
@@ -38,6 +43,10 @@ allocator: std.mem.Allocator,
 scene: *Scene,
 edits: Scene.Table(BoneEdits),
 shape_edits: Scene.Table(ShapeEdits),
+bone_keys: Scene.Table(BoneKeys),
+shape_keys: Scene.Table(ShapeKeys),
+/// The Studio's clock, which keys are sampled at. Null is 0
+clock: ?*const fn () f64 = null,
 frozen: Scene.Table(own.Frozen),
 chains: Scene.Table(own.IkChains),
 /// As posed this frame, in the bones' space
@@ -61,8 +70,12 @@ pending: std.ArrayList(Pending) = .empty,
 /// `pose`'s, kept so it doesn't allocate every frame
 placed: std.ArrayList(pose_.Placed) = .empty,
 inside: std.ArrayList(bool) = .empty,
+moves: std.ArrayList(Mat4) = .empty,
 parents: std.ArrayList(i32) = .empty,
 scratch: std.ArrayList(Mat4) = .empty,
+/// This frame's keys, sampled
+keyed: std.ArrayList(BoneEdit) = .empty,
+keyed_shapes: std.ArrayList(ShapeEdit) = .empty,
 chain_world: std.ArrayList(Mat4) = .empty,
 chain_names: std.ArrayList([]const u8) = .empty,
 
@@ -92,6 +105,8 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
         .scene = scene,
         .edits = .init(allocator),
         .shape_edits = .init(allocator),
+        .bone_keys = .init(allocator),
+        .shape_keys = .init(allocator),
         .frozen = .init(allocator),
         .chains = .init(allocator),
         .posed = .init(allocator),
@@ -103,11 +118,15 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
     };
     self.edits.undoable = true;
     self.shape_edits.undoable = true;
+    self.bone_keys.undoable = true;
+    self.shape_keys.undoable = true;
     self.frozen.undoable = true;
     self.chains.undoable = true;
     errdefer self.leave();
     try scene.addEdits(kinds.Transform, "bones", &self.edits);
     try scene.addEdits(kinds.Weight, "shapes", &self.shape_edits);
+    try scene.add(BoneKeys, &self.bone_keys);
+    try scene.add(ShapeKeys, &self.shape_keys);
     try scene.add(own.Frozen, &self.frozen);
     try scene.add(own.IkChains, &self.chains);
     try scene.addLive(Mat4, &self.posed, "Posed bones");
@@ -122,6 +141,8 @@ pub fn deinit(self: *Posing) void {
     self.leave();
     self.edits.deinit();
     self.shape_edits.deinit();
+    self.bone_keys.deinit();
+    self.shape_keys.deinit();
     self.frozen.deinit();
     self.posed.deinit();
     self.weights.deinit();
@@ -137,13 +158,16 @@ pub fn deinit(self: *Posing) void {
     self.picked.deinit(self.allocator);
     self.placed.deinit(self.allocator);
     self.inside.deinit(self.allocator);
+    self.moves.deinit(self.allocator);
     self.parents.deinit(self.allocator);
     self.scratch.deinit(self.allocator);
+    self.keyed.deinit(self.allocator);
+    self.keyed_shapes.deinit(self.allocator);
 }
 
 fn leave(self: *Posing) void {
     const s = self.scene;
-    inline for (.{ "edits", "shape_edits", "frozen", "chains", "posed", "weights", "frozen_bones", "frozen_weights", "animated" }) |f| s.drop(&@field(self, f));
+    inline for (.{ "edits", "shape_edits", "bone_keys", "shape_keys", "frozen", "chains", "posed", "weights", "frozen_bones", "frozen_weights", "animated" }) |f| s.drop(&@field(self, f));
 }
 
 // From the game's threads, through the API
@@ -151,7 +175,8 @@ fn leave(self: *Posing) void {
 /// Worth the game handing characters over: the editor's showing them, or someone's posed.
 pub fn active(self: *Posing) bool {
     if (self.watched()) return true;
-    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.scene.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
+    return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.bone_keys.count() > 0 or self.shape_keys.count() > 0 or
+        self.scene.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
 }
 
 /// `matrices` has one per bone of `e`'s skeleton, changed in place to its pose.
@@ -172,7 +197,9 @@ pub fn pose(self: *Posing, e: Entity, matrices: [*]Mat4) void {
     const chains = v.get(own.IkChains, &self.chains, e);
     if (chains != null) self.animated.write(e, world) catch {};
     // After settling, which may have changed them
-    if (v.get(BoneEdits, &self.edits, e)) |got| self.applyEdits(bones, world, got.value.edits);
+    const keyed = self.sampleBones(v, e);
+    const edits: []const BoneEdit = if (v.get(BoneEdits, &self.edits, e)) |got| got.value.edits else &.{};
+    if (keyed.len > 0 or edits.len > 0) self.applyEdits(bones, world, keyed, edits);
     if (chains) |got| self.solveChains(bones, world, got.value.chains, toWorld(v, s, e), null);
     self.posed.write(e, world) catch {};
 }
@@ -194,11 +221,21 @@ pub fn shapes(self: *Posing, e: Entity, weights: [*]f32) void {
     defer self.lock.unlock();
     if (v.get(own.Frozen, &self.frozen, e) != null) hold(f32, &self.frozen_weights, e, w);
     self.settleShapes(e, list, w);
-    if (v.get(ShapeEdits, &self.shape_edits, e)) |got| for (list, w) |sh, *weight| {
-        const edit = shapeEditOf(got.value, sh.mesh, sh.name) orelse continue;
-        const want = edit.on(weight.*);
+    const keyed: ShapeEdits = .{ .edits = self.sampleShapes(v, e) };
+    const edits = v.get(ShapeEdits, &self.shape_edits, e);
+    if (keyed.edits.len > 0 or edits != null) for (list, w) |sh, *weight| {
+        var want = weight.*;
+        var changed = false;
+        if (shapeEditOf(&keyed, sh.mesh, sh.name)) |k| {
+            want = k.on(want);
+            changed = true;
+        }
+        if (edits) |got| if (shapeEditOf(got.value, sh.mesh, sh.name)) |ed| {
+            want = ed.on(want);
+            changed = true;
+        };
         // An on or off one is either, whatever was asked
-        weight.* = if (sh.toggle) (if (want >= 0.5) 1 else 0) else want;
+        if (changed) weight.* = if (sh.toggle) (if (want >= 0.5) 1 else 0) else want;
     };
     self.weights.write(e, w) catch {};
 }
@@ -210,7 +247,7 @@ pub fn wanted(self: *Posing, e: Entity) bool {
         defer self.lock.unlock();
         for (self.picked.items) |p| if (std.meta.eql(p, e)) return true;
     }
-    return self.hasEdits(e) or self.isFrozen(e);
+    return self.hasEdits(e) or self.isFrozen(e) or self.hasKeys(e);
 }
 
 /// Held at what it had when frozen, or this, the first time since or once it's a different size.
@@ -234,13 +271,16 @@ fn shapeEditOf(v: *const ShapeEdits, mesh: []const u8, shape: []const u8) ?Shape
     return v.find(mesh, shape) orelse v.find("", pose_.shapeKey(shape));
 }
 
-/// Under the lock.
-fn applyEdits(self: *Posing, bones: []const C.Bone, world: []Mat4, edits: []const BoneEdit) void {
+/// The keys first, then the edits on top: a relative one after its bone's key, an absolute one instead. Under the lock.
+fn applyEdits(self: *Posing, bones: []const C.Bone, world: []Mat4, keyed: []const BoneEdit, edits: []const BoneEdit) void {
     const a = self.allocator;
     self.placed.clearRetainingCapacity();
     const parents = self.parentsOf(bones) orelse return;
-    for (edits) |ed| {
-        const b = boneIndex(bones, ed.key) orelse continue;
+    var hint: u32 = 0;
+    var keyed_placed: usize = 0;
+    for ([2][]const BoneEdit{ keyed, edits }, 0..) |list, layer| for (list) |ed| {
+        const b = boneIndexFrom(bones, ed.key, hint) orelse continue;
+        hint = b + 1;
         const matrix = switch (ed.mode) {
             .relative => ed.value.matrix(),
             // Its own place on its parent outright, as a change from what it's animated to
@@ -250,11 +290,38 @@ fn applyEdits(self: *Posing, bones: []const C.Bone, world: []Mat4, edits: []cons
                 break :blk ed.value.matrix().mul(local.inverse() orelse continue);
             },
         };
+        if (layer == 0) keyed_placed += 1;
+        // Only the keys' can be there already, as a bone has one edit
+        if (layer == 1) if (placedAt(self.placed.items[0..keyed_placed], b)) |p| {
+            p.matrix = if (ed.mode == .relative) matrix.mul(p.matrix) else matrix;
+            continue;
+        };
         self.placed.append(a, .{ .bone = b, .matrix = matrix }) catch return;
-    }
+    };
     if (self.placed.items.len == 0) return;
     self.inside.resize(a, bones.len) catch return;
-    pose_.apply(parents, world, self.placed.items, self.inside.items);
+    self.moves.resize(a, bones.len) catch return;
+    pose_.apply(parents, world, self.placed.items, self.inside.items, self.moves.items);
+}
+
+fn placedAt(list: []pose_.Placed, bone: u32) ?*pose_.Placed {
+    for (list) |*p| if (p.bone == bone) return p;
+    return null;
+}
+
+/// `e`'s bone keys at the clock, into `keyed`. Under the lock, with `v` held.
+fn sampleBones(self: *Posing, v: Scene.View, e: Entity) []const BoneEdit {
+    self.keyed.clearRetainingCapacity();
+    const got = v.get(BoneKeys, &self.bone_keys, e) orelse return &.{};
+    got.value.sample(self.keyTime(), self.allocator, &self.keyed) catch {};
+    return self.keyed.items;
+}
+
+fn sampleShapes(self: *Posing, v: Scene.View, e: Entity) []const ShapeEdit {
+    self.keyed_shapes.clearRetainingCapacity();
+    const got = v.get(ShapeKeys, &self.shape_keys, e) orelse return &.{};
+    got.value.sample(self.keyTime(), self.allocator, &self.keyed_shapes) catch {};
+    return self.keyed_shapes.items;
 }
 
 fn toWorld(v: Scene.View, s: *Scene, e: Entity) Mat4 {
@@ -268,6 +335,7 @@ const Baking = struct { tip: []const u8, out: *std.ArrayList(pose_.Placed), a: s
 fn solveChains(self: *Posing, bones: []const C.Bone, world: []Mat4, chains: []const own.IkChain, to_world: Mat4, baking: ?Baking) void {
     const parents = self.parentsOf(bones) orelse return;
     self.inside.resize(self.allocator, bones.len) catch return;
+    self.moves.resize(self.allocator, bones.len) catch return;
     const from_world = to_world.inverse() orelse Mat4.identity;
     for (chains) |*c| {
         const this = if (baking) |b| std.mem.eql(u8, b.tip, c.tip) else false;
@@ -330,7 +398,7 @@ fn solveChain(self: *Posing, bones: []const C.Bone, parents: []const i32, world:
         const m = change.matrix();
         if (baking) |bk| bk.out.append(bk.a, .{ .bone = b, .matrix = m }) catch {};
         var one = [_]pose_.Placed{.{ .bone = b, .matrix = m }};
-        pose_.apply(parents, world, &one, self.inside.items);
+        pose_.apply(parents, world, &one, self.inside.items, self.moves.items);
     }
 }
 
@@ -356,6 +424,14 @@ fn parentsOf(self: *Posing, bones: []const C.Bone) ?[]const i32 {
     self.parents.resize(self.allocator, bones.len) catch return null;
     for (bones, self.parents.items) |b, *p| p.* = b.parent;
     return self.parents.items;
+}
+
+/// Looking from `hint` on, then round, for edits that come in the skeleton's order.
+fn boneIndexFrom(bones: []const C.Bone, name: []const u8, hint: u32) ?u32 {
+    const start = @min(hint, bones.len);
+    for (bones[start..], start..) |b, i| if (std.mem.eql(u8, b.name, name)) return @intCast(i);
+    for (bones[0..start], 0..) |b, i| if (std.mem.eql(u8, b.name, name)) return @intCast(i);
+    return null;
 }
 
 pub fn boneIndex(bones: []const C.Bone, name: []const u8) ?u32 {
@@ -421,6 +497,7 @@ fn settle(self: *Posing, e: Entity, bones: []const C.Bone, world: []const Mat4) 
     const n = world.len;
     self.scratch.resize(a, n) catch return;
     self.inside.resize(a, n) catch return;
+    self.moves.resize(a, n) catch return;
     const parents = self.parentsOf(bones) orelse return;
     const now = self.scratch.items;
     @memcpy(now, world);
@@ -439,7 +516,7 @@ fn settle(self: *Posing, e: Entity, bones: []const C.Bone, world: []const Mat4) 
         made.append(a, .{ .key = bones[b].name, .value = change }) catch return;
         // What's stored, which may lose a shear, so the bones after build on what's applied
         var one = [_]pose_.Placed{.{ .bone = @intCast(b), .matrix = change.matrix() }};
-        pose_.apply(parents, now, &one, self.inside.items);
+        pose_.apply(parents, now, &one, self.inside.items, self.moves.items);
     }
     if (made.items.len == 0) return;
     self.scene.set(BoneEdits, &self.edits, e, .{ .edits = made.items }) catch {};
@@ -499,6 +576,90 @@ pub fn setBone(self: *Posing, e: Entity, bone: []const u8, local: ?Local) void {
     kinds.put(kinds.Transform, self.scene, &self.edits, e, "", bone, if (local) |l| .{ .value = l } else null);
 }
 
+/// `bone` at rest, relative to its parent, if its plugin sent its rest pose.
+pub fn restOf(self: *Posing, e: Entity, bone: []const u8) ?Local {
+    const s = self.scene;
+    const v = s.view();
+    defer v.end();
+    const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return null).value.bones;
+    const rest = (v.get(C.Rest, &s.rest, e) orelse return null).value.locals;
+    if (rest.len != bones.len) return null;
+    for (bones, rest) |b, r| if (std.mem.eql(u8, b.name, bone)) return r.local();
+    return null;
+}
+
+/// Its plugin sent a rest pose for every bone.
+pub fn hasRest(self: *Posing, e: Entity) bool {
+    const s = self.scene;
+    const v = s.view();
+    defer v.end();
+    const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return false).value.bones;
+    const rest = (v.get(C.Rest, &s.rest, e) orelse return false).value;
+    return rest.locals.len == bones.len and bones.len > 0;
+}
+
+/// `bones` at rest, or all of them for none, each its place on its parent outright. Nothing without a rest pose.
+pub fn toRest(self: *Posing, e: Entity, bones: []const []const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(BoneEdit) = .empty;
+    {
+        const s = self.scene;
+        const v = s.view();
+        defer v.end();
+        const skeleton = (v.get(C.Skeleton, &s.skeleton, e) orelse return).value.bones;
+        const rest = (v.get(C.Rest, &s.rest, e) orelse return).value.locals;
+        if (rest.len != skeleton.len) return;
+        for (skeleton, rest) |b, r| {
+            const named = bones.len == 0 or for (bones) |n| {
+                if (std.mem.eql(u8, n, b.name)) break true;
+            } else false;
+            if (!named) continue;
+            out.append(a, .{ .key = a.dupe(u8, b.name) catch return, .mode = .absolute, .value = r.local() }) catch return;
+        }
+    }
+    if (bones.len == 0) return self.putEdits(e, out.items);
+    for (out.items) |ed| kinds.put(kinds.Transform, self.scene, &self.edits, e, "", ed.key, .{ .value = ed.value, .mode = .absolute });
+}
+
+/// `bone`'s edit puts it on its parent outright, like at rest, rather than changing its animation.
+pub fn boneAbsolute(self: *Posing, e: Entity, bone: []const u8) bool {
+    const ed = kinds.get(kinds.Transform, self.scene, &self.edits, e, "", bone) orelse return false;
+    return ed.mode == .absolute;
+}
+
+/// `bone`'s change from its animation as it's posed: its key at the clock, then its edit.
+pub fn boneChange(self: *Posing, e: Entity, bone: []const u8) ?Local {
+    const keyed = self.boneKeyAt(e, bone, self.keyTime());
+    const edit = kinds.get(kinds.Transform, self.scene, &self.edits, e, "", bone);
+    if (edit) |ed| if (ed.mode == .absolute) return ed.value;
+    const k = keyed orelse return if (edit) |ed| ed.value else null;
+    const ed = edit orelse return k;
+    return .of(ed.value.matrix().mul(k.matrix()));
+}
+
+/// Gives `bone` the edit that brings it to `local` over its key at the clock, or drops its edit for null.
+pub fn setBoneChange(self: *Posing, e: Entity, bone: []const u8, local: ?Local) void {
+    const want = local orelse return self.setBone(e, bone, null);
+    // One that's outright stays so, as keys don't go under it
+    if (self.boneAbsolute(e, bone)) return kinds.put(kinds.Transform, self.scene, &self.edits, e, "", bone, .{ .value = want, .mode = .absolute });
+    const k = self.boneKeyAt(e, bone, self.keyTime()) orelse return self.setBone(e, bone, want);
+    const back = k.matrix().inverse() orelse return self.setBone(e, bone, want);
+    const edit: Local = .of(want.matrix().mul(back));
+    self.setBone(e, bone, if (pose_.nearlyNothing(edit)) null else edit);
+}
+
+/// `bone`'s keyed change at `time`, if it has keys, relative ones only.
+fn boneKeyAt(self: *Posing, e: Entity, bone: []const u8, time: f64) ?Local {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(BoneKeys, &self.bone_keys, e) orelse return null;
+    const c = got.value.find("", bone) orelse return null;
+    if (c.mode != .relative) return null;
+    return c.sample(time);
+}
+
 fn putEdits(self: *Posing, e: Entity, edits: []const BoneEdit) void {
     kinds.replace(kinds.Transform, self.scene, &self.edits, e, edits);
 }
@@ -549,6 +710,166 @@ pub fn hasShapeEdits(self: *Posing, e: Entity) bool {
     const v = self.scene.view();
     defer v.end();
     return v.get(ShapeEdits, &self.shape_edits, e) != null;
+}
+
+// Keys, render thread. The caller snapshots once the action's done.
+
+/// Where the Studio's clock is, which keys go at.
+pub fn keyTime(self: *const Posing) f64 {
+    const c = self.clock orelse return 0;
+    return c();
+}
+
+pub fn hasKeys(self: *Posing, e: Entity) bool {
+    const v = self.scene.view();
+    defer v.end();
+    return v.get(BoneKeys, &self.bone_keys, e) != null or v.get(ShapeKeys, &self.shape_keys, e) != null;
+}
+
+pub const Keyed = enum { none, elsewhere, here };
+
+/// Whether `bone` has keys, and one at `time`.
+pub fn boneKeyed(self: *Posing, e: Entity, bone: []const u8, time: f64) Keyed {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(BoneKeys, &self.bone_keys, e) orelse return .none;
+    const c = got.value.find("", bone) orelse return .none;
+    return if (c.at(time) != null) .here else .elsewhere;
+}
+
+/// Keys `bone` at `time` as it's posed now, its key there and its edit together, then drops the edit.
+pub fn keyBone(self: *Posing, e: Entity, bone: []const u8, time: f64) void {
+    const v = self.scene.view();
+    const now: ?Local = if (v.get(BoneKeys, &self.bone_keys, e)) |got| (if (got.value.find("", bone)) |c| c.sample(time) else null) else null;
+    const edit = if (v.get(BoneEdits, &self.edits, e)) |got| got.value.find("", bone) else null;
+    var value: Local = now orelse .{};
+    var mode: kinds.Mode = .relative;
+    if (edit) |ed| switch (ed.mode) {
+        .relative => value = .of(ed.value.matrix().mul(value.matrix())),
+        .absolute => {
+            value = ed.value;
+            mode = .absolute;
+        },
+    };
+    v.end();
+    keys.set(kinds.Transform, self.scene, &self.bone_keys, e, "", bone, time, value, mode);
+    if (edit != null) self.setBone(e, bone, null);
+}
+
+/// Every character's bone and shape edits keyed at `time`, for auto-keying.
+pub fn keyEdits(self: *Posing, time: f64) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var each: std.ArrayList(Entity) = .empty;
+    {
+        const v = self.scene.view();
+        defer v.end();
+        v.with(BoneEdits, &self.edits, a, &each) catch return;
+        v.with(ShapeEdits, &self.shape_edits, a, &each) catch return;
+    }
+    for (each.items) |e| {
+        var bones: std.ArrayList([]const u8) = .empty;
+        var shape_names: std.ArrayList([2][]const u8) = .empty;
+        {
+            const v = self.scene.view();
+            defer v.end();
+            if (v.get(BoneEdits, &self.edits, e)) |got| for (got.value.edits) |ed| addName(a, &bones, ed.key);
+            if (v.get(ShapeEdits, &self.shape_edits, e)) |got| for (got.value.edits) |ed| addPair(a, &shape_names, ed.scope, ed.key);
+        }
+        for (bones.items) |b| self.keyBone(e, b, time);
+        for (shape_names.items) |p| self.keyShape(e, p[0], p[1], time, 0);
+    }
+}
+
+/// Keys a shape at `time` as it's set now, then drops its edit.
+pub fn keyShape(self: *Posing, e: Entity, mesh: []const u8, shape: []const u8, time: f64, game: f32) void {
+    const v = self.scene.view();
+    var value = game;
+    if (v.get(ShapeKeys, &self.shape_keys, e)) |got| if (got.value.find(mesh, shape)) |c| {
+        value = c.sample(time) orelse game;
+    };
+    const edit = if (v.get(ShapeEdits, &self.shape_edits, e)) |got| got.value.find(mesh, shape) else null;
+    if (edit) |ed| value = ed.on(value);
+    v.end();
+    keys.set(kinds.Weight, self.scene, &self.shape_keys, e, mesh, shape, time, value, .absolute);
+    if (edit != null) self.setShape(e, mesh, shape, null);
+}
+
+/// Keys every bone and shape that's edited or keyed already, at `time`. Shapes it can't see the game's weight of go in as edited.
+pub fn keyPose(self: *Posing, e: Entity, time: f64) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var bones: std.ArrayList([]const u8) = .empty;
+    var shape_names: std.ArrayList([2][]const u8) = .empty;
+    {
+        const v = self.scene.view();
+        defer v.end();
+        if (v.get(BoneEdits, &self.edits, e)) |got| for (got.value.edits) |ed| addName(a, &bones, ed.key);
+        if (v.get(BoneKeys, &self.bone_keys, e)) |got| for (got.value.channels) |c| addName(a, &bones, c.key);
+        if (v.get(ShapeEdits, &self.shape_edits, e)) |got| for (got.value.edits) |ed| addPair(a, &shape_names, ed.scope, ed.key);
+        if (v.get(ShapeKeys, &self.shape_keys, e)) |got| for (got.value.channels) |c| addPair(a, &shape_names, c.scope, c.key);
+    }
+    for (bones.items) |b| self.keyBone(e, b, time);
+    for (shape_names.items) |p| self.keyShape(e, p[0], p[1], time, 0);
+}
+
+fn addName(a: std.mem.Allocator, list: *std.ArrayList([]const u8), name: []const u8) void {
+    for (list.items) |n| if (std.mem.eql(u8, n, name)) return;
+    list.append(a, a.dupe(u8, name) catch return) catch {};
+}
+
+fn addPair(a: std.mem.Allocator, list: *std.ArrayList([2][]const u8), scope: []const u8, key: []const u8) void {
+    for (list.items) |p| if (std.mem.eql(u8, p[0], scope) and std.mem.eql(u8, p[1], key)) return;
+    list.append(a, .{ a.dupe(u8, scope) catch return, a.dupe(u8, key) catch return }) catch {};
+}
+
+pub fn removeBoneKey(self: *Posing, e: Entity, bone: []const u8, time: f64) void {
+    keys.remove(kinds.Transform, self.scene, &self.bone_keys, e, "", bone, time);
+}
+
+/// Every bone's and shape's key at `time` off.
+pub fn removeKeysAt(self: *Posing, e: Entity, time: f64) void {
+    keys.remove(kinds.Transform, self.scene, &self.bone_keys, e, "", null, time);
+    keys.remove(kinds.Weight, self.scene, &self.shape_keys, e, "", null, time);
+}
+
+/// Every key at `from` moved to `to`.
+pub fn moveKeys(self: *Posing, e: Entity, from: f64, to: f64) void {
+    keys.move(kinds.Transform, self.scene, &self.bone_keys, e, from, to);
+    keys.move(kinds.Weight, self.scene, &self.shape_keys, e, from, to);
+}
+
+pub fn setKeyInterp(self: *Posing, e: Entity, time: f64, interp: Interp) void {
+    keys.setInterp(kinds.Transform, self.scene, &self.bone_keys, e, time, interp);
+    keys.setInterp(kinds.Weight, self.scene, &self.shape_keys, e, time, interp);
+}
+
+pub fn clearKeys(self: *Posing, e: Entity) void {
+    self.scene.clear(BoneKeys, &self.bone_keys, e);
+    self.scene.clear(ShapeKeys, &self.shape_keys, e);
+}
+
+/// The times `e` has keys at, sorted, into `out`.
+pub fn keyTimes(self: *Posing, e: Entity, a: std.mem.Allocator, out: *std.ArrayList(f64)) void {
+    keys.times(kinds.Transform, self.scene, &self.bone_keys, e, a, out) catch {};
+    keys.times(kinds.Weight, self.scene, &self.shape_keys, e, a, out) catch {};
+}
+
+/// Every character with keys, into `out`.
+pub fn keyedCharacters(self: *Posing, a: std.mem.Allocator, out: *std.ArrayList(Entity)) void {
+    const v = self.scene.view();
+    defer v.end();
+    v.with(BoneKeys, &self.bone_keys, a, out) catch {};
+    var shaped: std.ArrayList(Entity) = .empty;
+    v.with(ShapeKeys, &self.shape_keys, a, &shaped) catch {};
+    for (shaped.items) |e| {
+        const known = for (out.items) |o| {
+            if (std.meta.eql(o, e)) break true;
+        } else false;
+        if (!known) out.append(a, e) catch {};
+    }
 }
 
 /// Anything to reset: an edit of any kind, or an IK chain.
@@ -652,7 +973,7 @@ fn bakeIn(self: *Posing, e: Entity, tip: []const u8) error{OutOfMemory}!bool {
         {
             self.lock.lock();
             defer self.lock.unlock();
-            self.applyEdits(bones, world.items, edits);
+            self.applyEdits(bones, world.items, self.sampleBones(v, e), edits);
             self.solveChains(bones, world.items, chains.chains, toWorld(v, s, e), .{ .tip = tip, .out = &changes, .a = a });
         }
         // IK's change on top of an edit is the two multiplied, in the same mode
@@ -762,6 +1083,82 @@ test "edits stick by name every frame, freezing holds the pose from before them,
     p.pose(rean, &frame);
     try testing.expect(frame[1].getTranslation().approxEql(.init(4, 1, 0), 1e-5));
     try testing.expect(!p.hasEdits(rean));
+}
+
+var test_time: f64 = 0;
+fn testClock() f64 {
+    return test_time;
+}
+
+test "keys are sampled at the clock under the edits, and keying takes the edit in" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const rean: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(rean, &arm);
+    const p = &r.posing;
+    p.clock = testClock;
+    defer test_time = 0;
+
+    p.setBone(rean, "head", .{ .position = .init(0, 2, 0) });
+    p.keyBone(rean, "head", 0);
+    try testing.expect(p.boneEdit(rean, "head") == null);
+    try testing.expectEqual(.here, p.boneKeyed(rean, "head", 0));
+    // On top of what's keyed at 2, which is still the key at 0
+    p.setBone(rean, "head", .{ .position = .init(0, 4, 0) });
+    p.keyBone(rean, "head", 2);
+    test_time = 1;
+    var frame = [_]Mat4{ at(0, 0, 0), at(0, 1, 0) };
+    p.pose(rean, &frame);
+    try testing.expect(frame[1].getTranslation().approxEql(.init(0, 5, 0), 1e-4));
+    // A live edit goes on top of the key
+    p.setBone(rean, "head", .{ .position = .init(0, 1, 0) });
+    frame = .{ at(0, 0, 0), at(0, 1, 0) };
+    p.pose(rean, &frame);
+    try testing.expect(frame[1].getTranslation().approxEql(.init(0, 6, 0), 1e-4));
+    p.setBone(rean, "head", null);
+
+    var times: std.ArrayList(f64) = .empty;
+    defer times.deinit(testing.allocator);
+    p.keyTimes(rean, testing.allocator, &times);
+    try testing.expectEqualSlices(f64, &.{ 0, 2 }, times.items);
+    p.moveKeys(rean, 2, 3);
+    p.removeKeysAt(rean, 0);
+    test_time = 0;
+    frame = .{ at(0, 0, 0), at(0, 1, 0) };
+    p.pose(rean, &frame);
+    // The one left, at 3, holds before it
+    try testing.expect(frame[1].getTranslation().approxEql(.init(0, 7, 0), 1e-4));
+    p.clearKeys(rean);
+    try testing.expect(!p.hasKeys(rean));
+}
+
+test "rest puts bones on their parents outright, and dragging keeps them so" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const rean: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(rean, &arm);
+    const p = &r.posing;
+    try testing.expect(!p.hasRest(rean));
+    const rest = [_]C.RestBone{ .{ .position = .zero, .rotation = .identity, .scale = .one }, .{ .position = .init(0, 5, 0), .rotation = .identity, .scale = .one } };
+    try r.scene.set(C.Rest, &r.scene.rest, rean, .{ .locals = &rest });
+    try testing.expect(p.hasRest(rean));
+
+    p.setBone(rean, "root", .{ .position = .init(1, 0, 0) });
+    p.toRest(rean, &.{"head"});
+    try testing.expect(p.boneAbsolute(rean, "head") and !p.boneAbsolute(rean, "root"));
+    // Animated anywhere, it sits at rest on its parent
+    var frame = [_]Mat4{ at(0, 0, 0), at(3, 1, 0) };
+    p.pose(rean, &frame);
+    try testing.expect(frame[1].getTranslation().approxEql(.init(1, 5, 0), 1e-5));
+
+    p.setBoneChange(rean, "head", .{ .position = .init(0, 6, 0) });
+    try testing.expect(p.boneAbsolute(rean, "head"));
+    // Every bone, and nothing else
+    p.toRest(rean, &.{});
+    try testing.expect(p.boneAbsolute(rean, "root"));
+    try testing.expectEqual(Local{ .position = .init(0, 5, 0) }, p.boneChange(rean, "head").?);
 }
 
 test "a loaded pose is its difference from the skeleton, as edits" {

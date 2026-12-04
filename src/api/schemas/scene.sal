@@ -49,7 +49,7 @@ namespace Scene {
         f32 far;
     }
 
-    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes, friendly }
+    enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes, friendly, rest }
 
     union Component : ComponentKind {
         // The game's own, like a character's id or a model's file
@@ -67,6 +67,9 @@ namespace Scene {
         []Shape shapes;
         // What players call it, like a character's name, shown as `Friendly (name)`. Optional
         string friendly;
+        // Each bone at rest, relative to its parent, in its skeleton's order. Optional, for
+        // retargeting and resetting bones
+        []Posing.Transform rest;
     }
 
     // The player asked for a new one, like a camera where the view is. Render thread.

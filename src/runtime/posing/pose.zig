@@ -16,21 +16,28 @@ pub const Placed = struct {
     }
 };
 
-/// Puts each edit on its bone and everything under it, parents first. `inside` is a flag a bone.
-pub fn apply(parents: []const i32, world: []Mat4, edits: []Placed, inside: []bool) void {
+/// Puts each edit on its bone and everything under it, parents first, in one pass. `moved` and
+/// `moves` are scratch, one a bone: whether it's moved, and what takes it from where it was. Bones
+/// nothing moves stay exactly as they were.
+pub fn apply(parents: []const i32, world: []Mat4, edits: []Placed, moved: []bool, moves: []Mat4) void {
     std.mem.sort(Placed, edits, {}, Placed.lessThan);
-    const n = @min(parents.len, world.len, inside.len);
-    for (edits) |e| {
-        const b = e.bone;
-        if (b >= n) continue;
-        const undo = world[b].inverse() orelse continue;
-        // Into the bone's space, changed there, then back out
-        const change = undo.mul(e.matrix).mul(world[b]);
-        for (b..n) |j| {
-            const p = parents[j];
-            inside[j] = j == b or (p >= b and p < j and inside[@intCast(p)]);
-            if (inside[j]) world[j] = world[j].mul(change);
-        }
+    const n = @min(parents.len, world.len, moved.len, moves.len);
+    var next: usize = 0;
+    for (0..n) |j| {
+        const p = parents[j];
+        const under = p >= 0 and p < j and moved[@intCast(p)];
+        moved[j] = under;
+        if (under) moves[j] = moves[@intCast(p)];
+        // Its edit, if it has one, in its own space as its parents left it
+        while (next < edits.len and edits[next].bone < j) next += 1;
+        const edit = if (next < edits.len and edits[next].bone == j) edits[next].matrix else null;
+        const was = world[j];
+        if (under) world[j] = was.mul(moves[j]);
+        const m = edit orelse continue;
+        const undo = was.inverse() orelse continue;
+        world[j] = m.mul(world[j]);
+        moves[j] = undo.mul(world[j]);
+        moved[j] = true;
     }
 }
 
@@ -71,7 +78,8 @@ test "turning a bone swings its children round it" {
     var world = [_]Mat4{ at(0, 0, 0), at(1, 0, 0), at(2, 0, 0) };
     var edits = [_]Placed{.{ .bone = 1, .matrix = .transform(.zero, euler(.init(0, 0, 90)), .one) }};
     var inside: [parents.len]bool = undefined;
-    apply(&parents, &world, &edits, &inside);
+    var moves: [parents.len]Mat4 = undefined;
+    apply(&parents, &world, &edits, &inside, &moves);
     try testing.expect(world[0].getTranslation().approxEql(.init(0, 0, 0), 1e-5));
     try testing.expect(world[1].getTranslation().approxEql(.init(1, 0, 0), 1e-5));
     // 90 degrees round z takes x onto y
@@ -87,11 +95,49 @@ test "a parent's edit goes on before its child's" {
         .{ .bone = 0, .matrix = .transform(.zero, euler(.init(0, 0, 90)), .one) },
     };
     var inside: [parents.len]bool = undefined;
-    apply(&parents, &world, &edits, &inside);
+    var moves: [parents.len]Mat4 = undefined;
+    apply(&parents, &world, &edits, &inside, &moves);
     try testing.expect(world[1].getTranslation().approxEql(.init(0, 1, 0), 1e-5));
     try testing.expect(world[2].getTranslation().approxEql(.init(-1, 1, 0), 1e-5));
     // Not under the elbow, so only the shoulder's turn moves it
     try testing.expect(world[3].getTranslation().approxEql(.init(-5, 0, 0), 1e-5));
+}
+
+/// Each edit on its own, down its whole subtree, as it was done before the one pass.
+fn applyEach(parents: []const i32, world: []Mat4, edits: []Placed, inside: []bool) void {
+    std.mem.sort(Placed, edits, {}, Placed.lessThan);
+    for (edits) |e| {
+        const b = e.bone;
+        const change = (world[b].inverse() orelse continue).mul(e.matrix).mul(world[b]);
+        for (b..parents.len) |j| {
+            const p = parents[j];
+            inside[j] = j == b or (p >= b and p < j and inside[@intCast(p)]);
+            if (inside[j]) world[j] = world[j].mul(change);
+        }
+    }
+}
+
+test "one pass puts edits on as each on its own would, leaving what's untouched exactly" {
+    const parents = [_]i32{ -1, 0, 1, 2, 1, 4, -1, 6, 3 };
+    var a: [parents.len]Mat4 = undefined;
+    for (&a, 0..) |*m, i| {
+        const f: f32 = @floatFromInt(i);
+        m.* = .transform(.init(f, f * 0.5, -f), euler(.init(f * 10, f * 7, f * 3)), .init(1, 1 + f * 0.1, 1));
+    }
+    var b = a;
+    const turn: Mat4 = .transform(.init(0.1, 0.2, 0.3), euler(.init(20, 35, -10)), .one);
+    var edits_a = [_]Placed{ .{ .bone = 4, .matrix = turn }, .{ .bone = 1, .matrix = turn }, .{ .bone = 3, .matrix = turn.mul(turn) } };
+    var edits_b = edits_a;
+    var inside: [parents.len]bool = undefined;
+    var moves: [parents.len]Mat4 = undefined;
+    apply(&parents, &a, &edits_a, &inside, &moves);
+    applyEach(&parents, &b, &edits_b, &inside);
+    for (a, b) |x, y| try testing.expect(x.approxEql(y, 1e-3));
+    // Not under any edit
+    for ([_]usize{ 0, 6, 7 }) |i| {
+        const f: f32 = @floatFromInt(i);
+        try testing.expectEqual(Mat4.transform(.init(f, f * 0.5, -f), euler(.init(f * 10, f * 7, f * 3)), .init(1, 1 + f * 0.1, 1)), a[i]);
+    }
 }
 
 test "no turn, move or scale is nothing" {

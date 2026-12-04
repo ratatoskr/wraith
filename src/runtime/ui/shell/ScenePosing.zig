@@ -14,6 +14,7 @@ const own = @import("../../posing/components.zig");
 const pose_file = @import("../../posing/pose_file.zig");
 const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
+const SceneTimeline = @import("SceneTimeline.zig");
 const SceneKeys = @import("../SceneKeys.zig");
 const Selection = @import("Selection.zig");
 const SceneIk = @import("SceneIk.zig");
@@ -156,6 +157,25 @@ fn drawTools(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
         }
     }
     ui.sameLine();
+    {
+        var any = false;
+        for (all) |c| any = any or p.hasRest(c);
+        const none = ui.disabled(!any);
+        defer none.end();
+        const bones = pickedBones(a, sel);
+        if (buttons.toolButton(icons.person_standing ++ "##posing_rest", false, "{s} at rest, as {s} bound to {s} mesh{s}", .{
+            if (bones.len > 0) (if (bones.len > 1) "The bones picked" else "The bone picked") else if (several) "The characters picked" else "Every bone",
+            if (bones.len == 1) "it was" else "they were",
+            if (several) "their" else "its",
+            if (any) "" else ". Its game hasn't sent its rest pose",
+        })) {
+            if (bones.len > 0) {
+                for (sel.picks.items) |*pk| if (pk.bone()) |b| p.toRest(pk.entity, &.{b});
+            } else for (all) |c| p.toRest(c, &.{});
+            s.undo.snapshot(s);
+        }
+    }
+    ui.sameLine();
     if (buttons.toolButton(icons.save ++ "##posing_save", false, "Save the pose to a file", .{})) self.savePose(p, e);
     ui.sameLine();
     if (buttons.toolButton(icons.folder_open ++ "##posing_load", false, "Load a pose from a file onto it", .{})) ui.openPopup("##posing_load");
@@ -169,6 +189,21 @@ fn drawTools(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
             if (!pose_file.load(e, how, t)) self.toast(.info, "Pose", "A pose file's already being picked.");
         };
     }
+    if (SceneTimeline.enabled.load(.monotonic)) {
+        ui.sameLine();
+        const t = p.keyTime();
+        if (buttons.toolButton(icons.diamond_plus ++ "##posing_key_pose", false, "Key {s} at {d:.2} s: every bone and shape edited or keyed already", .{ if (several) "the characters picked" else "its pose", t })) {
+            for (all) |c| p.keyPose(c, t);
+            s.undo.snapshot(s);
+        }
+    }
+}
+
+/// The bones picked, any character's.
+fn pickedBones(a: std.mem.Allocator, sel: *const Selection) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (sel.picks.items) |*pk| if (pk.bone()) |b| out.append(a, b) catch break;
+    return out.items;
 }
 
 fn savePose(self: *ScenePosing, p: *Posing, e: Entity) void {
@@ -190,7 +225,7 @@ fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
     const last = self.order.items;
     var next: std.ArrayList(u32) = .empty;
     const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
-    var rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains };
+    var rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains, .edited = editedOf(a, bones, edits) };
     if (self.reveal) |*r| if (std.meta.eql(r.entity, e)) if (r.bone()) |name| if (Posing.boneIndex(bones, name)) |i| {
         rows.target = i;
         // Its parents, to open
@@ -219,10 +254,10 @@ fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
         for (bones, 0..) |b, i| {
             if (std.ascii.findIgnoreCase(b.name, filter) == null and std.ascii.findIgnoreCase(b.friendly, filter) == null) continue;
             shown += 1;
-            bone(rows, e, bones, edits, i, true).end();
+            bone(rows, e, bones, i, true).end();
         }
         if (shown == 0) ui.textDisabled("No bones called that.", .{});
-    } else for (tree.roots) |r| branch(rows, e, bones, edits, &tree, r, 0);
+    } else for (tree.roots) |r| branch(rows, e, bones, &tree, r, 0);
     // What's shown this frame, for the next's Shift-click
     self.order.clearRetainingCapacity();
     self.order.appendSlice(std.heap.smp_allocator, next.items) catch {};
@@ -241,6 +276,8 @@ const Rows = struct {
     /// A bone to reveal, and its parents, by index
     target: ?usize = null,
     opening: []const bool = &.{},
+    /// Which bones have edits, by index
+    edited: []const bool = &.{},
 
     fn isTip(rows: Rows, name: []const u8) bool {
         for (rows.chains) |c| if (std.mem.eql(u8, c.tip, name)) return true;
@@ -268,18 +305,28 @@ const Tree = struct {
 /// Deeper than any real skeleton, in case one's parents go round.
 const max_depth = 128;
 
-fn branch(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, tree: *const Tree, i: u32, depth: usize) void {
+fn branch(rows: Rows, e: Entity, bones: []const C.Bone, tree: *const Tree, i: u32, depth: usize) void {
     const kids = tree.children[i].items;
-    const node = bone(rows, e, bones, edits, i, kids.len == 0 or depth >= max_depth);
+    const node = bone(rows, e, bones, i, kids.len == 0 or depth >= max_depth);
     defer node.end();
-    if (node.open) for (kids) |k| branch(rows, e, bones, edits, tree, k, depth + 1);
+    if (node.open) for (kids) |k| branch(rows, e, bones, tree, k, depth + 1);
+}
+
+/// Which bones have edits, by index, found once rather than a row at a time.
+fn editedOf(a: std.mem.Allocator, bones: []const C.Bone, edits: anytype) []const bool {
+    const got = edits orelse return &.{};
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    for (got.value.edits) |ed| if (ed.scope.len == 0) names.put(a, ed.key, {}) catch return &.{};
+    const out = a.alloc(bool, bones.len) catch return &.{};
+    for (bones, out) |b, *o| o.* = names.contains(b.name);
+    return out;
 }
 
 /// A bone's row, picked by clicking, marked when it's edited.
-fn bone(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, i: usize, leaf: bool) ui.PickNode {
+fn bone(rows: Rows, e: Entity, bones: []const C.Bone, i: usize, leaf: bool) ui.PickNode {
     const name = bones[i].name;
     rows.next.append(rows.a, @intCast(i)) catch {};
-    const edited = if (edits) |got| got.value.find("", name) != null else false;
+    const edited = i < rows.edited.len and rows.edited[i];
     const opening = i < rows.opening.len and rows.opening[i];
     const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ bones[i].shown(), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0, .open = if (opening) true else null });
     if (rows.target == i) {
@@ -355,21 +402,46 @@ fn drawEdit(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, p: *Posing, e: 
             s.undo.snapshot(s);
         }
     }
+    if (SceneTimeline.enabled.load(.monotonic)) {
+        ui.sameLine();
+        drawKeyButton(s, p, sel, e, name, bones_picked > 1);
+    }
     ui.sameLine();
     if (edited.chain != null)
         ui.textDisabled("IK puts it on its target. Rotation and scale are its own change, in its own axes.", .{})
+    else if (p.boneAbsolute(e, name))
+        ui.textDisabled("Its place on its parent outright, like at rest, in place of its animation. Reset to animate it again.", .{})
     else
         ui.textDisabled("The change from its animation, in the bone's own axes. Double-click a box to type.", .{});
 }
 
 /// What a bone's boxes edit: its own change, or at the tip of a chain that's on, its target.
+/// Keys the picked bones at the clock, lit when the active one has a key there. Right-click takes theirs off.
+fn drawKeyButton(s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8, several: bool) void {
+    const t = p.keyTime();
+    const state = p.boneKeyed(e, name, t);
+    const icon = if (state == .none) icons.diamond_plus else icons.diamond;
+    if (buttons.toolButton(ui.format("{s}##bone_key", .{icon}), state == .here, "Key {s} at {d:.2} s, as posed now.{s}", .{
+        if (several) "the bones picked" else "it",
+        t,
+        if (state == .here) " Right-click to take the key off" else "",
+    })) {
+        for (sel.picks.items) |*pk| if (pk.bone()) |b| p.keyBone(pk.entity, b, t);
+        s.undo.snapshot(s);
+    }
+    if (ui.isItemClicked(.right) and state == .here) {
+        for (sel.picks.items) |*pk| if (pk.bone()) |b| p.removeBoneKey(pk.entity, b, t);
+        s.undo.snapshot(s);
+    }
+}
+
 pub const Edited = struct {
     local: Posing.Local,
     /// The live chain it ends, strings in the caller's allocator
     chain: ?Posing.IkChain = null,
 
     pub fn of(p: *Posing, e: Entity, bone_name: []const u8, a: std.mem.Allocator) Edited {
-        var l: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
+        var l: Posing.Local = p.boneChange(e, bone_name) orelse .{};
         const c = p.chainFor(e, bone_name, a) orelse return .{ .local = l };
         if (!c.enabled) return .{ .local = l };
         l.position = c.target.position;
@@ -383,12 +455,12 @@ pub const Edited = struct {
 
     /// Puts `l` back where each part of it came from.
     pub fn put(ed: Edited, p: *Posing, e: Entity, bone_name: []const u8, l: Posing.Local) void {
-        var c = ed.chain orelse return p.setBone(e, bone_name, l);
-        var mine: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
+        var c = ed.chain orelse return p.setBoneChange(e, bone_name, l);
+        var mine: Posing.Local = p.boneChange(e, bone_name) orelse .{};
         c.target.position = l.position;
         if (c.match_rotation) c.target.rotation = l.rotation else mine.rotation = l.rotation;
         mine.scale = l.scale;
-        p.setBone(e, bone_name, mine);
+        p.setBoneChange(e, bone_name, mine);
         p.setChain(e, c);
         if (c.auto_bake) _ = p.bake(e, bone_name);
     }

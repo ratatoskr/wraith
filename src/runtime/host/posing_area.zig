@@ -32,7 +32,14 @@ pub fn start(allocator: std.mem.Allocator) error{OutOfMemory}!void {
     const p = try allocator.create(PosingSystem);
     errdefer allocator.destroy(p);
     try p.init(allocator, s);
+    p.clock = clock;
     posing = p;
+}
+
+/// The Studio's clock, for keys.
+fn clock() f64 {
+    const a = animation_area.animation orelse return 0;
+    return a.time();
 }
 
 /// Before the scene stops, once nothing poses through it.

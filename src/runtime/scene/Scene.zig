@@ -18,6 +18,7 @@ pub const Stats = @import("Table.zig").Stats;
 pub const Undo = @import("Undo.zig");
 pub const Live = @import("Live.zig").Live;
 pub const edit_kinds = @import("edits.zig");
+pub const keys = @import("keys.zig");
 /// The player's moves, each from where the game has it, in its own axes.
 pub const Placements = edit_kinds.Edits(edit_kinds.Transform);
 
@@ -44,6 +45,7 @@ skeleton: Table(components.Skeleton),
 attachment: Table(components.Attachment),
 camera: Table(components.Camera),
 shapes: Table(components.Shapes),
+rest: Table(components.Rest),
 
 /// Every table, so removing an entity reaches them all. Under `tables_lock`.
 tables_lock: sync.RwLock = .{},
@@ -160,6 +162,7 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
         .attachment = .init(allocator),
         .camera = .init(allocator),
         .shapes = .init(allocator),
+        .rest = .init(allocator),
         .friendly = .init(allocator),
         .placements = .init(allocator),
         .game_placed = .init(allocator),
@@ -172,6 +175,7 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
     try self.add(components.Attachment, &self.attachment);
     try self.add(components.Camera, &self.camera);
     try self.add(components.Shapes, &self.shapes);
+    try self.add(components.Rest, &self.rest);
     try self.add(components.Friendly, &self.friendly);
     self.placements.undoable = true;
     try self.addEdits(edit_kinds.Transform, "placement", &self.placements);
@@ -187,6 +191,7 @@ pub fn deinit(self: *Scene) void {
     self.attachment.deinit();
     self.camera.deinit();
     self.shapes.deinit();
+    self.rest.deinit();
     self.friendly.deinit();
     self.placements.deinit();
     self.game_placed.deinit();

@@ -312,7 +312,7 @@ pub fn placementNow(self: *Camera) ?Placement {
     return .{ .world = m, .fov = fov };
 }
 
-/// Goes where the editor or undo placed the camera, else keeps its placement current, quietly.
+/// Goes where the editor or undo placed the camera.
 fn followPlacement(self: *Camera) void {
     const s = self.in_scene orelse return;
     const e = frame.viewedEntity() orelse return;
@@ -325,10 +325,23 @@ fn followPlacement(self: *Camera) void {
         break :blk .{ one.value, got.generation };
     };
     const known = if (self.followed) |f| std.meta.eql(f.e, e) else false;
-    if (got) |g| if (known and self.followed.?.generation != g[1]) {
+    const g = got orelse return;
+    // Another camera on screen: what it has now is where it is, so it's only followed from here
+    if (!known) {
         self.followed = .{ .e = e, .generation = g[1] };
-        return self.place(g[0]);
-    };
+        return;
+    }
+    if (self.followed.?.generation == g[1]) return;
+    self.followed = .{ .e = e, .generation = g[1] };
+    self.place(g[0]);
+}
+
+/// Its placement as it is now, quietly, so a change kept for undo goes back to here. Only then,
+/// as writing it every frame copies it every frame.
+pub fn keepPlacement(self: *Camera) void {
+    const s = self.in_scene orelse return;
+    const e = frame.viewedEntity() orelse return;
+    const table = &self.placements.?;
     const now = self.placementNow() orelse return;
     const one = [_]Views.One{.{ .value = now }};
     s.setQuiet(Views, table, e, .{ .edits = &one }) catch return;

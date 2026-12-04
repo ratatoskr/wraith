@@ -67,6 +67,9 @@ pub fn Live(comptime T: type) type {
         fn fill(self: *Self, s: *Slot, values: []const T) error{OutOfMemory}!void {
             s.lock.lock();
             defer s.lock.unlock();
+            // The same as last frame isn't a change, so the counts say what's really changing
+            if (s.generation > 0 and s.values.items.len == values.len and
+                std.mem.eql(u8, std.mem.sliceAsBytes(s.values.items), std.mem.sliceAsBytes(values))) return;
             try s.values.resize(self.allocator, values.len);
             @memcpy(s.values.items, values);
             s.generation += 1;

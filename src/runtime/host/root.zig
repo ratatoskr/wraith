@@ -98,6 +98,7 @@ test {
     _ = @import("../scene/Undo.zig");
     _ = @import("../scene/Live.zig");
     _ = @import("../scene/edits.zig");
+    _ = @import("../scene/keys.zig");
     _ = @import("../posing/Posing.zig");
     _ = @import("../posing/Animation.zig");
     _ = animation;

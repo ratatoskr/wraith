@@ -195,6 +195,11 @@ comptime {
     const B = C.Bone;
     if (@sizeOf(P) != @sizeOf(B) or @offsetOf(P, "name") != @offsetOf(B, "name") or @offsetOf(P, "friendly") != @offsetOf(B, "friendly") or @offsetOf(P, "parent") != @offsetOf(B, "parent"))
         @compileError("Scene.Bone and the scene's Bone differ");
+    // And their rest poses as its own
+    const T = W.Posing.Transform;
+    const R = C.RestBone;
+    if (@sizeOf(T) != @sizeOf(R) or @offsetOf(T, "position") != @offsetOf(R, "position") or @offsetOf(T, "rotation") != @offsetOf(R, "rotation") or @offsetOf(T, "scale") != @offsetOf(R, "scale"))
+        @compileError("Posing.Transform and the scene's RestBone differ");
 }
 
 pub const Impl = struct {
@@ -212,6 +217,8 @@ pub const Impl = struct {
             .camera => |cam| s.set(C.Camera, &s.camera, e, .{ .projection = cam.projection, .fov = cam.fov, .near = cam.near, .far = cam.far }),
             // The same fields, a name, a mesh then a toggle
             .shapes => |list| s.set(C.Shapes, &s.shapes, e, .{ .shapes = @ptrCast(list) }),
+            // The same fields: a position, a rotation, then a scale
+            .rest => |list| s.set(C.Rest, &s.rest, e, .{ .locals = @ptrCast(list) }),
         };
         result catch log.warn("Out of memory for a plugin's scene", .{});
     }
@@ -228,6 +235,7 @@ pub const Impl = struct {
             .camera => s.clear(C.Camera, &s.camera, e),
             .shapes => s.clear(C.Shapes, &s.shapes, e),
             .friendly => s.clear(C.Friendly, &s.friendly, e),
+            .rest => s.clear(C.Rest, &s.rest, e),
             // One from a newer API this Wraith doesn't know
             _ => {},
         }
@@ -295,6 +303,26 @@ test "a plugin's entities go as it does" {
     game.deinitForTest();
     try testing.expectEqual(0, s.name.count());
     try testing.expectEqual(0, s.attachment.count());
+}
+
+test "rest poses are taken as plugins send them" {
+    const testing = std.testing;
+    try start(testing.allocator);
+    defer stop(testing.allocator);
+    var game: Loaded = undefined;
+    game.initForTest(testing.allocator, "kai");
+    defer game.deinitForTest();
+    const id: W.Scene.Id = .{ .kind = .character, .key = 1 };
+    const rest = [_]W.Posing.Transform{.{ .position = .init(1, 2, 3), .rotation = .init(0, 0, 0.6, 0.8), .scale = .init(2, 2, 2) }};
+    Impl.set(&game, id, .{ .rest = &rest });
+    const s = scene.?;
+    const v = s.view();
+    defer v.end();
+    const got = v.get(C.Rest, &s.rest, .{ .owner = @intFromPtr(&game.owner), .kind = .character, .id = 1 }).?.value.locals;
+    try testing.expectEqual(1, got.len);
+    try testing.expectEqual(math.Vec3.init(1, 2, 3), got[0].position);
+    try testing.expectEqual(math.Quat.init(0, 0, 0.6, 0.8), got[0].rotation);
+    try testing.expectEqual(math.Vec3.init(2, 2, 2), got[0].scale);
 }
 
 test "the player's asks go to the plugin that handles them, till it's gone" {

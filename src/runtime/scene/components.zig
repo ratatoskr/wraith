@@ -1,7 +1,9 @@
 //! The shared components. Types with heap data have `copy`, `free` and `eql`.
 
 const std = @import("std");
-const Mat4 = @import("tuft_math").Mat4;
+const math = @import("tuft_math");
+const Mat4 = math.Mat4;
+const Local = @import("transform.zig").Local;
 
 /// A value in a few words, for diagnostics.
 pub fn summarize(comptime T: type, v: *const T, buf: []u8) []const u8 {
@@ -153,6 +155,38 @@ pub const Skeleton = struct {
             if (a.parent != b.parent or !std.mem.eql(u8, a.name, b.name) or !std.mem.eql(u8, a.friendly, b.friendly)) return false;
         }
         return true;
+    }
+};
+
+/// A bone at rest, relative to its parent, in plugins' field order so theirs are taken as they are.
+pub const RestBone = struct {
+    position: math.Vec3,
+    rotation: math.Quat,
+    scale: math.Vec3,
+
+    pub fn local(b: RestBone) Local {
+        return .{ .position = b.position, .rotation = b.rotation, .scale = b.scale };
+    }
+};
+
+/// Each bone at rest, relative to its parent, in its Skeleton's order.
+pub const Rest = struct {
+    locals: []const RestBone,
+
+    pub fn summary(v: *const Rest, buf: []u8) []const u8 {
+        return print(buf, "{d} bones at rest", .{v.locals.len});
+    }
+
+    pub fn copy(v: Rest, a: std.mem.Allocator) error{OutOfMemory}!Rest {
+        return .{ .locals = try a.dupe(RestBone, v.locals) };
+    }
+
+    pub fn free(v: Rest, a: std.mem.Allocator) void {
+        a.free(v.locals);
+    }
+
+    pub fn eql(x: Rest, y: Rest) bool {
+        return x.locals.len == y.locals.len and std.mem.eql(u8, std.mem.sliceAsBytes(x.locals), std.mem.sliceAsBytes(y.locals));
     }
 };
 

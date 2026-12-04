@@ -39,6 +39,8 @@ split: ui.Split = .{ .ratio = 0.4, .min = 160 },
 /// The panes above, the timeline below, while it's open
 rows: ui.Split = .{ .direction = .down, .ratio = 0.7, .min = 90 },
 timeline: SceneTimeline = .{},
+/// The scene whose undo auto-keys through us
+hooked: ?*Scene = null,
 /// The Animation tab, for one clip without the timeline
 animation: SceneAnimation = .{},
 /// Entities and bones, the last active
@@ -89,6 +91,9 @@ pub fn setup(self: *SceneWindow, registry: *Registry) !void {
 }
 
 pub fn deinit(self: *SceneWindow) void {
+    if (self.hooked) |s| if (s.undo.before) |h| if (h.ctx == @as(*anyopaque, self)) {
+        s.undo.before = null;
+    };
     if (self.undo_steps) |s| self.registry.?.remove(s);
     if (self.keys) |*k| k.deinit();
     self.view.deinit();
@@ -96,6 +101,14 @@ pub fn deinit(self: *SceneWindow) void {
     self.timeline.deinit();
     self.selection.deinit();
     self.arena.deinit();
+}
+
+/// With auto-key on, each action's edits are keyed at the clock, in the same step.
+fn autoKey(ctx: *anyopaque, _: *Scene) void {
+    const self: *SceneWindow = @ptrCast(@alignCast(ctx));
+    if (!SceneTimeline.enabled.load(.monotonic) or !self.timeline.auto_key) return;
+    const p = host.posing.posing orelse return;
+    p.keyEdits(p.keyTime());
 }
 
 /// Steps kept, as the player has it.
@@ -187,6 +200,10 @@ pub fn draw(self: *SceneWindow) void {
         return;
     };
     s.undo.keep = self.keep();
+    if (self.hooked != s) {
+        s.undo.before = .{ .ctx = self, .run = autoKey };
+        self.hooked = s;
+    }
     self.drawUndo(s);
     ui.sameLineWith(0, ui.scaled(12));
     self.view.drawTools();
@@ -833,6 +850,7 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
 
 /// Moves the camera on screen there, an edit in the scene, kept for undo.
 fn placeCamera(free: *FreeCamera, e: Entity, after: FreeCamera.Placement) void {
+    free.keepPlacement();
     free.place(after);
     const s = free.in_scene orelse return;
     const one = [_]FreeCamera.Views.One{.{ .value = after }};

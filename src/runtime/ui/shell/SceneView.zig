@@ -407,7 +407,7 @@ fn startDrag(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: 
         if (self.pivot == .each and !pk.is(e, name)) continue;
         if (self.pivot == .middle and ScenePosing.carried(s, sel, pk.entity, b)) continue;
         const world = boneWorld(s, p, pk.entity, b) orelse continue;
-        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneEdit(pk.entity, b)) |l| l.matrix() else Mat4.identity, .world = world };
+        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneChange(pk.entity, b)) |l| l.matrix() else Mat4.identity, .world = world };
         d.bone_len = @min(b.len, d.bone_buf.len);
         @memcpy(d.bone_buf[0..d.bone_len], b[0..d.bone_len]);
         self.dragged.append(gpa, d) catch {};
@@ -420,9 +420,9 @@ fn moveTo(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: Ent
     for (self.dragged.items) |*d| {
         const bone = d.bone_buf[0..d.bone_len];
         const target = held(d.world, from, to);
-        const before = p.boneEdit(d.entity, bone) orelse Posing.Local{};
+        const before = p.boneChange(d.entity, bone) orelse Posing.Local{};
         const after: Posing.Local = .of(changedOwn(d.own, d.world, target));
-        p.setBone(d.entity, bone, after);
+        p.setBoneChange(d.entity, bone, after);
         // Each on its own, the rest take the active one's change, as the boxes do
         if (self.pivot == .each and std.meta.eql(d.entity, e) and std.mem.eql(u8, bone, name)) ScenePosing.changePicked(s, p, sel, e, name, before, after);
     }
