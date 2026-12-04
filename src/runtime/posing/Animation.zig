@@ -1,4 +1,4 @@
-//! The Studio's clock, and each character's track of game clips that play in place of its own. Any thread.
+//! The Studio's clock, and each character's game clips: a track of blocks, or one clip on its own clock. Any thread.
 
 const Animation = @This();
 
@@ -91,11 +91,52 @@ pub const Block = struct {
     }
 };
 
-/// A character on the timeline and its clips, by start. Where blocks overlap the later one plays.
+/// One clip a character plays on its own clock, from its Animation tab, in place of its blocks.
+pub const Solo = struct {
+    clip: []const u8,
+    title: []const u8 = "",
+    clip_length: f64,
+    loops: bool,
+    clock: Clock = .{},
+
+    /// Seconds into the clip: wrapped if it loops, else held at its ends.
+    pub fn at(s: Solo, now: u64) f64 {
+        const x = s.clock.time(now);
+        if (!(s.clip_length > 0)) return @max(x, 0);
+        return if (s.loops) @mod(x, s.clip_length) else std.math.clamp(x, 0, s.clip_length);
+    }
+
+    pub fn shown(s: Solo) []const u8 {
+        return if (s.title.len > 0) s.title else s.clip;
+    }
+
+    fn copy(s: Solo, a: std.mem.Allocator) error{OutOfMemory}!Solo {
+        var out = s;
+        out.clip = try a.dupe(u8, s.clip);
+        errdefer a.free(out.clip);
+        out.title = try a.dupe(u8, s.title);
+        return out;
+    }
+
+    fn free(s: Solo, a: std.mem.Allocator) void {
+        a.free(s.clip);
+        a.free(s.title);
+    }
+
+    fn eql(x: Solo, y: Solo) bool {
+        return std.mem.eql(u8, x.clip, y.clip) and std.mem.eql(u8, x.title, y.title) and x.clip_length == y.clip_length and
+            x.loops == y.loops and std.meta.eql(x.clock, y.clock);
+    }
+};
+
+/// A character's clips: blocks by start, where the later of two overlapping plays, unless it has a solo.
 pub const Track = struct {
     blocks: []const Block = &.{},
+    solo: ?Solo = null,
 
     pub fn copy(t: Track, a: std.mem.Allocator) error{OutOfMemory}!Track {
+        const solo: ?Solo = if (t.solo) |x| try x.copy(a) else null;
+        errdefer if (solo) |x| x.free(a);
         const out = try a.alloc(Block, t.blocks.len);
         var n: usize = 0;
         errdefer {
@@ -106,21 +147,24 @@ pub const Track = struct {
             out[n] = try b.copy(a);
             n += 1;
         }
-        return .{ .blocks = out };
+        return .{ .blocks = out, .solo = solo };
     }
 
     pub fn free(t: Track, a: std.mem.Allocator) void {
         for (t.blocks) |b| b.free(a);
         a.free(t.blocks);
+        if (t.solo) |x| x.free(a);
     }
 
     pub fn eql(x: Track, y: Track) bool {
-        if (x.blocks.len != y.blocks.len) return false;
+        if (x.blocks.len != y.blocks.len or (x.solo == null) != (y.solo == null)) return false;
+        if (x.solo) |xs| if (!xs.eql(y.solo.?)) return false;
         for (x.blocks, y.blocks) |a, b| if (!a.eql(b)) return false;
         return true;
     }
 
     pub fn summary(t: *const Track, buf: []u8) []const u8 {
+        if (t.solo) |x| return std.fmt.bufPrint(buf, "playing {s}", .{x.shown()}) catch buf;
         return std.fmt.bufPrint(buf, "a track of {d} clip(s)", .{t.blocks.len}) catch buf;
     }
 
@@ -156,6 +200,21 @@ pub const Clock = struct {
 
     pub fn playing(c: Clock) bool {
         return c.since != 0;
+    }
+
+    pub fn played(c: Clock, on: bool, now: u64) Clock {
+        if (on == c.playing()) return c;
+        // 0's paused, so a clock that's just started is a tick on
+        return .{ .at = c.time(now), .since = if (on) @max(now, 1) else 0, .rate = c.rate };
+    }
+
+    /// At `t`, playing on from there if it was.
+    pub fn seeked(c: Clock, t: f64, now: u64) Clock {
+        return .{ .at = t, .since = if (c.playing()) @max(now, 1) else 0, .rate = c.rate };
+    }
+
+    pub fn rated(c: Clock, r: f64, now: u64) Clock {
+        return .{ .at = c.time(now), .since = if (c.playing()) @max(now, 1) else 0, .rate = r };
     }
 };
 
@@ -203,10 +262,7 @@ pub fn setPlaying(self: *Animation, on: bool) void {
 fn setPlayingAt(self: *Animation, on: bool, now: u64) void {
     self.lock.lock();
     defer self.lock.unlock();
-    if (on == self.clock.playing()) return;
-    self.clock.at = self.clock.time(now);
-    // 0's paused, so a clock that's just started is a tick on
-    self.clock.since = if (on) @max(now, 1) else 0;
+    self.clock = self.clock.played(on, now);
 }
 
 /// Jumps to `t`, playing on from there if it was.
@@ -217,8 +273,7 @@ pub fn seek(self: *Animation, t: f64) void {
 fn seekAt(self: *Animation, t: f64, now: u64) void {
     self.lock.lock();
     defer self.lock.unlock();
-    self.clock.at = t;
-    if (self.clock.playing()) self.clock.since = @max(now, 1);
+    self.clock = self.clock.seeked(t, now);
 }
 
 /// Like 0.5 for half speed. Negative plays backwards.
@@ -229,9 +284,7 @@ pub fn setRate(self: *Animation, r: f64) void {
 fn setRateAt(self: *Animation, r: f64, now: u64) void {
     self.lock.lock();
     defer self.lock.unlock();
-    self.clock.at = self.clock.time(now);
-    if (self.clock.playing()) self.clock.since = @max(now, 1);
-    self.clock.rate = r;
+    self.clock = self.clock.rated(r, now);
 }
 
 // The source, from the posing holder
@@ -326,10 +379,10 @@ pub fn removeBlock(self: *Animation, e: Entity, i: usize) void {
     var rest: std.ArrayList(Block) = .empty;
     defer rest.deinit(self.allocator);
     for (t.blocks, 0..) |b, k| if (k != i) rest.append(self.allocator, b) catch return;
-    self.scene.set(Track, &self.tracks, e, .{ .blocks = rest.items }) catch {};
+    self.scene.set(Track, &self.tracks, e, .{ .blocks = rest.items, .solo = t.solo }) catch {};
 }
 
-/// Replaces block `replace`, or adds one, kept to the clock and in order.
+/// Replaces block `replace`, or adds one, which takes over from a solo. Kept to the clock and in order.
 fn putBlock(self: *Animation, e: Entity, replace: ?usize, block: Block) ?usize {
     var t = self.trackOf(e, self.allocator) orelse Track{};
     defer t.free(self.allocator);
@@ -350,13 +403,56 @@ fn putBlock(self: *Animation, e: Entity, replace: ?usize, block: Block) ?usize {
         }
     };
     std.mem.sort(Block, list.items, {}, Order.less);
-    self.scene.set(Track, &self.tracks, e, .{ .blocks = list.items }) catch return null;
+    const solo = if (replace == null) null else t.solo;
+    self.scene.set(Track, &self.tracks, e, .{ .blocks = list.items, .solo = solo }) catch return null;
     for (list.items, 0..) |x, k| if (x.eql(b)) return k;
     return null;
 }
 
 /// Shortest a block can be, in seconds
 pub const min_duration = 0.05;
+
+/// Plays `clip` on `e` from its start, looping, in place of its blocks till one's placed.
+pub fn setSolo(self: *Animation, e: Entity, clip: Clip) void {
+    self.setSoloAt(e, clip, core.timing.now());
+}
+
+fn setSoloAt(self: *Animation, e: Entity, clip: Clip, now: u64) void {
+    self.putSolo(e, .{
+        .clip = clip.id,
+        .title = clip.title,
+        .clip_length = clip.length,
+        .loops = true,
+        .clock = (Clock{}).played(true, now),
+    });
+}
+
+/// Changes `e`'s solo, if it has one.
+pub fn updateSolo(self: *Animation, e: Entity, solo: Solo) void {
+    if (!self.hasSolo(e)) return;
+    self.putSolo(e, solo);
+}
+
+/// Back to `e`'s blocks, or its own animation if it has none.
+pub fn clearSolo(self: *Animation, e: Entity) void {
+    var t = self.trackOf(e, self.allocator) orelse return;
+    defer t.free(self.allocator);
+    if (t.blocks.len == 0) return self.removeTrack(e);
+    self.scene.set(Track, &self.tracks, e, .{ .blocks = t.blocks }) catch {};
+}
+
+pub fn hasSolo(self: *Animation, e: Entity) bool {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(Track, &self.tracks, e) orelse return false;
+    return got.value.solo != null;
+}
+
+fn putSolo(self: *Animation, e: Entity, solo: Solo) void {
+    var t = self.trackOf(e, self.allocator) orelse Track{};
+    defer t.free(self.allocator);
+    self.scene.set(Track, &self.tracks, e, .{ .blocks = t.blocks, .solo = solo }) catch {};
+}
 
 /// Where the engine samples `e` this frame, its clip into `a`, or null to animate it itself.
 pub fn drive(self: *Animation, e: Entity, a: std.mem.Allocator) ?Drive {
@@ -369,6 +465,7 @@ fn driveAt(self: *Animation, e: Entity, a: std.mem.Allocator, now: u64) ?Drive {
     defer v.end();
     const got = v.get(Track, &self.tracks, e) orelse return null;
     const track = got.value.*;
+    if (track.solo) |x| return .{ .clip = a.dupe(u8, x.clip) catch return null, .time = x.at(now) };
     const i = track.blockAt(t) orelse return null;
     const b = track.blocks[i];
     return .{ .clip = a.dupe(u8, b.clip) catch return null, .time = b.at(t) };
@@ -394,7 +491,7 @@ pub fn hasClips(self: *Animation, e: Entity) bool {
 
 fn hasClipsIn(self: *Animation, v: Scene.View, e: Entity) bool {
     const got = v.get(Track, &self.tracks, e) orelse return false;
-    return got.value.blocks.len > 0;
+    return got.value.blocks.len > 0 or got.value.solo != null;
 }
 
 /// Every character with a track, into `out`.
@@ -491,6 +588,40 @@ test "blocks stay on the clock and in order, and the later of two overlapping pl
     const after = a.trackOf(e, testing.allocator).?;
     defer after.free(testing.allocator);
     try testing.expectEqualStrings("late", after.blocks[0].clip);
+}
+
+test "a solo plays on its own clock over the blocks till one's placed" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const a = &r.animation;
+    const e: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    _ = a.place(e, .{ .id = "walk", .length = 4 }, 0).?;
+    a.setSoloAt(e, .{ .id = "idle", .length = 2 }, 10 * s_ns);
+    const got = a.driveAt(e, testing.allocator, 13 * s_ns).?;
+    defer testing.allocator.free(got.clip);
+    try testing.expectEqualStrings("idle", got.clip);
+    try testing.expectApproxEqAbs(1, got.time, 1e-9);
+    var t = a.trackOf(e, testing.allocator).?;
+    var solo = t.solo.?;
+    solo.clock = solo.clock.played(false, 13 * s_ns).seeked(0.5, 13 * s_ns);
+    a.updateSolo(e, solo);
+    t.free(testing.allocator);
+    const held = a.driveAt(e, testing.allocator, 99 * s_ns).?;
+    defer testing.allocator.free(held.clip);
+    try testing.expectEqual(0.5, held.time);
+    // Removing a block keeps it; placing one takes over
+    _ = a.place(e, .{ .id = "run", .length = 1 }, 5).?;
+    try testing.expect(!a.hasSolo(e));
+    a.setSoloAt(e, .{ .id = "idle", .length = 2 }, s_ns);
+    a.removeBlock(e, 0);
+    try testing.expect(a.hasSolo(e));
+    a.clearSolo(e);
+    try testing.expect(a.has(e) and !a.hasSolo(e));
+    a.removeBlock(e, 0);
+    a.setSoloAt(e, .{ .id = "idle", .length = 2 }, s_ns);
+    a.clearSolo(e);
+    try testing.expect(!a.has(e));
 }
 
 test "a clip placed starts where it's put, and the source goes with its owner" {

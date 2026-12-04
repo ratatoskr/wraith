@@ -17,6 +17,7 @@ const SceneKeys = @import("../SceneKeys.zig");
 const ScenePosing = @import("ScenePosing.zig");
 const SceneView = @import("SceneView.zig");
 const SceneTimeline = @import("SceneTimeline.zig");
+const SceneAnimation = @import("SceneAnimation.zig");
 const Animation = @import("../../posing/Animation.zig");
 const UiHold = @import("UiHold.zig");
 const GameSpeed = @import("../GameSpeed.zig");
@@ -38,6 +39,8 @@ split: ui.Split = .{ .ratio = 0.4, .min = 160 },
 /// The panes above, the timeline below, while it's open
 rows: ui.Split = .{ .direction = .down, .ratio = 0.7, .min = 90 },
 timeline: SceneTimeline = .{},
+/// The Animation tab, for one clip without the timeline
+animation: SceneAnimation = .{},
 /// Entities and bones, the last active
 selection: Selection = .{},
 filter: [64]u8 = @splat(0),
@@ -566,6 +569,10 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
         if (shapes != null) if (ui.tabItem("Shapes", .{})) |t| {
             defer t.end();
             self.posing.drawShapesTab(f.a, s, f.view, e);
+        };
+        if (SceneTimeline.available()) if (host.animation.animation) |anim| if (ui.tabItem("Animation", .{})) |t| {
+            defer t.end();
+            self.animation.draw(f.a, s, anim, &self.timeline.lists, e);
         };
     }
     if (camera) |cam| if (ui.tabItem("Camera", .{})) |t| {

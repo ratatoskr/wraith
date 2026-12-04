@@ -11,6 +11,7 @@ const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Animation = @import("../../posing/Animation.zig");
 const buttons = @import("buttons.zig");
+const ClipLists = @import("ClipLists.zig");
 
 const Entity = Scene.Entity;
 const Block = Animation.Block;
@@ -30,7 +31,7 @@ open: bool = false,
 /// The seconds shown, which a dope sheet and graph would share
 view: View = .{},
 /// Each character's clips, so its engine isn't asked each frame
-lists: std.AutoHashMapUnmanaged(Entity, Listed) = .empty,
+lists: ClipLists = .{},
 /// Paused for a scrub, to play on after
 resume_after: bool = false,
 scrubbing: bool = false,
@@ -86,13 +87,6 @@ pub const Cast = struct {
     }
 };
 
-const Listed = struct {
-    arena: std.heap.ArenaAllocator,
-    clips: []const Animation.Clip = &.{},
-    /// When to ask again while none are listed, by `core.timing.now`
-    retry_at: u64 = 0,
-};
-
 /// Seconds across the lanes, from `start`, `span` wide.
 pub const View = struct {
     start: f64 = -0.25,
@@ -129,9 +123,7 @@ pub const View = struct {
 };
 
 pub fn deinit(self: *SceneTimeline) void {
-    var it = self.lists.valueIterator();
-    while (it.next()) |l| l.arena.deinit();
-    self.lists.deinit(gpa);
+    self.lists.deinit();
     self.snaps.deinit(gpa);
 }
 
@@ -410,31 +402,6 @@ fn snapBy(self: *const SceneTimeline, t: f64, width: f32) ?f64 {
     return best;
 }
 
-fn listOf(self: *SceneTimeline, anim: *Animation, e: Entity) []const Animation.Clip {
-    const got = self.lists.getOrPut(gpa, e) catch return &.{};
-    if (!got.found_existing) got.value_ptr.* = .{ .arena = .init(gpa) };
-    const l = got.value_ptr;
-    if (!got.found_existing or (l.clips.len == 0 and core.timing.now() >= l.retry_at)) relist(anim, e, l);
-    return l.clips;
-}
-
-fn relist(anim: *Animation, e: Entity, l: *Listed) void {
-    _ = l.arena.reset(.retain_capacity);
-    l.clips = anim.clips(e, l.arena.allocator()) orelse &.{};
-    l.retry_at = core.timing.now() + std.time.ns_per_s / 2;
-}
-
-/// `needle` in `hay`, case ignored.
-fn contains(hay: []const u8, needle: []const u8) bool {
-    if (needle.len > hay.len) return false;
-    for (0..hay.len - needle.len + 1) |i| if (std.ascii.eqlIgnoreCase(hay[i..][0..needle.len], needle)) return true;
-    return false;
-}
-
-fn titleOf(c: Animation.Clip) []const u8 {
-    return if (c.title.len > 0) c.title else c.id;
-}
-
 /// The track's name and buttons, then its lane.
 fn drawTrack(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Animation, r: Row, picked: bool, left: f32, width: f32) void {
     const scope = ui.id(ui.format("{x}-{t}-{x}", .{ r.entity.owner, r.entity.kind, r.entity.id }));
@@ -458,7 +425,7 @@ fn drawTrack(self: *SceneTimeline, a: std.mem.Allocator, s: *Scene, anim: *Anima
         if (ui.selectableWith(ui.format("{s}##name", .{if (r.label.len > 0) r.label else "Not here"}), picked, .{ .size = .{ @max(room, 1), ui.getFrameHeight() } })) self.clicked = r.entity;
     }
     // Listed early, so they're ready by the time the browser opens
-    _ = self.listOf(anim, r.entity);
+    _ = self.lists.of(anim, r.entity);
     ui.sameLine();
     ui.setCursorScreenPos(.{ left, ui.getCursorScreenPos()[1] });
     const track = anim.trackOf(r.entity, a) orelse return ui.newLine();
@@ -523,6 +490,12 @@ fn drawLane(self: *SceneTimeline, s: *Scene, anim: *Animation, e: Entity, track:
     for (track.blocks, 0..) |b, i| {
         const chosen = if (self.selected) |p| std.meta.eql(p.entity, e) and p.index == i else false;
         self.drawBlock(dl, b, chosen, hit == i, left, width, top, h);
+    }
+    if (track.solo) |x| {
+        // Faded over its blocks, which play again once the tab lets go
+        dl.addRectFilled(.{ left, top }, .{ left + width, top + h }, (ui.getColorU32(.frame_bg) & 0x00ffffff) | 0xc0000000);
+        dl.addText(.{ left + ui.scaled(6), top + (h - ui.getTextLineHeight()) / 2 }, ui.getColorU32(.text), ui.format("Playing {s} from its Animation tab", .{x.shown()}));
+        return;
     }
     if (hit) |i| if (self.drag == null) blockTip(track.blocks[i]);
 }
@@ -638,26 +611,26 @@ fn drawBrowser(self: *SceneTimeline, s: *Scene, anim: *Animation) void {
     ui.setNextItemWidth(320);
     _ = ui.inputTextWith("##tl_search", &self.search, .{ .hint = "Search clips" });
     const query = std.mem.sliceTo(&self.search, 0);
-    const clips = self.listOf(anim, b.entity);
+    const clips = self.lists.of(anim, b.entity);
     {
         const list = ui.child("##tl_clip_list", .{ 320, 300 }, .{}) orelse return;
         defer list.end();
         var shown: usize = 0;
         for (clips, 0..) |clip, i| {
-            if (query.len > 0 and !contains(titleOf(clip), query) and !contains(clip.id, query)) continue;
+            if (!ClipLists.matches(clip, query)) continue;
             shown += 1;
-            if (ui.selectable(ui.format("{s}##clip{d}", .{ titleOf(clip), i }), false)) {
+            if (ui.selectable(ui.format("{s}##clip{d}", .{ ClipLists.titleOf(clip), i }), false)) {
                 if (anim.place(b.entity, clip, b.at)) |at| self.selected = .{ .entity = b.entity, .index = at };
                 s.undo.snapshot(s);
                 ui.closeCurrentPopup();
             }
-            if (!std.mem.eql(u8, titleOf(clip), clip.id)) ui.tooltip("{s}", .{clip.id});
+            if (!std.mem.eql(u8, ClipLists.titleOf(clip), clip.id)) ui.tooltip("{s}", .{clip.id});
             ui.sameLineWith(ui.scaled(240), -1);
             ui.textDisabled("{d:.2} s{s}", .{ clip.length, if (clip.loops) "  loops" else "" });
         }
         if (clips.len == 0) ui.textDisabled("No clips listed for it yet", .{}) else if (shown == 0) ui.textDisabled("None match", .{});
     }
-    if (ui.smallButton("List again")) if (self.lists.getPtr(b.entity)) |l| relist(anim, b.entity, l);
+    if (ui.smallButton("List again")) self.lists.relist(anim, b.entity);
 }
 
 /// What can be done to the picked block.
