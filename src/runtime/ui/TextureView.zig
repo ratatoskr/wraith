@@ -9,7 +9,6 @@ const core = @import("wraith_core");
 const ui = @import("wraith_ui");
 const Texture = @import("tuft_imgui").Texture;
 const Texel = @import("../host/textures.zig").Texel;
-const c = @import("imgui.zig").c;
 
 const gpa = core.heap.main;
 const min_zoom = 1.0 / 64.0;
@@ -63,10 +62,9 @@ pub fn draw(self: *TextureView) void {
         self.stale = false;
         self.dropShown();
     }
-    const line = c.ImGui_GetFrameHeightWithSpacing();
-    var avail = c.ImGui_GetContentRegionAvail();
-    avail.y -= line;
-    if (avail.x < 8 or avail.y < 8) return;
+    var avail = ui.getContentRegionAvailPixels();
+    avail[1] -= ui.getFrameHeightWithSpacing();
+    if (avail[0] < 8 or avail[1] < 8) return;
     const hovered = self.drawCanvas(image, avail);
     if (hovered) |at| {
         const t = image.pixels[at[1] * image.width + at[0]];
@@ -95,67 +93,69 @@ fn drawToolbar(self: *TextureView) void {
     _ = ui.checkbox("Flip", &self.flip);
     ui.tooltip("Bottom row first, as GL and Unity often keep them", .{});
     ui.sameLine();
-    c.ImGui_SetNextItemWidth(120);
-    if (c.ImGui_SliderFloatEx("Exposure", &self.exposure, -8, 8, "%.1f", 0)) self.stale = true;
-    if (c.ImGui_IsItemHovered(0) and c.ImGui_IsMouseDoubleClicked(0)) {
+    ui.setNextItemWidthPixels(120);
+    if (ui.sliderWith("Exposure", &self.exposure, -8, 8, .{ .format = "%.1f" })) self.stale = true;
+    if (ui.isItemHovered() and ui.isMouseDoubleClicked(.left)) {
         self.exposure = 0;
         self.stale = true;
     }
 }
 
-fn scaleFor(self: *const TextureView, image: Image, avail: c.ImVec2) f32 {
+fn scaleFor(self: *const TextureView, image: Image, avail: ui.Vec2) f32 {
     if (self.zoom > 0) return self.zoom;
     const w: f32 = @floatFromInt(image.width);
     const h: f32 = @floatFromInt(image.height);
-    return @max(@min(avail.x / w, avail.y / h), min_zoom);
+    return @max(@min(avail[0] / w, avail[1] / h), min_zoom);
 }
 
 /// The texel under the mouse.
-fn drawCanvas(self: *TextureView, image: Image, size: c.ImVec2) ?[2]u32 {
-    const at = c.ImGui_GetCursorScreenPos();
-    _ = c.ImGui_InvisibleButton("canvas", size, c.ImGuiButtonFlags_MouseButtonLeft | c.ImGuiButtonFlags_MouseButtonMiddle);
-    const hovered = c.ImGui_IsItemHovered(0);
-    const io = c.ImGui_GetIO();
+fn drawCanvas(self: *TextureView, image: Image, size: ui.Vec2) ?[2]u32 {
+    const at = ui.getCursorScreenPos();
+    _ = ui.invisibleButtonWith("canvas", size, .{ .middle = true });
+    const hovered = ui.isItemHovered();
+    const mouse = ui.getMousePos();
+    const wheel = ui.getMouseWheel();
     const w: f32 = @floatFromInt(image.width);
     const h: f32 = @floatFromInt(image.height);
     var scale = self.scaleFor(image, size);
-    const center: [2]f32 = .{ at.x + size.x / 2 + self.pan[0], at.y + size.y / 2 + self.pan[1] };
+    const center: [2]f32 = .{ at[0] + size[0] / 2 + self.pan[0], at[1] + size[1] / 2 + self.pan[1] };
 
-    if (c.ImGui_IsItemActive()) {
-        self.pan[0] += io.*.MouseDelta.x;
-        self.pan[1] += io.*.MouseDelta.y;
+    if (ui.isItemActive()) {
+        const delta = ui.getMouseDelta();
+        self.pan[0] += delta[0];
+        self.pan[1] += delta[1];
     }
-    if (hovered and io.*.MouseWheel != 0) {
+    if (hovered and wheel != 0) {
         // Zooms about the mouse, so what's under it stays there
-        const next = std.math.clamp(scale * std.math.pow(f32, 1.25, io.*.MouseWheel), min_zoom, max_zoom);
-        const m: [2]f32 = .{ io.*.MousePos.x - center[0], io.*.MousePos.y - center[1] };
+        const next = std.math.clamp(scale * std.math.pow(f32, 1.25, wheel), min_zoom, max_zoom);
+        const m: [2]f32 = .{ mouse[0] - center[0], mouse[1] - center[1] };
         self.pan[0] += m[0] - m[0] * next / scale;
         self.pan[1] += m[1] - m[1] * next / scale;
         self.zoom = next;
         scale = next;
     }
 
-    const now: [2]f32 = .{ at.x + size.x / 2 + self.pan[0], at.y + size.y / 2 + self.pan[1] };
-    const min: c.ImVec2 = .{ .x = now[0] - w * scale / 2, .y = now[1] - h * scale / 2 };
-    const max: c.ImVec2 = .{ .x = min.x + w * scale, .y = min.y + h * scale };
-    const list = c.ImGui_GetWindowDrawList();
-    c.ImDrawList_PushClipRect(list, at, .{ .x = at.x + size.x, .y = at.y + size.y }, true);
-    defer c.ImDrawList_PopClipRect(list);
-    c.ImDrawList_AddRectFilled(list, at, .{ .x = at.x + size.x, .y = at.y + size.y }, 0xff202020);
+    const now: [2]f32 = .{ at[0] + size[0] / 2 + self.pan[0], at[1] + size[1] / 2 + self.pan[1] };
+    const min: ui.Vec2 = .{ now[0] - w * scale / 2, now[1] - h * scale / 2 };
+    const max: ui.Vec2 = .{ min[0] + w * scale, min[1] + h * scale };
+    const end: ui.Vec2 = .{ at[0] + size[0], at[1] + size[1] };
+    const list = ui.getWindowDrawList();
+    list.pushClipRect(at, end);
+    defer list.popClipRect();
+    list.addRectFilled(at, end, 0xff202020);
     const level = self.levelFor(image, scale);
     if (self.shownAt(level)) |t| if (t.ref()) |ref| {
-        const uv0: c.ImVec2 = if (self.flip) .{ .x = 0, .y = 1 } else .{ .x = 0, .y = 0 };
-        const uv1: c.ImVec2 = if (self.flip) .{ .x = 1, .y = 0 } else .{ .x = 1, .y = 1 };
+        const uv0: ui.Vec2 = if (self.flip) .{ 0, 1 } else .{ 0, 0 };
+        const uv1: ui.Vec2 = if (self.flip) .{ 1, 0 } else .{ 1, 1 };
         // Magnified, each texel's a square; shrunk, the mip's already averaged it
         const sharp = scale * @as(f32, @floatFromInt(@as(u32, 1) << @intCast(level))) >= 1;
-        const pio = c.ImGui_GetPlatformIO();
-        if (sharp) if (pio.*.DrawCallback_SetSamplerNearest) |set| c.ImDrawList_AddCallbackEx(list, set, null, 0);
-        c.ImDrawList_AddImageEx(list, ref, min, max, uv0, uv1, 0xffffffff);
-        if (sharp) if (pio.*.DrawCallback_SetSamplerLinear) |set| c.ImDrawList_AddCallbackEx(list, set, null, 0);
+        if (sharp) list.setSampler(.nearest);
+        list.addImage(ref, min, max, uv0, uv1, 0xffffffff);
+        if (sharp) list.setSampler(.linear);
     } else if (level >= self.levels) ui.textDisabled("Too big to show", .{});
     if (!hovered) return null;
-    const tx = (io.*.MousePos.x - min.x) / scale;
-    const ty = (io.*.MousePos.y - min.y) / scale;
+    const tx = (mouse[0] - min[0]) / scale;
+    const ty = (mouse[1] - min[1]) / scale;
     if (tx < 0 or ty < 0 or tx >= w or ty >= h) return null;
     const x: u32 = @intFromFloat(tx);
     const y: u32 = @intFromFloat(ty);

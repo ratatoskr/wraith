@@ -956,9 +956,9 @@ pub fn drawPanel(self: *Camera, on_screen: bool) void {
         const off = ui.disabled(!cam.isOn());
         defer off.end();
         const orbiting = cam.isOrbiting();
-        if (ui.raw("ImGui_RadioButton")("Fly", !orbiting) and orbiting) cam.setOrbiting(false, null);
+        if (ui.radioButton("Fly", !orbiting) and orbiting) cam.setOrbiting(false, null);
         ui.sameLine();
-        if (ui.raw("ImGui_RadioButton")("Orbit", orbiting) and !orbiting) cam.setOrbiting(true, null);
+        if (ui.radioButton("Orbit", orbiting) and !orbiting) cam.setOrbiting(true, null);
         ui.sameLine();
         ui.textDisabled("{s}", .{cam.orbitKeyName(&buf)});
         ui.tooltip("Orbit circles round where you're looking, or the bone you focus on.", .{});

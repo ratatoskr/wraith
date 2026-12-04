@@ -1,4 +1,4 @@
-//! The Bones tab's IK: the picked bone's chain, and the character's others. Render thread.
+//! The IK tab: the character's chains, and the picked bone's to add or change. Render thread.
 
 const SceneIk = @This();
 
@@ -21,23 +21,22 @@ const Info = Posing.Solvers.Info;
 
 const warning: ui.Color = .{ 1, 0.75, 0.3, 1 };
 
-/// Under the bone's own edit.
+/// Its chains as a list to pick from, then the picked bone's.
 pub fn draw(self: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, active: ?[]const u8, sel: *Selection) void {
-    ui.separatorText("IK");
     const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
     const solvers = p.solvers.list(a) catch return;
-    if (active) |tip| {
-        if (find(chains, tip)) |c| self.drawChain(a, s, v, p, e, bones, c.*, solvers) else drawAdd(s, p, e, bones, tip, solvers);
-    } else ui.textDisabled("Pick a bone to give it IK.", .{});
-    var others = false;
+    if (chains.len == 0) ui.textDisabled("No chains yet. Pick a bone, in the view or the Pose tab, to add one.", .{});
     for (chains, 0..) |c, i| {
-        if (active != null and std.mem.eql(u8, c.tip, active.?)) continue;
-        if (!others) ui.textDisabled("Chains:", .{});
-        others = true;
-        ui.sameLine();
         const shown = if (Posing.boneIndex(bones, c.tip)) |b| bones[b].shown() else C.shown(c.tip, "");
-        if (ui.smallButton(ui.format("{f}##ik_other{d}", .{ shown, i }))) sel.set(e, c.tip);
+        const on = active != null and std.mem.eql(u8, c.tip, active.?);
+        if (ui.selectable(ui.format("{f}  ({d} bones{s})##ik_chain{d}", .{ shown, c.bones, if (c.enabled) "" else ", off", i }), on)) sel.set(e, c.tip);
     }
+    const tip = active orelse {
+        if (chains.len > 0) ui.textDisabled("Pick a chain or a bone.", .{});
+        return;
+    };
+    ui.separatorText(ui.format("{s}##ik_picked", .{tip}));
+    if (find(chains, tip)) |c| self.drawChain(a, s, v, p, e, bones, c.*, solvers) else drawAdd(s, p, e, bones, tip, solvers);
 }
 
 fn find(chains: []const own.IkChain, tip: []const u8) ?*const own.IkChain {

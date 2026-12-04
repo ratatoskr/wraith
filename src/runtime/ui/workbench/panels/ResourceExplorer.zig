@@ -245,7 +245,7 @@ fn drawFiles(self: *ResourceExplorer, shelf: area.Shelf) void {
     const listing = self.files.busy();
     const busy = listing or shelf.finding;
     if (busy) busyBar();
-    const footer = ui.raw("ImGui_GetFrameHeightWithSpacing")();
+    const footer = ui.getFrameHeightWithSpacing();
     if (ui.child("paths", .{ 0, -footer }, .{})) |paths| {
         defer paths.end();
         if (self.tree.items.len == 0) {
@@ -284,13 +284,13 @@ fn bytesKind(self: *const ResourceExplorer) ?Resources.Kind {
 
 /// A bar that runs back and forth while something's working.
 fn busyBar() void {
-    const t: f32 = @floatCast(ui.raw("ImGui_GetTime")());
-    imgui.ImGui_ProgressBar(-t, .{ .x = -std.math.floatMin(f32), .y = 3 }, "");
+    const t: f32 = @floatCast(ui.getTime());
+    ui.progressBar(-t, .{ ui.fill, ui.scaled(3) }, "");
 }
 
 /// Dots that count up, so it's plain it's still going.
 fn dots() []const u8 {
-    const t: f64 = ui.raw("ImGui_GetTime")();
+    const t: f64 = ui.getTime();
     const n: usize = @intFromFloat(@mod(t * 3, 4));
     return "..."[0..n];
 }
@@ -312,12 +312,12 @@ fn drawMatches(self: *ResourceExplorer) void {
 fn drawTree(self: *ResourceExplorer) void {
     if (self.rows_stale) self.layOut();
     const tree = &self.tree;
-    const indent = ui.raw("ImGui_GetStyle")().*.IndentSpacing;
+    const indent = ui.scaled(ui.getStyle().indent_spacing);
     var clip = ui.clip(self.rows.items.len);
     while (clip.next()) |i| {
         const n = self.rows.items[i];
         const node = tree.nodes[n];
-        ui.raw("ImGui_SetCursorPosX")(ui.raw("ImGui_GetCursorPosX")() + indent * @as(f32, @floatFromInt(node.depth -| 1)));
+        ui.setCursorPosXPixels(ui.getCursorPosXPixels() + indent * @as(f32, @floatFromInt(node.depth -| 1)));
         const label = ui.format("{s}###n{d}", .{ node.name, n });
         if (node.folder) {
             const row = ui.pickNode(label, .{ .open = self.open.isSet(n), .flat = true });
@@ -449,13 +449,13 @@ fn drawInside(self: *ResourceExplorer) void {
     ui.tableColumnWith("Size", .{ .fixed = true });
     ui.tableColumnWith("Path", .{ .stretch = true });
     ui.tableHeaders();
-    const indent = ui.raw("ImGui_GetStyle")().*.IndentSpacing;
+    const indent = ui.scaled(ui.getStyle().indent_spacing);
     var rows = ui.clip(self.shown.items.len);
     while (rows.next()) |r| {
         const row = self.shown.items[r];
         ui.tableNextRow();
         _ = ui.tableNextColumn();
-        ui.raw("ImGui_SetCursorPosX")(ui.raw("ImGui_GetCursorPosX")() + indent * @as(f32, @floatFromInt(row.depth)));
+        ui.setCursorPosXPixels(ui.getCursorPosXPixels() + indent * @as(f32, @floatFromInt(row.depth)));
         const it = row.item orelse {
             ui.textDisabled("{s}", .{switch (row.note) {
                 .looking => "Looking inside...",
@@ -474,13 +474,16 @@ fn drawInside(self: *ResourceExplorer) void {
 fn drawInsideRow(self: *ResourceExplorer, it: *const Item, r: usize) void {
     const picked = std.mem.eql(u8, self.picked_inside.items, it.path);
     const open = it.container and self.nestOf(it.path) != null;
-    var flags: c_int = imgui.ImGuiTreeNodeFlags_SpanAllColumns | imgui.ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    flags |= if (it.container) imgui.ImGuiTreeNodeFlags_OpenOnArrow else imgui.ImGuiTreeNodeFlags_Leaf;
-    if (picked) flags |= imgui.ImGuiTreeNodeFlags_Selected;
-    if (it.container) ui.raw("ImGui_SetNextItemOpen")(open, imgui.ImGuiCond_Always);
     const name = if (it.name.len > 0) it.name else std.fs.path.basenamePosix(it.path);
-    _ = ui.raw("ImGui_TreeNodeEx")(ui.format("{s}###i{d}", .{ name, r }), flags);
-    const toggled = ui.raw("ImGui_IsItemToggledOpen")();
+    const node = ui.pickNode(ui.format("{s}###i{d}", .{ name, r }), .{
+        .picked = picked,
+        .leaf = !it.container,
+        .open = if (it.container) open else null,
+        .flat = true,
+        .arrow_only = true,
+        .span_columns = true,
+    });
+    const toggled = node.toggled;
     if (toggled) self.setNest(it.path, !open);
     if (!toggled and !picked and (ui.isItemClicked(.left) or ui.isItemClicked(.right))) self.pickInside(it);
     if (ui.isItemDoubleClicked()) self.inside_activated = true;

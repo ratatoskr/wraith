@@ -35,6 +35,7 @@ pub const memory = @import("memory.zig");
 pub const watches = @import("watches.zig");
 pub const sound = @import("sound.zig");
 pub const posing = @import("posing_area.zig");
+pub const animation = @import("animation_area.zig");
 pub const resources = @import("resources_area.zig");
 pub const world = @import("world_area.zig");
 pub const clean_shot = @import("clean_shot.zig");
@@ -98,6 +99,8 @@ test {
     _ = @import("../scene/Live.zig");
     _ = @import("../scene/edits.zig");
     _ = @import("../posing/Posing.zig");
+    _ = @import("../posing/Animation.zig");
+    _ = animation;
     _ = @import("../posing/pose.zig");
     _ = @import("../posing/components.zig");
     _ = @import("../posing/pose_file.zig");

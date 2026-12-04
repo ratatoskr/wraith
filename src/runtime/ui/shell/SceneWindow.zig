@@ -1,5 +1,4 @@
-//! The scene editor: the scene as a tree by plugin and parent, and the active pick's components.
-//! Render thread.
+//! The Studio: the outliner, the inspector, and the timeline under them. Render thread.
 
 const SceneWindow = @This();
 
@@ -17,6 +16,8 @@ const FreeCamera = @import("../../camera/Camera.zig");
 const SceneKeys = @import("../SceneKeys.zig");
 const ScenePosing = @import("ScenePosing.zig");
 const SceneView = @import("SceneView.zig");
+const SceneTimeline = @import("SceneTimeline.zig");
+const Animation = @import("../../posing/Animation.zig");
 const UiHold = @import("UiHold.zig");
 const GameSpeed = @import("../GameSpeed.zig");
 const Screenshot = @import("../../Screenshot.zig");
@@ -34,6 +35,9 @@ const Entity = Scene.Entity;
 
 window: ui.Window = .{ .title = "Studio###wraith.scene", .size = .{ 760, 520 } },
 split: ui.Split = .{ .ratio = 0.4, .min = 160 },
+/// The panes above, the timeline below, while it's open
+rows: ui.Split = .{ .direction = .down, .ratio = 0.7, .min = 90 },
+timeline: SceneTimeline = .{},
 /// Entities and bones, the last active
 selection: Selection = .{},
 filter: [64]u8 = @splat(0),
@@ -84,6 +88,7 @@ pub fn deinit(self: *SceneWindow) void {
     if (self.keys) |*k| k.deinit();
     self.view.deinit();
     self.posing.deinit();
+    self.timeline.deinit();
     self.selection.deinit();
     self.arena.deinit();
 }
@@ -176,6 +181,10 @@ pub fn draw(self: *SceneWindow) void {
     ui.sameLineWith(0, ui.scaled(12));
     self.speed.draw(.{ .width = 90, .label = false });
     ui.tooltip("The game's speed. Right-click for normal speed.", .{});
+    if (!SceneTimeline.enabled.load(.monotonic)) self.timeline.open = false else {
+        ui.sameLine();
+        if (buttons.toolButton(icons.film ++ "##scene_timeline", self.timeline.open, "{s} the timeline, for playing the game's clips on characters", .{if (self.timeline.open) "Hide" else "Show"})) self.timeline.open = !self.timeline.open;
+    }
     ui.sameLineWith(0, ui.scaled(12));
     self.drawCameraTools();
     drawToolbarParts();
@@ -187,20 +196,49 @@ pub fn draw(self: *SceneWindow) void {
         ui.textDisabled("Out of memory.", .{});
         return;
     };
+    if (!self.timeline.open) return self.drawPanes(&f);
+    if (self.rows.first("panes")) |child| {
+        defer child.end();
+        self.drawPanes(&f);
+    }
+    if (self.rows.second("timeline")) |child| {
+        defer child.end();
+        self.timeline.draw(f.a, s, self.timelineCast(&f));
+        if (self.timeline.clicked) |e| self.selection.click(e, null, ui.mods().ctrl);
+    }
+}
+
+/// The outliner and the inspector, side by side.
+fn drawPanes(self: *SceneWindow, f: *Frame) void {
     if (self.split.first("tree")) |child| {
         defer child.end();
-        self.drawTree(&f);
+        self.drawTree(f);
     }
     if (self.split.second("inspector")) |child| {
         defer child.end();
-        self.drawInspector(&f);
+        self.drawInspector(f);
     }
+}
+
+/// The characters picked, then any others playing a clip.
+/// Characters with a skeleton, and which are picked, for the timeline.
+fn timelineCast(self: *SceneWindow, f: *Frame) SceneTimeline.Cast {
+    var all: std.ArrayList(SceneTimeline.Row) = .empty;
+    var ids: std.ArrayList(Entity) = .empty;
+    f.view.with(C.Skeleton, &f.scene.skeleton, f.a, &ids) catch {};
+    for (ids.items) |e| {
+        if (e.kind != .character) continue;
+        all.append(f.a, .{ .entity = e, .label = f.label(e) }) catch break;
+    }
+    var picked: std.ArrayList(Entity) = .empty;
+    self.selection.entities(f.a, &picked) catch {};
+    return .{ .all = all.items, .picked = picked.items };
 }
 
 /// Undo and redo, by button, or by key while it or the game has focus.
 fn drawUndo(self: *SceneWindow, s: *Scene) void {
-    const own = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_RootAndChildWindows);
-    const other = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_AnyWindow);
+    const own = ui.isWindowFocusedWith(.{ .children = true });
+    const other = ui.isWindowFocusedWith(.{ .any = true });
     // Not halfway through a drag, which is one step once it's let go
     const focused = (own or !other) and self.view.drag_from == null;
     var undo_pressed = false;
@@ -254,7 +292,7 @@ fn updatePosing(self: *SceneWindow, s: *Scene) void {
     const k = if (self.keys) |*k| k else return;
     const freeze = k.take(.freeze);
     // Only while it's focused, so the game keeps the key otherwise
-    const focused = ui.raw("ImGui_IsWindowFocused")(ui.c.ImGuiFocusedFlags_RootAndChildWindows);
+    const focused = ui.isWindowFocusedWith(.{ .children = true });
     if (k.take(.focus) and focused) self.focusOn(s, null);
     const e = character orelse return;
     if (freeze) ScenePosing.toggleFrozen(p, s, e, all);
@@ -298,9 +336,9 @@ fn drawToolbarParts() void {
         ui.sameLine();
         const scope = ui.id(part.label);
         defer scope.end();
-        ui.raw("ImGui_BeginGroup")();
+        const g = ui.group();
+        defer g.end();
         slots.draw(part, .{});
-        ui.raw("ImGui_EndGroup")();
     }
 }
 
@@ -360,9 +398,38 @@ fn drawTree(self: *SceneWindow, f: *Frame) void {
             rowButtons(1, right);
             if (buttons.rowIcon(ui.format("{s}##add{x}", .{ icons.plus, owner }), false, "Add a camera where the view is", .{})) host.scene.add(owner, .camera);
         }
-        if (node.open) for (roots.items) |e| self.branch(f, e, 0);
+        if (node.open) self.folders(f, owner, roots.items);
     }
 }
+
+/// A plugin's top entities, in a folder for each kind, by name.
+fn folders(self: *SceneWindow, f: *Frame, owner: usize, roots: []const Entity) void {
+    const named = f.a.alloc(Named, roots.len) catch return;
+    for (roots, named) |e, *n| n.* = .{ .entity = e, .label = f.label(e) };
+    std.mem.sort(Named, named, {}, Named.lessThan);
+    const kinds = [_]struct { Scene.Kind, []const u8 }{ .{ .camera, "Cameras" }, .{ .character, "Characters" }, .{ .object, "Objects" } };
+    for (kinds) |k| {
+        var count: usize = 0;
+        for (named) |n| count += @intFromBool(n.entity.kind == k[0]);
+        if (count == 0) continue;
+        const node = ui.pickNode(ui.format("{s}  {s} ({d})##{s}{x}", .{ icons.folder, k[1], count, k[1], owner }), .{ .open_at_first = true });
+        defer node.end();
+        if (node.open) for (named) |n| if (n.entity.kind == k[0]) self.branch(f, n.entity, 0);
+    }
+}
+
+const Named = struct {
+    entity: Entity,
+    label: []const u8,
+
+    fn lessThan(_: void, x: Named, y: Named) bool {
+        return switch (std.ascii.orderIgnoreCase(x.label, y.label)) {
+            .lt => true,
+            .gt => false,
+            .eq => x.entity.id < y.entity.id,
+        };
+    }
+};
 
 /// `e` and what's under it.
 fn branch(self: *SceneWindow, f: *Frame, e: Entity, depth: usize) void {
@@ -397,7 +464,7 @@ fn row(self: *SceneWindow, f: *Frame, e: Entity, leaf: bool) ui.PickNode {
 }
 
 fn rightEdge() f32 {
-    return ui.raw("ImGui_GetCursorPosX")() + ui.getContentRegionAvailPixels()[0];
+    return ui.getCursorPosXPixels() + ui.getContentRegionAvailPixels()[0];
 }
 
 /// Room for `n` row buttons, ending at `right`.
@@ -464,6 +531,7 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     const parent = f.view.get(C.Parent, &s.parent, e);
     const transform = f.view.get(C.Transform, &s.transform, e);
     const skeleton = f.view.get(C.Skeleton, &s.skeleton, e);
+    const shapes = f.view.get(C.Shapes, &s.shapes, e);
     const attachment = f.view.get(C.Attachment, &s.attachment, e);
     const camera = f.view.get(C.Camera, &s.camera, e);
     if (name == null and friendly == null and parent == null and transform == null and skeleton == null and attachment == null and camera == null) {
@@ -472,26 +540,69 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     }
     ui.text("{s}", .{f.label(e)});
     ui.textDisabled("{s}, {t} #{x}", .{ pluginName(e.owner), e.kind, e.id });
+    const keys = if (self.keys) |*k| k else null;
+    if (skeleton != null) self.posing.drawToolRow(f.a, s, f.view, e, keys, &self.selection);
 
+    const has = [_]struct { []const u8, bool }{
+        .{ "name", name != null or friendly != null },
+        .{ "parent", parent != null },
+        .{ "transform", transform != null },
+        .{ "skeleton", skeleton != null },
+        .{ "attachment", attachment != null },
+        .{ "camera", camera != null },
+    };
+    const tabs = ui.tabBar("inspector") orelse return;
+    defer tabs.end();
+    if (skeleton != null) {
+        if (ui.tabItem("Pose", .{})) |t| {
+            defer t.end();
+            inlineParts("skeleton", e);
+            self.posing.drawPose(f.a, s, f.view, e, &self.selection);
+        }
+        if (ui.tabItem("IK", .{})) |t| {
+            defer t.end();
+            self.posing.drawIk(f.a, s, f.view, e, &self.selection);
+        }
+        if (shapes != null) if (ui.tabItem("Shapes", .{})) |t| {
+            defer t.end();
+            self.posing.drawShapesTab(f.a, s, f.view, e);
+        };
+    }
+    if (camera) |cam| if (ui.tabItem("Camera", .{})) |t| {
+        defer t.end();
+        self.drawCamera(e, cam.value.*, host.game.world(), f.label(e));
+        inlineParts("camera", e);
+    };
+    if (transform) |tr| if (ui.tabItem("Placement", .{})) |t| {
+        defer t.end();
+        self.drawTransform(e, tr.value.world, camera != null);
+        inlineParts("transform", e);
+    };
+    partTabs(&has, e);
+    if (ui.tabItem("Details", .{})) |t| {
+        defer t.end();
+        self.drawDetails(f, e, name, friendly, parent, attachment);
+    }
+}
+
+/// Its names, what it's under or on, and what's under it.
+fn drawDetails(self: *SceneWindow, f: *Frame, e: Entity, name: anytype, friendly: anytype, parent: anytype, attachment: anytype) void {
     if (name != null or friendly != null) {
         ui.separatorText("Name");
         if (friendly) |n| ui.text("{s}", .{n.value.text});
         if (name) |n| if (friendly != null) ui.textDisabled("{s}", .{n.value.text}) else ui.text("{s}", .{n.value.text});
+        inlineParts("name", e);
     }
     if (parent) |p| {
         ui.separatorText("Parent");
         const pe: Entity = .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.id };
         if (ui.selectable(ui.format("{s}##parent", .{f.label(pe)}), false)) self.selection.set(pe, null);
+        inlineParts("parent", e);
     }
     if (attachment) |at| {
         ui.separatorText("Attachment");
         ui.text("On {s}", .{at.value.bone});
-    }
-    if (transform) |t| self.drawTransform(e, t.value.world, camera != null);
-    if (skeleton != null) self.posing.draw(f.a, s, f.view, e, if (self.keys) |*k| k else null, &self.selection);
-    if (camera) |cam| self.drawCamera(e, cam.value.*, host.game.world(), f.label(e));
-    inline for (.{ .{ "name", name != null }, .{ "parent", parent != null }, .{ "transform", transform != null }, .{ "skeleton", skeleton != null }, .{ "attachment", attachment != null }, .{ "camera", camera != null } }) |k| {
-        if (k[1]) drawParts(k[0], e);
+        inlineParts("attachment", e);
     }
     if (f.children.get(e)) |kids| {
         ui.separatorText("Children");
@@ -503,7 +614,6 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
 
 /// A camera: its lens, whether it's on screen, and what its plugin does with it.
 fn drawCamera(self: *SceneWindow, e: Entity, cam: C.Camera, space: ?C.World, label: []const u8) void {
-    ui.separatorText("Camera");
     if (self.movable(e, true)) |f| {
         if (f.fovNow()) |degrees| {
             var fov = degrees;
@@ -562,19 +672,32 @@ const Holds = struct {
     }
 };
 
-/// What systems and plugins show for an entity with a `kind` component.
-fn drawParts(kind: []const u8, e: Entity) void {
+/// Plugins' inline parts for an entity with a `kind` component, in that component's tab.
+fn inlineParts(kind: []const u8, e: Entity) void {
     var held = slots.take(.scene_inspector);
     defer held.end();
-    for (held.items()) |part| if (part.showsFor(kind)) {
+    for (held.items()) |part| if (part.presentation != .foldout and part.showsFor(kind)) {
         const scope = ui.id(part.label);
         defer scope.end();
-        if (part.presentation == .foldout) {
-            if (part.focus_wanted.swap(false, .acq_rel)) ui.setNextItemOpen(true, .always);
-            if (!ui.collapsingHeader(part.label, part.open)) continue;
-        }
         slots.draw(part, .{ .kind = kind, .id = e.id });
     };
+}
+
+/// Plugins' foldout parts, like a camera's Lens, each a tab of its own.
+fn partTabs(has: []const struct { []const u8, bool }, e: Entity) void {
+    var held = slots.take(.scene_inspector);
+    defer held.end();
+    for (held.items()) |part| {
+        if (part.presentation != .foldout) continue;
+        const kind = for (has) |h| {
+            if (h[1] and part.showsFor(h[0])) break h[0];
+        } else continue;
+        const scope = ui.id(part.label);
+        defer scope.end();
+        const t = ui.tabItem(part.label, .{ .select = part.focus_wanted.swap(false, .acq_rel) }) orelse continue;
+        defer t.end();
+        slots.draw(part, .{ .kind = kind, .id = e.id });
+    }
 }
 
 /// What a plugin makes when asked, in its row's right-click menu.
@@ -588,7 +711,6 @@ fn pluginMenu(owner: usize) void {
 
 /// Turn, position and scale, editable for the camera on screen and characters that can be moved.
 fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: bool) void {
-    ui.separatorText("Transform");
     const free = self.movable(e, is_camera);
     const scene = host.scene.scene;
     // Where the game has it, for one its plugin can move

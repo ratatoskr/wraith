@@ -7,7 +7,7 @@ const core = @import("wraith_core");
 const devtools = @import("tuft_devtools");
 const tuft_window = @import("tuft_window");
 
-const c = @import("../imgui.zig").c;
+const ui = @import("wraith_ui");
 const Project = @import("../../Project.zig");
 const Workbench = @import("Workbench.zig");
 const Debugger = Workbench.Debugger;
@@ -34,8 +34,7 @@ pub fn saveProject(self: *Workbench) void {
 
 /// For native dialogs. Inside one of its windows.
 pub fn dialogOwner(_: *Workbench) ?tuft_window.Handle {
-    const viewport = c.ImGui_GetWindowViewport();
-    return @ptrCast(viewport.*.PlatformHandleRaw orelse return null);
+    return @ptrCast(ui.windowViewport().handle orelse return null);
 }
 
 /// Keeps a stop from being let go while a file dialog's up, as long as this thread still answers.

@@ -9,6 +9,7 @@ const Loaded = @import("../PluginLoader.zig").Loaded;
 const leases = @import("leases.zig");
 const camera_area = @import("camera_area.zig");
 const scene_area = @import("scene_area.zig");
+const animation_area = @import("animation_area.zig");
 const PosingSystem = @import("../posing/Posing.zig");
 const Scene = @import("../scene/Scene.zig");
 const Entity = Scene.Entity;
@@ -161,7 +162,7 @@ pub const Impl = struct {
     pub fn active(loaded: *Loaded) bool {
         if (!leases.holds(loaded, .posing)) return false;
         const p = posing orelse return false;
-        return p.active();
+        return p.active() or animation_area.any();
     }
 
     pub fn pose(loaded: *Loaded, entity: W.Scene.Id, matrices: *math.Mat4) void {
@@ -179,7 +180,8 @@ pub const Impl = struct {
     pub fn wanted(loaded: *Loaded, entity: W.Scene.Id) bool {
         if (!leases.holds(loaded, .posing)) return false;
         const p = posing orelse return false;
-        return p.wanted(entityOf(loaded, entity) orelse return false);
+        const e = entityOf(loaded, entity) orelse return false;
+        return p.wanted(e) or animation_area.driven(e);
     }
 
     /// `Scene.place`, without the lease, since moving isn't posing's any more.

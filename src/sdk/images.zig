@@ -60,7 +60,7 @@ pub fn draw(image: Image, options: DrawOptions) void {
     const ref = image.texture();
     if (ref.data != 0) return ui.image(.{ ._TexData = @ptrFromInt(ref.data), ._TexID = ref.id }, pixels, options);
     const gap = ui.imageSize(pixels, options, ui.getContentRegionAvailPixels());
-    ui.raw("ImGui_Dummy")(.{ .x = gap[0], .y = gap[1] });
+    ui.dummy(gap);
 }
 
 // CPU work, done in the plugin. All of it's slow, so keep it off the render thread.

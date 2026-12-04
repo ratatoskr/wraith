@@ -73,5 +73,5 @@ fn fill(draw_list: ui.DrawList, viewport: ui.Viewport, colour: u32) void {
 
 /// Over the other windows. Call between a window's begin and end.
 pub fn bringToFront() void {
-    if (ui.rawOptional(fn () callconv(.c) void, "tuft_imgui_bring_window_to_front")) |f| f();
+    ui.bringWindowToFront();
 }

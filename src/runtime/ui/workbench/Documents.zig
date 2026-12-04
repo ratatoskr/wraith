@@ -596,10 +596,10 @@ pub fn dropClosed(self: *Workbench) void {
 /// Inside its tab's window, which the Workbench's tabs begin.
 fn drawBody(self: *Workbench, d: *Document) void {
     // New ones go where this is, and going somewhere uses this one
-    const dock = c.ImGui_GetWindowDockID();
+    const dock = ui.getWindowDockId();
     d.dock = dock;
     if (dock != 0) self.document_dock = dock;
-    if (c.ImGui_IsWindowFocused(c.ImGuiFocusedFlags_RootAndChildWindows)) {
+    if (ui.isWindowFocusedWith(.{ .children = true })) {
         switch (d.body) {
             .code => self.active_code = d,
             .memory => self.active_memory = d,

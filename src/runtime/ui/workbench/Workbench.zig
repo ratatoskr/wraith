@@ -843,40 +843,36 @@ pub fn draw(self: *Workbench) void {
     Documents.followProject(self);
     self.scripts.pump();
     DebugControl.readStops(self);
-    var host = windowClass();
     // A top level window of its own, with a taskbar button and the OS frame, for minimize and maximize
-    host.ParentViewportId = 0;
-    host.ViewportFlagsOverrideClear = c.ImGuiViewportFlags_NoTaskBarIcon | c.ImGuiViewportFlags_NoDecoration;
-    if (self.topmost()) host.ViewportFlagsOverrideSet = c.ImGuiViewportFlags_TopMost;
-    c.ImGui_SetNextWindowClass(&host);
-    c.ImGui_SetNextWindowPos(.{ .x = self.start[0], .y = self.start[1] }, c.ImGuiCond_FirstUseEver);
-    c.ImGui_SetNextWindowSize(.{ .x = ui.scaled(1400), .y = ui.scaled(900) }, c.ImGuiCond_FirstUseEver);
+    ui.setNextWindowClass(.{ .top_level = true, .decorated = true, .topmost = self.topmost() });
+    ui.setNextWindowPos(self.start, .first_use_ever, .{ 0, 0 });
+    ui.setNextWindowSize(.{ ui.scaled(1400), ui.scaled(900) }, .first_use_ever);
     if (self.app) |app| if (app.takeRaise()) {
-        c.ImGui_SetNextWindowFocus();
+        ui.setNextWindowFocus();
         self.raise_frames = raise_tries;
     };
     if (self.opening.load(.acquire) and self.loading_frames < loading_frames_max) return self.drawLoading();
 
     var keep_open = true;
     var on_screen = false;
-    const flags = c.ImGuiWindowFlags_MenuBar | c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoResize | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking |
-        c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse;
+    const flags: ui.WindowFlags = .{ .menu_bar = true, .no_title_bar = true, .no_resize = true, .no_collapse = true, .no_docking = true, .no_scrollbar = true, .no_scroll_with_mouse = true };
     // Edge to edge, so the dock space and status bar meet the window's sides
-    c.ImGui_PushStyleVarImVec2(c.ImGuiStyleVar_WindowPadding, .{ .x = 0, .y = 0 });
-    const shown = c.ImGui_Begin(@ptrCast(self.windowTitle()), &keep_open, flags);
-    c.ImGui_PopStyleVar();
-    if (shown) {
+    const padding = ui.styleVars(.{ .window_padding = .{ 0, 0 } });
+    const shown = ui.window(self.windowTitle(), .{ .open = &keep_open, .flags = flags });
+    padding.end();
+    if (shown) |scope| {
+        defer scope.end();
         // Its own OS window, not the app's hidden one. Making it can fail
-        const viewport = c.ImGui_GetWindowViewport();
-        on_screen = viewport != c.ImGui_GetMainViewport() and viewport.*.PlatformHandle != null;
-        self.host_viewport = viewport.*.ID;
+        const viewport = ui.windowViewport();
+        on_screen = !viewport.main and viewport.handle != null;
+        self.host_viewport = viewport.id;
         self.bringWindowToFront();
         self.drawMenuBar();
         self.project_menu.drawPopups(self);
         self.export_mod.draw(self);
         self.shortcuts.draw(self);
         self.sig_maker.poll(self);
-        const id = c.ImGui_GetID(@ptrCast(dockspace_name ++ ".layout" ++ layout_version));
+        const id = ui.getId(dockspace_name ++ ".layout" ++ layout_version);
         self.dockspace = id;
         if (self.reset_layout or !tuft_imgui.dock.exists(id)) {
             self.reset_layout = false;
@@ -889,10 +885,9 @@ pub fn draw(self: *Workbench) void {
             tuft_imgui.dock.bringToFront(self.tabTitle(.debug));
         }
         DebugControl.applyPendingFocus(self);
-        _ = c.ImGui_DockSpaceEx(id, .{ .x = 0, .y = -StatusBar.height() }, 0, null);
+        _ = ui.dockSpace(id, .{ 0, -StatusBar.height() });
         self.drawStatusBar();
     }
-    c.ImGui_End();
     if (!keep_open) self.close();
 
     self.pollPluginPanels();
@@ -915,20 +910,20 @@ const loading_frames_max = 2;
 fn drawLoading(self: *Workbench) void {
     self.loading_frames += 1;
     var keep_open = true;
-    const flags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoDocking | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse;
-    if (c.ImGui_Begin(@ptrCast(self.windowTitle()), &keep_open, flags)) {
-        const viewport = c.ImGui_GetWindowViewport();
+    const flags: ui.WindowFlags = .{ .no_title_bar = true, .no_collapse = true, .no_docking = true, .no_scrollbar = true, .no_scroll_with_mouse = true };
+    if (ui.window(self.windowTitle(), .{ .open = &keep_open, .flags = flags, .min_size = .{ 0, 0 } })) |scope| {
+        defer scope.end();
+        const viewport = ui.windowViewport();
         // Shown, so the next frame can draw it all
-        if (viewport != c.ImGui_GetMainViewport() and viewport.*.PlatformHandle != null) self.loading_frames = loading_frames_max;
+        if (!viewport.main and viewport.handle != null) self.loading_frames = loading_frames_max;
         self.bringWindowToFront();
         const text = "Loading...";
-        const size = c.ImGui_CalcTextSize(text);
-        const avail = c.ImGui_GetContentRegionAvail();
-        const at = c.ImGui_GetCursorPos();
-        c.ImGui_SetCursorPos(.{ .x = at.x + @max(0, (avail.x - size.x) / 2), .y = at.y + @max(0, (avail.y - size.y) / 2) });
-        c.ImGui_TextDisabled(text);
+        const size = ui.calcTextSize(text);
+        const avail = ui.getContentRegionAvailPixels();
+        const at = ui.getCursorScreenPos();
+        ui.setCursorScreenPos(.{ at[0] + @max(0, (avail[0] - size[0]) / 2), at[1] + @max(0, (avail[1] - size[1]) / 2) });
+        ui.textDisabled(text, .{});
     }
-    c.ImGui_End();
     if (!keep_open) self.close();
 }
 
@@ -936,13 +931,7 @@ fn drawLoading(self: *Workbench) void {
 /// tab docked in it too, leaving it blank when it's opened again. Before the frame's first window.
 fn takeCloseRequest(self: *Workbench) void {
     if (self.host_viewport == 0) return;
-    const viewports = c.ImGui_GetPlatformIO().*.Viewports;
-    for (0..@intCast(viewports.Size)) |i| {
-        const vp = viewports.Data[i];
-        if (vp.*.ID != self.host_viewport or !vp.*.PlatformRequestClose) continue;
-        vp.*.PlatformRequestClose = false;
-        self.close();
-    }
+    if (ui.takeViewportCloseRequest(self.host_viewport)) self.close();
 }
 
 /// What's going on, along the bottom.
@@ -989,7 +978,7 @@ fn placeNode(ctx: *anyopaque, place: slots.Place) ?c.ImGuiID {
 }
 
 /// The project's name, with a star if it's not saved. The part after ### keeps it the same window.
-fn windowTitle(self: *Workbench) [*:0]const u8 {
+fn windowTitle(self: *Workbench) [:0]const u8 {
     const fallback = "Wraith Workbench###" ++ dockspace_name;
     const project = self.project orelse return fallback;
     const star = if (project.isDirty()) "*" else "";
@@ -1007,35 +996,22 @@ const raise_tries = 30;
 /// ImGui only focuses inside itself, so a new window would stay behind the game. Windows can refuse, so it retries.
 fn bringWindowToFront(self: *Workbench) void {
     if (self.raise_frames == 0) return;
-    const viewport = c.ImGui_GetWindowViewport();
+    const viewport = ui.windowViewport();
     // That's the app's hidden window. Ours is one ImGui made, a frame or so later
-    if (viewport == c.ImGui_GetMainViewport()) return;
-    const hwnd: tuft_window.Handle = @ptrCast(viewport.*.PlatformHandleRaw orelse return);
+    if (viewport.main) return;
+    const hwnd: tuft_window.Handle = @ptrCast(viewport.handle orelse return);
     self.raise_frames -= 1;
     if (tuft_window.bringToFront(hwnd)) self.raise_frames = 0;
-}
-
-/// What `ImGuiWindowClass`'s constructor gives, which C doesn't run.
-fn windowClass() c.ImGuiWindowClass {
-    var class = std.mem.zeroes(c.ImGuiWindowClass);
-    class.ParentViewportId = std.math.maxInt(c.ImGuiID);
-    class.DockingAllowUnclassed = true;
-    return class;
 }
 
 /// Pulled-out panels and documents get a taskbar button and a spot in Alt+Tab.
 pub fn withHost(ctx: *anyopaque) void {
     const self: *Workbench = @ptrCast(@alignCast(ctx));
-    var class = windowClass();
-    class.ParentViewportId = 0;
-    class.ViewportFlagsOverrideClear = c.ImGuiViewportFlags_NoTaskBarIcon;
-    if (self.topmost()) class.ViewportFlagsOverrideSet = c.ImGuiViewportFlags_TopMost;
-    c.ImGui_SetNextWindowClass(&class);
+    ui.setNextWindowClass(.{ .top_level = true, .topmost = self.topmost() });
 }
 
 fn defaultLayout(self: *Workbench, id: c.ImGuiID) void {
-    const avail = c.ImGui_GetContentRegionAvail();
-    tuft_imgui.dock.reset(id, .{ avail.x, avail.y });
+    tuft_imgui.dock.reset(id, ui.getContentRegionAvailPixels());
     var center = id;
     const left = tuft_imgui.dock.split(&center, .left, 0.22);
     const bottom = tuft_imgui.dock.split(&center, .down, 0.35);
@@ -1061,8 +1037,8 @@ pub fn toggleSearch(self: *Workbench) void {
 }
 
 fn drawMenuBar(self: *Workbench) void {
-    if (!c.ImGui_BeginMenuBar()) return;
-    defer c.ImGui_EndMenuBar();
+    const bar = ui.menuBar() orelse return;
+    defer bar.end();
 
     // What the last view used can do, same as its right-click menu
     self.project_menu.drawMenu(self);

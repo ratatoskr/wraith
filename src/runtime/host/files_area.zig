@@ -10,7 +10,7 @@ const scratch = @import("scratch.zig");
 const threads = @import("threads.zig");
 const wraith = @import("wraith.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
-const c = @import("wraith_ui").c;
+const ui = @import("wraith_ui");
 
 const sal = api.salamander;
 const W = api.wraith;
@@ -533,14 +533,14 @@ pub const ImagesImpl = struct {
     pub fn draw(_: *Loaded, image: W.Image, size: W.ImVec2) void {
         if (!host.ui.inFrame() or image.table == null) return;
         const s = image.dimensions();
-        const want: c.ImVec2 = if (size.x == 0 and size.y == 0)
-            .{ .x = @floatFromInt(s.width), .y = @floatFromInt(s.height) }
+        const want: ui.Vec2 = if (size.x == 0 and size.y == 0)
+            .{ @floatFromInt(s.width), @floatFromInt(s.height) }
         else
-            .{ .x = size.x, .y = size.y };
+            .{ size.x, size.y };
         const ref = image.texture();
         // Not uploaded yet, so it keeps its space
-        if (ref.data == 0) return c.ImGui_Dummy(want);
-        c.ImGui_Image(.{ ._TexData = @ptrFromInt(ref.data), ._TexID = ref.id }, want);
+        if (ref.data == 0) return ui.dummy(want);
+        ui.image(.{ ._TexData = @ptrFromInt(ref.data), ._TexID = ref.id }, want, .{});
     }
 };
 

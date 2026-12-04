@@ -8,7 +8,6 @@ const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 const crash = @import("../../crash/root.zig");
 
-const c = @import("../imgui.zig").c;
 const Workbench = @import("Workbench.zig");
 const Debugger = Workbench.Debugger;
 const pressed = @import("keys.zig").pressed;
@@ -235,12 +234,10 @@ pub fn applyPendingFocus(self: *Workbench) void {
     if (!hasOsFocus()) return;
     self.focus_when_active = null;
     // ImGui leaves focus alone when it came with a click, so a click wins here too
-    if (!c.ImGui_IsAnyMouseDown()) w.focus();
+    if (!ui.isAnyMouseDown()) w.focus();
 }
 
 /// As ImGui saw it this frame. Inside the window.
 fn hasOsFocus() bool {
-    // No way to tell
-    if (c.ImGui_GetPlatformIO().*.Platform_GetWindowFocus == null) return true;
-    return c.ImGui_GetWindowViewport().*.Flags & c.ImGuiViewportFlags_IsFocused != 0;
+    return ui.isOsWindowFocused();
 }

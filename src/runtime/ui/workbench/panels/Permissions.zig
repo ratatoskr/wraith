@@ -80,8 +80,8 @@ fn drawPlugins(self: *PermissionsPanel) void {
             continue;
         }
         ui.text("{d}", .{n});
-        if (ui.raw("ImGui_BeginItemTooltip")()) {
-            defer ui.raw("ImGui_EndTooltip")();
+        if (ui.itemTooltip()) |tip| {
+            defer tip.end();
             ui.textDisabled("Picked by the player, so it may use them:", .{});
             files_area.eachPicked(owner, {}, struct {
                 fn line(_: void, g: files_area.Picked) void {

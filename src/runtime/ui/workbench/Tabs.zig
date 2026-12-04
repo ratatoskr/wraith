@@ -359,7 +359,7 @@ fn drawOne(t: *Tab, e: *slots.Entry, places: Places, taken: []const *slots.Entry
     // New, or back from closed: to its place, unless ImGui still has a spot for it
     if (!t.was_open) {
         const kept = if (tuft_imgui.dock.of(w.title)) |n| tuft_imgui.dock.exists(n) else false;
-        if (!kept) if (places.func(places.ctx, t.place)) |n| c.ImGui_SetNextWindowDockID(n, c.ImGuiCond_Always);
+        if (!kept) if (places.func(places.ctx, t.place)) |n| ui.setNextWindowDockId(n, .always);
     }
     if (w.raise) {
         w.raise = false;

@@ -4,6 +4,8 @@ namespace Wraith;
 
 [Root] trait Api {
     Addresses addresses();
+    // Playing the game's own animations from the Studio
+    Animation animation();
     // The free camera, fed the game's camera by game and engine plugins
     FreeCamera camera();
     Clipboard clipboard();

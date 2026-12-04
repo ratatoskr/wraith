@@ -1,5 +1,4 @@
-//! The scene window's posing: freezing, resetting, pose files, the bone tree with the active bone's
-//! edit and IK, and blend shapes, for everything picked. Render thread.
+//! Posing in the Studio's inspector: the tool row and the Pose, IK and Shapes tabs. Render thread.
 
 const ScenePosing = @This();
 
@@ -87,25 +86,32 @@ fn actionDone(s: *Scene) void {
     if (ui.isItemDeactivatedAfterEdit()) s.undo.snapshot(s);
 }
 
-/// `e`'s posing, under its other components.
-pub fn draw(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, e: Entity, keys: ?*SceneKeys, sel: *Selection) void {
+/// Freezing, resetting and pose files, above the tabs.
+pub fn drawToolRow(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, e: Entity, keys: ?*SceneKeys, sel: *Selection) void {
+    const p = host.posing.posing orelse return;
+    self.drawTools(a, s, v, p, e, keys, sel);
+}
+
+/// The Pose tab: the picked bone's edit, then the bone tree in the rest of the room.
+pub fn drawPose(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, e: Entity, sel: *Selection) void {
     const p = host.posing.posing orelse return;
     const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return).value.bones;
-    ui.separatorText("Posing");
-    self.drawTools(a, s, v, p, e, keys, sel);
-    const shapes = v.get(C.Shapes, &s.shapes, e);
-    // Tabs only when there's more than bones
-    if (shapes == null) return self.drawBones(a, s, v, p, e, bones, sel);
-    const tabs = ui.tabBar("posing") orelse return;
-    defer tabs.end();
-    if (ui.tabItem("Bones", .{})) |t| {
-        defer t.end();
-        self.drawBones(a, s, v, p, e, bones, sel);
-    }
-    if (ui.tabItem("Shapes", .{})) |t| {
-        defer t.end();
-        self.drawShapes(a, s, p, e, shapes.?.value.shapes);
-    }
+    self.drawBones(a, s, v, p, e, bones, sel);
+}
+
+/// The IK tab: the character's chains, and the picked bone's.
+pub fn drawIk(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, e: Entity, sel: *Selection) void {
+    const p = host.posing.posing orelse return;
+    const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return).value.bones;
+    const active = if (sel.activeBone(e)) |name| (if (Posing.boneIndex(bones, name) != null) name else null) else null;
+    self.ik.draw(a, s, v, p, e, bones, active, sel);
+}
+
+/// The Shapes tab, for a character with blend shapes.
+pub fn drawShapesTab(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, e: Entity) void {
+    const p = host.posing.posing orelse return;
+    const list = (v.get(C.Shapes, &s.shapes, e) orelse return).value.shapes;
+    self.drawShapes(a, s, p, e, list);
 }
 
 /// The characters picked, or with a bone picked, `e` among them.
@@ -176,14 +182,9 @@ fn savePose(self: *ScenePosing, p: *Posing, e: Entity) void {
 /// The picked bone's edit, then the bones as a tree.
 fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, sel: *Selection) void {
     const edits = v.get(Posing.BoneEdits, &p.edits, e);
-    var active: ?[]const u8 = null;
     if (sel.activeBone(e)) |name| {
-        if (Posing.boneIndex(bones, name) != null) {
-            self.drawEdit(a, s, p, e, name, sel);
-            active = name;
-        } else ui.textDisabled("That bone's gone.", .{});
+        if (Posing.boneIndex(bones, name) != null) self.drawEdit(a, s, p, e, name, sel) else ui.textDisabled("That bone's gone.", .{});
     } else ui.textDisabled("Pick a bone to pose it. Ctrl-click picks more, Shift-click those between.", .{});
-    self.ik.draw(a, s, v, p, e, bones, active, sel);
     const last = self.order.items;
     var next: std.ArrayList(u32) = .empty;
     const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
@@ -192,7 +193,9 @@ fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
     ui.setNextItemWidth(ui.fill);
     _ = ui.inputTextHint("##bone_filter", "Filter bones", &self.filter);
     const filter = std.mem.sliceTo(&self.filter, 0);
-    const c = ui.child("bones", .{ 0, ui.scaled(320) }, .{ .border = true }) orelse return;
+    // The rest of the tab, so it scrolls itself and the edit above stays put
+    const room = ui.getContentRegionAvailPixels()[1];
+    const c = ui.child("bones", .{ 0, @max(room, ui.scaled(160)) }, .{ .border = true }) orelse return;
     defer c.end();
     const tree = Tree.of(a, bones) catch return;
     if (filter.len > 0) {

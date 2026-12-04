@@ -1,4 +1,4 @@
-//! The workbench's ImGui and Danger menus, and the demo windows they open. Its thread.
+//! The workbench's ImGui, Labs and Danger menus, and the demo windows they open. Its thread.
 
 const DevMenus = @This();
 
@@ -6,6 +6,7 @@ const std = @import("std");
 
 const sys = @import("tuft_sys");
 const ui = @import("wraith_ui");
+const SceneTimeline = @import("../shell/SceneTimeline.zig");
 
 show_demo: bool = false,
 show_metrics: bool = false,
@@ -24,6 +25,13 @@ pub fn drawMenus(self: *DevMenus) void {
         ui.separator();
         self.guizmo.menuItems();
         self.plot.menuItems();
+    }
+
+    // Unfinished features, off by default
+    if (ui.menu("Labs")) |menu| {
+        defer menu.end();
+        var timeline = SceneTimeline.enabled.load(.monotonic);
+        if (ui.menuItem("Studio timeline", .{ .checked = &timeline })) SceneTimeline.enabled.store(timeline, .monotonic);
     }
 
     if (ui.menu("Danger")) |menu| {

@@ -449,14 +449,14 @@ pub const Record = struct {
     pub fn drawRename(self: *Record) void {
         const pop = ui.popup("##renaming") orelse return;
         defer pop.end();
-        if (ui.isWindowAppearing()) ui.raw("ImGui_SetKeyboardFocusHere")();
+        if (ui.isWindowAppearing()) ui.setKeyboardFocusHere();
         ui.setNextItemWidth(ui.scaled(220));
         const entered = ui.inputTextWith("##name", &self.rename_buf, .{ .flags = .{ .enter_returns_true = true, .auto_select_all = true } });
         ui.sameLine();
         if (entered or ui.button("Rename")) {
             const name = std.mem.sliceTo(&self.rename_buf, 0);
             if (name.len > 0) self.callRename(self.renaming, name);
-            ui.raw("ImGui_CloseCurrentPopup")();
+            ui.closeCurrentPopup();
         }
     }
 

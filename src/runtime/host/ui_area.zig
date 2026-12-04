@@ -19,6 +19,7 @@ const StructEditor = @import("../ui/StructEditor.zig");
 const struct_tweaks = @import("struct_tweaks.zig");
 
 const c = imgui.c;
+const ui = @import("wraith_ui");
 const sal = api.salamander;
 const W = api.wraith;
 pub const Ui = W.Ui;
@@ -84,20 +85,20 @@ pub const UiImpl = struct {
 
     pub fn displaySize(_: *Loaded) W.ImVec2 {
         if (!host.ui.inFrame()) return .{};
-        const size = c.ImGui_GetIO().*.DisplaySize;
-        return .{ .x = size.x, .y = size.y };
+        const size = ui.getDisplaySize();
+        return .{ .x = size[0], .y = size[1] };
     }
 
     pub fn windowDrawList(loaded: *Loaded) ?sal.Object(DrawList) {
-        return drawList(loaded, c.ImGui_GetWindowDrawList);
+        return drawList(loaded, ui.getWindowDrawList);
     }
 
     pub fn foregroundDrawList(loaded: *Loaded) ?sal.Object(DrawList) {
-        return drawList(loaded, c.ImGui_GetForegroundDrawList);
+        return drawList(loaded, ui.getForegroundDrawList);
     }
 
     pub fn backgroundDrawList(loaded: *Loaded) ?sal.Object(DrawList) {
-        return drawList(loaded, c.ImGui_GetBackgroundDrawList);
+        return drawList(loaded, ui.getViewportBackgroundDrawList);
     }
 
     pub fn inputText(loaded: *Loaded, label: ?[*:0]const u8, text: []const u8, flags: W.ImGuiInputTextFlags) []const u8 {
@@ -105,7 +106,7 @@ pub const UiImpl = struct {
     }
 
     pub fn inputMultiline(loaded: *Loaded, label: ?[*:0]const u8, text: []const u8, size: W.ImVec2, flags: W.ImGuiInputTextFlags) []const u8 {
-        return textBox(loaded, label, text, @backingInt(flags), .{ .x = size.x, .y = size.y });
+        return textBox(loaded, label, text, @backingInt(flags), .{ size.x, size.y });
     }
 
     pub fn editStruct(loaded: *Loaded, type_name: []const u8, address: usize) bool {
@@ -120,37 +121,29 @@ pub const UiImpl = struct {
     pub fn copyableText(_: *Loaded, id: ?[*:0]const u8, text: []const u8) void {
         if (!host.ui.inFrame()) return;
         const key = id orelse return;
-        c.ImGui_PushID(cs(key));
-        defer c.ImGui_PopID();
-        c.ImGui_TextUnformattedEx(cs(text.ptr), cs(text.ptr + text.len));
-        c.ImGui_SameLine();
-        if (c.ImGui_SmallButton(cs("Copy"))) {
+        const scope = ui.id(std.mem.span(key));
+        defer scope.end();
+        ui.textUnformatted(text);
+        ui.sameLine();
+        if (ui.smallButton("Copy")) {
             var buf: [4096:0]u8 = undefined;
             const n = @min(text.len, buf.len);
             @memcpy(buf[0..n], text[0..n]);
             buf[n] = 0;
-            c.ImGui_SetClipboardText(cs(&buf));
+            ui.setClipboard(buf[0..n :0]);
         }
     }
 
     pub fn clip(_: *Loaded, count: u32, row: W.Ui.ClipRow) void {
         if (!host.ui.inFrame()) return;
-        var clipper = std.mem.zeroes(c.ImGuiListClipper);
-        c.ImGuiListClipper_Begin(&clipper, @intCast(count), -1);
-        defer c.ImGuiListClipper_End(&clipper);
-        while (c.ImGuiListClipper_Step(&clipper)) {
-            var i = clipper.DisplayStart;
-            while (i < clipper.DisplayEnd) : (i += 1) row.invoke(.{@as(u32, @intCast(i))});
-        }
+        var clipper = ui.clip(count);
+        while (clipper.next()) |i| row.invoke(.{@as(u32, @intCast(i))});
     }
 
     pub fn tableSortedBy(_: *Loaded) ?W.Ui.SortSpec {
         if (!host.ui.inFrame()) return null;
-        const specs = c.ImGui_TableGetSortSpecs() orelse return null;
-        if (specs.*.SpecsCount == 0) return null;
-        specs.*.SpecsDirty = false;
-        const first = specs.*.Specs[0];
-        return .{ .column = first.ColumnIndex, .descending = first.SortDirection == c.ImGuiSortDirection_Descending };
+        const by = ui.tableSortedBy() orelse return null;
+        return .{ .column = @intCast(by.column), .descending = by.descending };
     }
 
     pub fn toast(loaded: *Loaded, t: W.Toast) u32 {
@@ -537,15 +530,10 @@ test tabId {
     try std.testing.expectEqualStrings("Party_list", tabId(&buf, .{ .title = "Party list" }));
 }
 
-fn cs(p: [*]const u8) [*c]const u8 {
-    return @ptrCast(p);
-}
-
-fn drawList(loaded: *Loaded, comptime get: anytype) ?sal.Object(DrawList) {
+fn drawList(loaded: *Loaded, comptime get: fn () ui.DrawList) ?sal.Object(DrawList) {
     if (!host.ui.inFrame()) return null;
     const t = wraith.tablesOf(loaded) orelse return null;
-    const list = get() orelse return null;
-    return .init(list, t.draw_list);
+    return .init(get().ptr, t.draw_list);
 }
 
 fn deviceOf(d: W.Ui.InputDevice) ?api.InputDevice {
@@ -572,7 +560,7 @@ fn toastOf(t: W.Toast) api.Toast {
 }
 
 /// Edited in place while it's typed in, so the box keeps the edit until it's left.
-fn textBox(loaded: *Loaded, label: ?[*:0]const u8, text: []const u8, flags: i32, size: ?c.ImVec2) []const u8 {
+fn textBox(loaded: *Loaded, label: ?[*:0]const u8, text: []const u8, flags: i32, size: ?ui.Vec2) []const u8 {
     if (!host.ui.inFrame()) return text;
     const state = stateOf(loaded) orelse return text;
     const z = label orelse return text;
@@ -605,11 +593,11 @@ fn textBox(loaded: *Loaded, label: ?[*:0]const u8, text: []const u8, flags: i32,
         @memcpy(input.buf[0..text.len], text);
         input.buf[text.len] = 0;
     }
-    const buf: [*c]u8 = @ptrCast(input.buf.ptr);
+    const options: ui.InputTextOptions = .{ .imgui_flags = flags };
     _ = if (size) |s|
-        c.ImGui_InputTextMultilineEx(cs(z), buf, input.buf.len, s, flags, null, null)
+        ui.inputTextMultilineWith(std.mem.span(z), input.buf, s, options)
     else
-        c.ImGui_InputTextEx(cs(z), buf, input.buf.len, flags, null, null);
-    input.active = c.ImGui_IsItemActive();
+        ui.inputTextWith(std.mem.span(z), input.buf, options);
+    input.active = ui.isItemActive();
     return std.mem.sliceTo(input.buf, 0);
 }

@@ -10,8 +10,6 @@ const sys = @import("tuft_sys");
 const ui = @import("wraith_ui");
 const AppWindow = @import("tuft_imgui").AppWindow;
 
-const imgui = @import("../ui/imgui.zig");
-const c = imgui.c;
 const Report = @import("Report.zig");
 
 report: *const Report,
@@ -64,9 +62,9 @@ fn drawThunk(ctx: *anyopaque) void {
 }
 
 fn draw(self: *Window) void {
-    const viewport = c.ImGui_GetMainViewport();
-    c.ImGui_SetNextWindowPos(viewport.*.WorkPos, c.ImGuiCond_Always);
-    c.ImGui_SetNextWindowSize(viewport.*.WorkSize, c.ImGuiCond_Always);
+    const viewport = ui.mainViewport();
+    ui.setNextWindowPos(viewport.work_pos, .always, .{ 0, 0 });
+    ui.setNextWindowSize(viewport.work_size, .always);
     const scope = ui.window("crash", .{ .flags = .{ .no_title_bar = true, .no_resize = true, .no_move = true, .no_collapse = true, .no_saved_settings = true } }) orelse return;
     defer scope.end();
 
@@ -100,7 +98,6 @@ fn draw(self: *Window) void {
         defer region.end();
         const mono = ui.monospace();
         defer mono.end();
-        const text = self.report.text();
-        c.ImGui_TextUnformattedEx(@ptrCast(text.ptr), @ptrCast(text.ptr + text.len));
+        ui.textUnformatted(self.report.text());
     }
 }

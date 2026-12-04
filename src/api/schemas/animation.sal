@@ -1,0 +1,44 @@
+// The Studio playing the game's clips: the posing holder's engine lists them and samples the pick each frame. Any thread.
+
+namespace Wraith;
+
+error AnimationError {
+    // Posing hasn't started
+    Unavailable = 1,
+    // Only the posing lease holder lists clips
+    NotHolder,
+    Failed,
+}
+
+namespace Animation {
+    struct Clip {
+        // The engine's own name for it, unique on the character
+        string id;
+        // As shown, or empty for the id
+        string title;
+        // Seconds
+        f64 length;
+        bool loops;
+    }
+
+    // Where to sample a character this frame.
+    struct Sample {
+        // A `Clip.id` it listed
+        string clip;
+        // Seconds into it, within its length
+        f64 time;
+    }
+
+    // A character's clips, or empty. Render thread; copied before its next call.
+    fn []Clip Clips(Scene.Id entity);
+}
+
+trait Animation {
+    // Lists characters' clips, replacing any before, till the plugin goes.
+    void!AnimationError setClips(keep Animation.Clips clips);
+    // Each frame per character, before it's animated: the clip to sample, or null for its own. Good till the next call.
+    ?Animation.Sample drive(Scene.Id entity);
+    // The Studio's clock, in seconds.
+    f64 time();
+    bool playing();
+}

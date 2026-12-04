@@ -341,7 +341,7 @@ fn drawInspector(self: *WorldPanel, shelf: area.Shelf) void {
         const scope = ui.id(@as(i32, @intCast(i)));
         defer scope.end();
         const open = ui.collapsingHeader(ui.format("{s}###section", .{s.title}), s.open);
-        if (ui.isItemHovered() and ui.raw("ImGui_IsMouseReleased")(ui.c.ImGuiMouseButton_Right)) self.menu_section = s.key;
+        if (ui.isItemHovered() and ui.isMouseReleased(.right)) self.menu_section = s.key;
         if (!open) continue;
         const first = @min(s.first, d.fields.len);
         const fields = d.fields[first..][0..@min(s.count, d.fields.len - first)];
@@ -368,7 +368,7 @@ fn dragPart(self: *WorldPanel, d: *const Details, label: [:0]const u8, part: are
     const held = self.held_key == key;
     var v: [3]f32 = if (held) .{ @floatCast(self.held_floats[0]), @floatCast(self.held_floats[1]), @floatCast(self.held_floats[2]) } else .{ value.x, value.y, value.z };
     ui.setNextItemWidth(ui.fill);
-    const changed = ui.raw("ImGui_DragFloat3Ex")(ui.str(label), @ptrCast(&v), speed, 0, 0, ui.str("%.3f"), 0);
+    const changed = ui.drag(label, &v, speed);
     self.holdFloats(key, .{ v[0], v[1], v[2], 0 });
     if (part == .rotation and d.rotation_help.len > 0 and ui.isItemHovered()) ui.tooltip("{s}", .{d.rotation_help});
     if (changed) self.act(.{ .kind = .set_part, .id = d.id, .part = part, .vec = .{ .x = v[0], .y = v[1], .z = v[2] } });
@@ -485,9 +485,9 @@ fn drawEditor(self: *WorldPanel, d: *const Details, s: *const area.Section, f: *
             for (&x, 0..) |*o, i| o.* = @floatCast(if (held) self.held_floats[i] else v.floats[i]);
             const changed = switch (n) {
                 1 => ui.drag("##v", &x[0], 0.01),
-                2 => ui.raw("ImGui_DragFloat2Ex")(ui.str("##v"), @ptrCast(&x), 0.01, 0, 0, ui.str("%.3f"), 0),
-                3 => ui.raw("ImGui_DragFloat3Ex")(ui.str("##v"), @ptrCast(&x), 0.01, 0, 0, ui.str("%.3f"), 0),
-                else => ui.raw("ImGui_DragFloat4Ex")(ui.str("##v"), @ptrCast(&x), 0.01, 0, 0, ui.str("%.3f"), 0),
+                2 => ui.drag("##v", x[0..2], 0.01),
+                3 => ui.drag("##v", x[0..3], 0.01),
+                else => ui.drag("##v", &x, 0.01),
             };
             var wide: [4]f64 = undefined;
             for (&wide, x) |*o, y| o.* = y;

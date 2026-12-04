@@ -916,6 +916,12 @@ const tests = struct {
         const window = &shell.windows.scene;
         window.window.open = true;
         window.selection.set(.{ .owner = @intFromPtr(&loaded.owner), .kind = .camera, .id = 0 }, null);
+        // A foldout part is its own inspector tab
+        {
+            var held = @import("../../host/root.zig").slots.take(.scene_inspector);
+            defer held.end();
+            for (held.items()) |e| if (!e.own) e.focus_wanted.store(true, .release);
+        }
         for (0..3) |_| rig.present();
         // On the toolbar, and in the inspector for what has a camera
         try testing.expect(tool.count > 0 and facet.count > 0);
