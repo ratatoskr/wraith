@@ -1,11 +1,12 @@
-//! The `Studio` area: scripts reading characters' bones and posing them, the free camera, keys and the
-//! clock. Reading's any thread; changing is the render thread's.
+//! The `Studio` area: scripts reading characters' bones and posing them, playing the game's clips on
+//! them, and the free camera. Reading's any thread; changing is the render thread's.
 
 const std = @import("std");
 
 const api = @import("wraith_api");
 const sal = @import("salamander_runtime");
 const math = @import("tuft_math");
+const core = @import("wraith_core");
 
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const scratch = @import("scratch.zig");
@@ -20,7 +21,6 @@ const PosingSystem = @import("../posing/Posing.zig");
 const Scene = @import("../scene/Scene.zig");
 const C = Scene.components;
 const Entity = Scene.Entity;
-const Keys = Scene.keys;
 
 const W = api.wraith;
 pub const Area = W.Studio;
@@ -42,14 +42,6 @@ fn refOf(e: Entity) W.Studio.Ref {
     return .{ .owner = e.owner, .kind = switch (e.kind) {
         inline else => |k| @field(W.Scene.Kind, @tagName(k)),
     }, .key = e.id };
-}
-
-fn interpOf(i: W.Studio.Interp) Keys.Interp {
-    return switch (i) {
-        .linear => .linear,
-        .step => .step,
-        else => .smooth,
-    };
 }
 
 /// Posing, on the render thread, for a change.
@@ -83,6 +75,15 @@ fn withCamera(comptime f: anytype, args: anytype) Ret("setCamera") {
     const c = camera_area.acquire() orelse return error.Unavailable;
     defer camera_area.release();
     return @call(.auto, f, .{c} ++ args);
+}
+
+/// The clip `r`'s playing, changed by `f`, on the render thread.
+fn changeClip(r: W.Studio.Ref, comptime f: anytype, arg: anytype) Ret("seekClip") {
+    const p = try changing();
+    const e = try character(p, r);
+    var x = p.clipOf(e, scratch.begin()) orelse return error.NotFound;
+    f(&x, core.timing.now(), arg);
+    p.setClip(e, x);
 }
 
 pub const Impl = struct {
@@ -240,72 +241,72 @@ pub const Impl = struct {
         return .{ .up = .from(b.up), .look = .from(b.look), .right = .from(b.right) };
     }
 
-    pub fn keyPose(_: *Loaded, r: W.Studio.Ref, at: f64) Ret("keyPose") {
+    pub fn clips(_: *Loaded, r: W.Studio.Ref) Ret("clips") {
         const p = try changing();
-        p.keyPose(try character(p, r), @max(at, 0));
+        const e = try character(p, r);
+        const anim = animation_area.animation orelse return &.{};
+        const a = scratch.begin();
+        const list = anim.clips(e, a) orelse return &.{};
+        const out = a.alloc(W.Studio.Clip, list.len) catch return error.Failed;
+        for (list, out) |c, *o| o.* = .{ .id = c.id, .title = c.title, .length = c.length, .loops = c.loops };
+        return out;
     }
 
-    pub fn keyCamera(_: *Loaded, at: f64) Ret("keyCamera") {
-        return withCamera(struct {
-            fn f(c: *Camera, t: f64) Ret("setCamera") {
-                if (c.keyable() == null) return error.NoCamera;
-                c.keyCamera(@max(t, 0));
-            }
-        }.f, .{at});
-    }
-
-    pub fn setKeyInterp(_: *Loaded, r: W.Studio.Ref, at: f64, interp: W.Studio.Interp) Ret("setKeyInterp") {
+    pub fn playClip(_: *Loaded, r: W.Studio.Ref, id: []const u8) Ret("playClip") {
         const p = try changing();
-        p.setKeyInterp(try character(p, r), at, interpOf(interp));
+        const e = try character(p, r);
+        const anim = animation_area.animation orelse return error.Unavailable;
+        const list = anim.clips(e, scratch.begin()) orelse return error.NotFound;
+        for (list) |c| if (std.mem.eql(u8, c.id, id)) return p.playClip(e, c);
+        return error.NotFound;
     }
 
-    pub fn setCameraKeyInterp(_: *Loaded, at: f64, interp: W.Studio.Interp) Ret("setCameraKeyInterp") {
-        return withCamera(struct {
-            fn f(c: *Camera, t: f64, i: W.Studio.Interp) Ret("setCamera") {
-                c.setKeyInterp(c.keyable() orelse return error.NoCamera, t, interpOf(i));
+    pub fn playingOf(_: *Loaded, r: W.Studio.Ref) ?W.Studio.Playing {
+        const p = posing_area.posing orelse return null;
+        const e = character(p, r) catch return null;
+        const x = p.clipOf(e, scratch.begin()) orelse return null;
+        return .{ .clip = x.clip, .time = x.at(core.timing.now()), .length = x.clip_length, .rate = x.clock.rate, .paused = !x.clock.playing(), .loops = x.loops };
+    }
+
+    pub fn seekClip(_: *Loaded, r: W.Studio.Ref, t: f64) Ret("seekClip") {
+        return changeClip(r, struct {
+            fn f(x: *PosingSystem.Playing, now: u64, to: f64) void {
+                x.clock = x.clock.seeked(@max(to, 0), now);
             }
-        }.f, .{ at, interp });
+        }.f, t);
     }
 
-    pub fn clearKeys(_: *Loaded, r: W.Studio.Ref) Ret("clearKeys") {
+    pub fn pauseClip(_: *Loaded, r: W.Studio.Ref, paused: bool) Ret("pauseClip") {
+        return changeClip(r, struct {
+            fn f(x: *PosingSystem.Playing, now: u64, on: bool) void {
+                // Held at its end, so it plays from the start again
+                if (!on and !x.loops and x.at(now) >= x.clip_length) x.clock = x.clock.seeked(0, now);
+                x.clock = x.clock.played(!on, now);
+            }
+        }.f, paused);
+    }
+
+    pub fn setClipRate(_: *Loaded, r: W.Studio.Ref, rate: f64) Ret("setClipRate") {
+        return changeClip(r, struct {
+            fn f(x: *PosingSystem.Playing, now: u64, to: f64) void {
+                x.clock = x.clock.rated(std.math.clamp(to, 0.01, 100), now);
+            }
+        }.f, rate);
+    }
+
+    pub fn setClipLoops(_: *Loaded, r: W.Studio.Ref, loops: bool) Ret("setClipLoops") {
+        return changeClip(r, struct {
+            fn f(x: *PosingSystem.Playing, now: u64, on: bool) void {
+                // From where it is, so it doesn't jump
+                x.clock = x.clock.seeked(x.at(now), now);
+                x.loops = on;
+            }
+        }.f, loops);
+    }
+
+    pub fn stopClip(_: *Loaded, r: W.Studio.Ref) Ret("stopClip") {
         const p = try changing();
-        p.clearKeys(try character(p, r));
-    }
-
-    pub fn clearCameraKeys(_: *Loaded) Ret("clearCameraKeys") {
-        return withCamera(struct {
-            fn f(c: *Camera) Ret("setCamera") {
-                c.clearKeys(c.keyable() orelse return error.NoCamera);
-            }
-        }.f, .{});
-    }
-
-    pub fn time(_: *Loaded) f64 {
-        const a = animation_area.animation orelse return 0;
-        return a.time();
-    }
-
-    pub fn playing(_: *Loaded) bool {
-        const a = animation_area.animation orelse return false;
-        return a.playing();
-    }
-
-    pub fn seek(_: *Loaded, t: f64) Ret("seek") {
-        if (!frame.onRenderThread()) return error.WrongThread;
-        const a = animation_area.animation orelse return error.Unavailable;
-        a.seek(@max(t, 0));
-    }
-
-    pub fn play(_: *Loaded, on: bool) Ret("play") {
-        if (!frame.onRenderThread()) return error.WrongThread;
-        const a = animation_area.animation orelse return error.Unavailable;
-        a.setPlaying(on);
-    }
-
-    pub fn setRate(_: *Loaded, rate: f64) Ret("setRate") {
-        if (!frame.onRenderThread()) return error.WrongThread;
-        const a = animation_area.animation orelse return error.Unavailable;
-        a.setRate(std.math.clamp(rate, 0.01, 100));
+        p.stopClip(try character(p, r));
     }
 
     pub fn snapshot(_: *Loaded) Ret("snapshot") {

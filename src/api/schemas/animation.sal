@@ -1,4 +1,4 @@
-// The Studio playing the game's clips: the posing holder's engine lists them and samples the pick each frame. Any thread.
+// The game's own clips on characters: the posing holder's engine lists them, and samples what posing plays each frame. Any thread.
 
 namespace Wraith;
 
@@ -38,7 +38,4 @@ trait Animation {
     void!AnimationError setClips(keep Animation.Clips clips);
     // Each frame per character, before it's animated: the clip to sample, or null for its own. Good till the next call.
     ?Animation.Sample drive(Scene.Id entity);
-    // The Studio's clock, in seconds.
-    f64 time();
-    bool playing();
 }

@@ -1,6 +1,6 @@
-// The Studio for scripts: its characters and their bones, posing them, the free camera, keys and the
-// clock. Reading's any thread; changing is the render thread's, see `Threads.toRender`. Changes are
-// one undo step once `snapshot` is called.
+// The Studio for scripts: its characters and their bones, posing them, playing the game's clips on
+// them, and the free camera. Reading's any thread; changing is the render thread's, see
+// `Threads.toRender`. Changes are one undo step once `snapshot` is called.
 
 namespace Wraith;
 
@@ -9,11 +9,11 @@ error StudioError {
     Unavailable = 1,
     // Changes go on the render thread
     WrongThread,
-    // No such character, bone or chain, or it's gone
+    // No such character, bone, chain or clip, or it's gone
     NotFound,
     // It hasn't been posed yet, so where its bones are isn't known
     NotPosed,
-    // There's no camera on screen to key
+    // The game hasn't handed its camera over yet
     NoCamera,
     Failed,
 }
@@ -55,20 +55,34 @@ namespace Studio {
         f32 fov;
     }
 
+    // One of a character's clips, as its engine lists them.
+    struct Clip {
+        string id;
+        // As shown, or empty for the id
+        string title;
+        // Seconds
+        f64 length;
+        bool loops;
+    }
+
+    // The clip a character plays in place of its own animation, on its own clock.
+    struct Playing {
+        // A `Clip.id`
+        string clip;
+        // Seconds into it
+        f64 time;
+        f64 length;
+        // 1 for real time
+        f64 rate;
+        bool paused;
+        bool loops;
+    }
+
     // The world's own axes, as the game lays them out. A camera with no turn looks along `look`.
     struct Axes {
         Vec3 up;
         Vec3 look;
         Vec3 right;
-    }
-
-    // How a key leads to the next.
-    enum Interp : u8 {
-        // Eased through the keys around it
-        smooth,
-        linear,
-        // Held till the next
-        step,
     }
 }
 
@@ -109,23 +123,19 @@ trait Studio {
     // The world's axes, for turns of a script's own, or null before the game's said.
     ?Studio.Axes worldAxes();
 
-    // Keys every bone, shape and IK chain of its that's edited or keyed already, at `time` in seconds.
-    void!StudioError keyPose(Studio.Ref character, f64 time);
-    // Keys the camera on screen where it is now.
-    void!StudioError keyCamera(f64 time);
-    // How every key of its at `time` leads to the next.
-    void!StudioError setKeyInterp(Studio.Ref character, f64 time, Studio.Interp interp);
-    void!StudioError setCameraKeyInterp(f64 time, Studio.Interp interp);
-    void!StudioError clearKeys(Studio.Ref character);
-    void!StudioError clearCameraKeys();
-
-    // The clock, in seconds.
-    f64 time();
-    bool playing();
-    void!StudioError seek(f64 time);
-    void!StudioError play(bool on);
-    // How fast it plays clips and keys, 1 for real time.
-    void!StudioError setRate(f64 rate);
+    // Its engine's clips, empty where none lists them. Render thread.
+    []Studio.Clip!StudioError clips(Studio.Ref character);
+    // Plays the clip with that id from its start, looping, in place of its own animation.
+    void!StudioError playClip(Studio.Ref character, string clip);
+    // What it's playing, or null for its own animation.
+    ?Studio.Playing playingOf(Studio.Ref character);
+    // The clip it's playing at `time` seconds, playing on if it was.
+    void!StudioError seekClip(Studio.Ref character, f64 time);
+    void!StudioError pauseClip(Studio.Ref character, bool paused);
+    void!StudioError setClipRate(Studio.Ref character, f64 rate);
+    void!StudioError setClipLoops(Studio.Ref character, bool loops);
+    // Back to its own animation.
+    void!StudioError stopClip(Studio.Ref character);
 
     // What's changed since the last one, as one undo step.
     void!StudioError snapshot();

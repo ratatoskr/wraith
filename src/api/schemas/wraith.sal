@@ -44,7 +44,7 @@ namespace Wraith;
     Scene scene();
     Settings settings();
     Sound sound();
-    // The Studio: characters' bones, posing, the free camera, keys and the clock
+    // The Studio: characters' bones, posing, playing the game's clips, and the free camera
     Studio studio();
     // Locks shared between plugins, threads and tasks
     Sync sync();

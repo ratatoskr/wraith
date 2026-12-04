@@ -18,10 +18,6 @@ keep: usize = 100,
 pending: std.ArrayList(Change) = .empty,
 undos: std.ArrayList(Step) = .empty,
 redos: std.ArrayList(Step) = .empty,
-/// Run as an action ends, before it's made a step, so what it writes is part of it. Like auto-keying.
-before: ?Hook = null,
-
-pub const Hook = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque, scene: *Scene) void };
 
 const Step = struct {
     changes: std.ArrayList(Change) = .empty,
@@ -136,7 +132,6 @@ pub fn record(self: *Undo, scene: *Scene, comptime T: type, table: *Table(T), e:
 
 /// Ends an action, like a drag, making what's changed since the last one a step.
 pub fn snapshot(self: *Undo, scene: *Scene) void {
-    if (self.before) |h| h.run(h.ctx, scene);
     self.lock.lock();
     defer self.lock.unlock();
     self.snapshotLocked(scene);

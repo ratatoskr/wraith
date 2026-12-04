@@ -9,7 +9,6 @@ const Loaded = @import("../PluginLoader.zig").Loaded;
 const leases = @import("leases.zig");
 const camera_area = @import("camera_area.zig");
 const scene_area = @import("scene_area.zig");
-const animation_area = @import("animation_area.zig");
 const PosingSystem = @import("../posing/Posing.zig");
 const Scene = @import("../scene/Scene.zig");
 const Entity = Scene.Entity;
@@ -32,14 +31,7 @@ pub fn start(allocator: std.mem.Allocator) error{OutOfMemory}!void {
     const p = try allocator.create(PosingSystem);
     errdefer allocator.destroy(p);
     try p.init(allocator, s);
-    p.clock = clock;
     posing = p;
-}
-
-/// The Studio's clock, for keys.
-fn clock() f64 {
-    const a = animation_area.animation orelse return 0;
-    return a.time();
 }
 
 /// Before the scene stops, once nothing poses through it.
@@ -169,7 +161,7 @@ pub const Impl = struct {
     pub fn active(loaded: *Loaded) bool {
         if (!leases.holds(loaded, .posing)) return false;
         const p = posing orelse return false;
-        return p.active() or animation_area.any();
+        return p.active();
     }
 
     pub fn pose(loaded: *Loaded, entity: W.Scene.Id, matrices: *math.Mat4) void {
@@ -188,7 +180,7 @@ pub const Impl = struct {
         if (!leases.holds(loaded, .posing)) return false;
         const p = posing orelse return false;
         const e = entityOf(loaded, entity) orelse return false;
-        return p.wanted(e) or animation_area.driven(e);
+        return p.wanted(e);
     }
 
     /// `Scene.place`, without the lease, since moving isn't posing's any more.

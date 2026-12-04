@@ -18,7 +18,6 @@ pub const Stats = @import("Table.zig").Stats;
 pub const Undo = @import("Undo.zig");
 pub const Live = @import("Live.zig").Live;
 pub const edit_kinds = @import("edits.zig");
-pub const keys = @import("keys.zig");
 /// The player's moves, each from where the game has it, in its own axes.
 pub const Placements = edit_kinds.Edits(edit_kinds.Transform);
 

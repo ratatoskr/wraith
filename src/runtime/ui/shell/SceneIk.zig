@@ -25,8 +25,7 @@ const warning: ui.Color = .{ 1, 0.75, 0.3, 1 };
 
 /// Its chains as a list to pick from, then the picked bone's.
 pub fn draw(self: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, active: ?[]const u8, sel: *Selection) void {
-    // As keyed at the clock, so what's shown and changed is what's solved
-    const chains = p.chainsNow(e, a);
+    const chains = p.chainsOf(e, a);
     const solvers = p.solvers.list(a) catch return;
     if (chains.len == 0) ui.textDisabled("No chains yet. Pick a bone, in the view or the Pose tab, to add one.", .{});
     for (chains, 0..) |c, i| {
@@ -92,21 +91,6 @@ fn toWorld(s: *Scene, v: Scene.View, e: Entity) Mat4 {
     return if (v.get(C.Transform, &s.transform, e)) |t| t.value.world else Mat4.identity;
 }
 
-/// Keys the chain's target, pole and weight at the clock, lit when it has a key there. Right-click takes it off.
-fn drawKeyButton(s: *Scene, p: *Posing, e: Entity, c: own.IkChain) void {
-    const t = p.keyTime();
-    const state = p.chainKeyed(e, c.tip, t);
-    const icon = if (state == .none) icons.diamond_plus else icons.diamond;
-    if (buttons.toolButton(ui.format("{s}##ik_key", .{icon}), state == .here, "Key its target, pole and weight at {d:.2} s.{s}", .{ t, if (state == .here) " Right-click to take the key off" else "" })) {
-        p.keyChain(e, c.tip, t);
-        s.undo.snapshot(s);
-    }
-    if (ui.isItemClicked(.right) and state == .here) {
-        p.removeChainKey(e, c.tip, t);
-        s.undo.snapshot(s);
-    }
-}
-
 /// The chain ending at the picked bone, each change put on it.
 fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, c: own.IkChain, solvers: []const Info) void {
     var next = c;
@@ -115,11 +99,6 @@ fn drawChain(_: *SceneIk, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Po
     var clicked = false;
     const info = infoOf(solvers, c.solver);
     const depth = Posing.depthOf(bones, c.tip);
-    drawKeyButton(s, p, e, c);
-    ui.sameLine();
-    ui.alignTextToFramePadding();
-    ui.textDisabled("{s}", .{if (c.over_keys and p.chainKeyed(e, c.tip, p.keyTime()) != .none) "Changed since it was keyed" else "Its target, pole and weight key together"});
-
     const preview = if (info) |i| i.title else c.solver;
     if (ui.comboBegin("Solver##ik", ui.format("{s}", .{preview}), .{})) |combo| {
         defer combo.end();

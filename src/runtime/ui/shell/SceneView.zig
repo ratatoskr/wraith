@@ -195,7 +195,7 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
         // Where they're solved to now, keys and all
         var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
         defer arena.deinit();
-        drawTargets(s, v, p, e, p.chainsNow(e, arena.allocator()), view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
+        drawTargets(s, v, p, e, p.chainsOf(e, arena.allocator()), view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
     }
     const b = best orelse return null;
     const bones = (v.get(C.Skeleton, &s.skeleton, b.entity) orelse return null).value.bones;
@@ -410,7 +410,7 @@ fn startDrag(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: 
         if (self.pivot == .each and !pk.is(e, name)) continue;
         if (self.pivot == .middle and ScenePosing.carried(s, sel, pk.entity, b)) continue;
         const world = boneWorld(s, p, pk.entity, b) orelse continue;
-        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneChange(pk.entity, b)) |l| l.matrix() else Mat4.identity, .world = world };
+        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneEdit(pk.entity, b)) |l| l.matrix() else Mat4.identity, .world = world };
         d.bone_len = @min(b.len, d.bone_buf.len);
         @memcpy(d.bone_buf[0..d.bone_len], b[0..d.bone_len]);
         self.dragged.append(gpa, d) catch {};
@@ -423,7 +423,7 @@ fn moveTo(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: Ent
     for (self.dragged.items) |*d| {
         const bone = d.bone_buf[0..d.bone_len];
         const target = held(d.world, from, to);
-        const before = p.boneChange(d.entity, bone) orelse Posing.Local{};
+        const before = p.boneEdit(d.entity, bone) orelse Posing.Local{};
         const after: Posing.Local = .of(changedOwn(d.own, d.world, target));
         p.setBoneChange(d.entity, bone, after);
         // Each on its own, the rest take the active one's change, as the boxes do

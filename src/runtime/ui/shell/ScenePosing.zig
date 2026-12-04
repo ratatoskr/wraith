@@ -14,7 +14,6 @@ const own = @import("../../posing/components.zig");
 const pose_file = @import("../../posing/pose_file.zig");
 const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
-const SceneTimeline = @import("SceneTimeline.zig");
 const SceneKeys = @import("../SceneKeys.zig");
 const Selection = @import("Selection.zig");
 const SceneIk = @import("SceneIk.zig");
@@ -188,14 +187,6 @@ fn drawTools(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
         if (diff orelse on_top) |how| if (self.toasts) |t| {
             if (!pose_file.load(e, how, t)) self.toast(.info, "Pose", "A pose file's already being picked.");
         };
-    }
-    if (SceneTimeline.enabled.load(.monotonic)) {
-        ui.sameLine();
-        const t = p.keyTime();
-        if (buttons.toolButton(icons.diamond_plus ++ "##posing_key_pose", false, "Key {s} at {d:.2} s: every bone and shape edited or keyed already", .{ if (several) "the characters picked" else "its pose", t })) {
-            for (all) |c| p.keyPose(c, t);
-            s.undo.snapshot(s);
-        }
     }
 }
 
@@ -402,10 +393,6 @@ fn drawEdit(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, p: *Posing, e: 
             s.undo.snapshot(s);
         }
     }
-    if (SceneTimeline.enabled.load(.monotonic)) {
-        ui.sameLine();
-        drawKeyButton(s, p, sel, e, name, bones_picked > 1);
-    }
     ui.sameLine();
     if (edited.chain != null)
         ui.textDisabled("IK puts it on its target. Rotation and scale are its own change, in its own axes.", .{})
@@ -416,43 +403,13 @@ fn drawEdit(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, p: *Posing, e: 
 }
 
 /// What a bone's boxes edit: its own change, or at the tip of a chain that's on, its target.
-/// Keys the picked bones at the clock, lit when the active one has a key there. Right-click takes theirs off.
-fn drawKeyButton(s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8, several: bool) void {
-    const t = p.keyTime();
-    // At a chain's tip, its boxes are the target's, so that's what's keyed
-    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
-    defer arena.deinit();
-    const chain = p.chainFor(e, name, arena.allocator());
-    const on_chain = if (chain) |c| c.enabled else false;
-    const state = if (on_chain) p.chainKeyed(e, name, t) else p.boneKeyed(e, name, t);
-    const icon = if (state == .none) icons.diamond_plus else icons.diamond;
-    if (buttons.toolButton(ui.format("{s}##bone_key", .{icon}), state == .here, "Key {s} at {d:.2} s, as posed now.{s}", .{
-        if (several) "the bones picked" else "it",
-        t,
-        if (state == .here) " Right-click to take the key off" else "",
-    })) {
-        for (sel.picks.items) |*pk| if (pk.bone()) |b| {
-            const tip = if (p.chainFor(pk.entity, b, arena.allocator())) |c| c.enabled else false;
-            if (tip) p.keyChain(pk.entity, b, t) else p.keyBone(pk.entity, b, t);
-        };
-        s.undo.snapshot(s);
-    }
-    if (ui.isItemClicked(.right) and state == .here) {
-        for (sel.picks.items) |*pk| if (pk.bone()) |b| {
-            p.removeBoneKey(pk.entity, b, t);
-            p.removeChainKey(pk.entity, b, t);
-        };
-        s.undo.snapshot(s);
-    }
-}
-
 pub const Edited = struct {
     local: Posing.Local,
     /// The live chain it ends, strings in the caller's allocator
     chain: ?Posing.IkChain = null,
 
     pub fn of(p: *Posing, e: Entity, bone_name: []const u8, a: std.mem.Allocator) Edited {
-        var l: Posing.Local = p.boneChange(e, bone_name) orelse .{};
+        var l: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
         const c = p.chainFor(e, bone_name, a) orelse return .{ .local = l };
         if (!c.enabled) return .{ .local = l };
         l.position = c.target.position;
@@ -467,7 +424,7 @@ pub const Edited = struct {
     /// Puts `l` back where each part of it came from.
     pub fn put(ed: Edited, p: *Posing, e: Entity, bone_name: []const u8, l: Posing.Local) void {
         var c = ed.chain orelse return p.setBoneChange(e, bone_name, l);
-        var mine: Posing.Local = p.boneChange(e, bone_name) orelse .{};
+        var mine: Posing.Local = p.boneEdit(e, bone_name) orelse .{};
         c.target.position = l.position;
         if (c.match_rotation) c.target.rotation = l.rotation else mine.rotation = l.rotation;
         mine.scale = l.scale;

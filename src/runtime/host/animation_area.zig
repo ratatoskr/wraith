@@ -1,4 +1,4 @@
-//! The `Animation` area: the posing holder's engine listing clips, and sampling the Studio's pick each frame.
+//! The `Animation` area: the posing holder's engine listing clips, and sampling what posing plays each frame.
 
 const std = @import("std");
 
@@ -8,6 +8,7 @@ const core = @import("wraith_core");
 
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const leases = @import("leases.zig");
+const posing_area = @import("posing_area.zig");
 const scene_area = @import("scene_area.zig");
 const host_wraith = @import("wraith.zig");
 const scratch = @import("scratch.zig");
@@ -20,19 +21,15 @@ const Owner = @import("tuft_event").Owner;
 const W = api.wraith;
 pub const Area = W.Animation;
 
-/// The one animation system, on the scene. Null till `start`.
+/// The engine's clip list. Null till `start`.
 pub var animation: ?*AnimationSystem = null;
 
-/// After the scene starts.
 pub fn start(allocator: std.mem.Allocator) error{OutOfMemory}!void {
-    const s = scene_area.scene orelse return;
     const a = try allocator.create(AnimationSystem);
-    errdefer allocator.destroy(a);
-    try a.init(allocator, s);
+    a.* = .{};
     animation = a;
 }
 
-/// Before the scene stops.
 pub fn stop(allocator: std.mem.Allocator) void {
     const a = animation orelse return;
     animation = null;
@@ -114,38 +111,18 @@ pub const Impl = struct {
 
     pub fn drive(loaded: *Loaded, entity: W.Scene.Id) ?W.Animation.Sample {
         if (!leases.holds(loaded, .posing)) return null;
-        const a = animation orelse return null;
-        const got = a.drive(entityOf(loaded, entity) orelse return null, scratch.begin()) orelse return null;
+        const p = posing_area.posing orelse return null;
+        const got = p.drive(entityOf(loaded, entity) orelse return null, scratch.begin()) orelse return null;
         return .{ .clip = got.clip, .time = got.time };
-    }
-
-    pub fn time(_: *Loaded) f64 {
-        const a = animation orelse return 0;
-        return a.time();
-    }
-
-    pub fn playing(_: *Loaded) bool {
-        const a = animation orelse return false;
-        return a.playing();
     }
 };
 
-/// Some character's driven, so the engine keeps handing them over.
-pub fn any() bool {
-    const a = animation orelse return false;
-    return a.any();
-}
-
-/// Has clips placed, so the game animates it in full.
-pub fn driven(e: Entity) bool {
-    const a = animation orelse return false;
-    return a.hasClips(e);
-}
-
-test "the posing holder's clips are listed, and its characters driven by the Studio's pick" {
+test "the posing holder's clips are listed, and its characters driven by what posing plays" {
     const testing = std.testing;
     try scene_area.start(testing.allocator);
     defer scene_area.stop(testing.allocator);
+    try posing_area.start(testing.allocator);
+    defer posing_area.stop(testing.allocator);
     try start(testing.allocator);
     defer stop(testing.allocator);
     var game: Loaded = undefined;
@@ -180,9 +157,13 @@ test "the posing holder's clips are listed, and its characters driven by the Stu
     try testing.expectEqual(9, engine.asked.?.key);
     try testing.expectEqualStrings("wave", list[1].id);
     try testing.expect(Impl.drive(&game, id) == null);
-    a.seek(0.75);
-    _ = a.place(e, list[1], 0.25).?;
-    try testing.expect(driven(e) and any());
+    const p = posing_area.posing.?;
+    p.playClip(e, list[1]);
+    var x = p.clipOf(e, testing.allocator).?;
+    x.clock = x.clock.played(false, 1).seeked(0.5, 1);
+    p.setClip(e, x);
+    x.free(testing.allocator);
+    try testing.expect(p.active() and p.wanted(e));
     const d = Impl.drive(&game, id).?;
     try testing.expectEqualStrings("wave", d.clip);
     try testing.expectApproxEqAbs(0.5, d.time, 1e-9);

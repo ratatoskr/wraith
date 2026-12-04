@@ -1,4 +1,4 @@
-//! The Studio: the outliner, the inspector, and the timeline under them. Render thread.
+//! The Studio: the outliner and the inspector. Render thread.
 
 const SceneWindow = @This();
 
@@ -16,15 +16,13 @@ const FreeCamera = @import("../../camera/Camera.zig");
 const SceneKeys = @import("../SceneKeys.zig");
 const ScenePosing = @import("ScenePosing.zig");
 const SceneView = @import("SceneView.zig");
-const SceneTimeline = @import("SceneTimeline.zig");
 const SceneAnimation = @import("SceneAnimation.zig");
-const Animation = @import("../../posing/Animation.zig");
+const ClipLists = @import("ClipLists.zig");
 const UiHold = @import("UiHold.zig");
 const GameSpeed = @import("../GameSpeed.zig");
 const Screenshot = @import("../../Screenshot.zig");
 const Selection = @import("Selection.zig");
 const pose_file = @import("../../posing/pose_file.zig");
-const scene_file = @import("../../posing/scene_file.zig");
 const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
 const Registry = @import("../../settings/Registry.zig");
@@ -37,13 +35,10 @@ const Entity = Scene.Entity;
 
 window: ui.Window = .{ .title = "Studio###wraith.scene", .size = .{ 760, 520 } },
 split: ui.Split = .{ .ratio = 0.4, .min = 160 },
-/// The panes above, the timeline below, while it's open
-rows: ui.Split = .{ .direction = .down, .ratio = 0.7, .min = 90 },
-timeline: SceneTimeline = .{},
-/// The scene whose undo auto-keys through us
-hooked: ?*Scene = null,
-/// The Animation tab, for one clip without the timeline
+/// The Animation tab, for playing one of the game's clips on a character
 animation: SceneAnimation = .{},
+/// Characters' clips as their engines listed them
+clip_lists: ClipLists = .{},
 /// Entities and bones, the last active
 selection: Selection = .{},
 /// Picked over the game, to show in the outliner, inspector and bone tree
@@ -92,25 +87,13 @@ pub fn setup(self: *SceneWindow, registry: *Registry) !void {
 }
 
 pub fn deinit(self: *SceneWindow) void {
-    if (self.hooked) |s| if (s.undo.before) |h| if (h.ctx == @as(*anyopaque, self)) {
-        s.undo.before = null;
-    };
     if (self.undo_steps) |s| self.registry.?.remove(s);
     if (self.keys) |*k| k.deinit();
     self.view.deinit();
     self.posing.deinit();
-    self.timeline.deinit();
+    self.clip_lists.deinit();
     self.selection.deinit();
     self.arena.deinit();
-}
-
-/// With auto-key on, each action's edits are keyed at the clock, in the same step.
-fn autoKey(ctx: *anyopaque, _: *Scene) void {
-    const self: *SceneWindow = @ptrCast(@alignCast(ctx));
-    if (!SceneTimeline.enabled.load(.monotonic) or !self.timeline.auto_key) return;
-    if (self.camera) |c| c.autoKey(FreeCamera.keyTime());
-    const p = host.posing.posing orelse return;
-    p.keyEdits(p.keyTime());
 }
 
 /// Steps kept, as the player has it.
@@ -202,10 +185,6 @@ pub fn draw(self: *SceneWindow) void {
         return;
     };
     s.undo.keep = self.keep();
-    if (self.hooked != s) {
-        s.undo.before = .{ .ctx = self, .run = autoKey };
-        self.hooked = s;
-    }
     self.drawUndo(s);
     ui.sameLineWith(0, ui.scaled(12));
     self.view.drawTools();
@@ -220,10 +199,6 @@ pub fn draw(self: *SceneWindow) void {
     ui.sameLineWith(0, ui.scaled(12));
     self.speed.draw(.{ .width = 90, .label = false });
     ui.tooltip("The game's speed. Right-click for normal speed.", .{});
-    if (!SceneTimeline.enabled.load(.monotonic)) self.timeline.open = false else {
-        ui.sameLine();
-        if (buttons.toolButton(icons.film ++ "##scene_timeline", self.timeline.open, "{s} the timeline, for playing the game's clips on characters", .{if (self.timeline.open) "Hide" else "Show"})) self.timeline.open = !self.timeline.open;
-    }
     ui.sameLineWith(0, ui.scaled(12));
     self.drawCameraTools();
     drawToolbarParts();
@@ -240,18 +215,7 @@ pub fn draw(self: *SceneWindow) void {
     };
     self.startReveal(&f);
     defer self.endReveal();
-    if (!self.timeline.open) return self.drawPanes(&f);
-    if (self.rows.first("panes")) |child| {
-        defer child.end();
-        self.drawPanes(&f);
-    }
-    if (self.rows.second("timeline")) |child| {
-        defer child.end();
-        self.timeline.camera = self.camera;
-        self.timeline.toasts = self.posing.toasts;
-        self.timeline.draw(f.a, s, self.timelineCast(&f));
-        if (self.timeline.clicked) |e| self.selection.click(e, null, ui.mods().ctrl);
-    }
+    self.drawPanes(&f);
 }
 
 /// The outliner and the inspector, side by side.
@@ -286,20 +250,6 @@ fn endReveal(self: *SceneWindow) void {
         self.reveal = null;
         self.posing.reveal = null;
     }
-}
-
-/// Characters with a skeleton, and which are picked, for the timeline.
-fn timelineCast(self: *SceneWindow, f: *Frame) SceneTimeline.Cast {
-    var all: std.ArrayList(SceneTimeline.Row) = .empty;
-    var ids: std.ArrayList(Entity) = .empty;
-    f.view.with(C.Skeleton, &f.scene.skeleton, f.a, &ids) catch {};
-    for (ids.items) |e| {
-        if (e.kind != .character) continue;
-        all.append(f.a, .{ .entity = e, .label = f.label(e) }) catch break;
-    }
-    var picked: std.ArrayList(Entity) = .empty;
-    self.selection.entities(f.a, &picked) catch {};
-    return .{ .all = all.items, .picked = picked.items };
 }
 
 /// Undo and redo, by button, or by key while it or the game has focus.
@@ -351,12 +301,6 @@ fn updatePosing(self: *SceneWindow, s: *Scene) void {
     if (pose_file.take()) |loaded| {
         defer loaded.destroy();
         self.posing.putLoaded(loaded);
-    }
-    if (scene_file.take()) |loaded| {
-        defer loaded.destroy();
-        self.timeline.camera = self.camera;
-        self.timeline.toasts = self.posing.toasts;
-        self.timeline.putLoaded(loaded);
     }
     if (self.posing.focus_wanted) |pick| {
         self.posing.focus_wanted = null;
@@ -656,9 +600,9 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
             defer t.end();
             self.posing.drawShapesTab(f.a, s, f.view, e);
         };
-        if (SceneTimeline.available()) if (host.animation.animation) |anim| if (ui.tabItem("Animation", .{})) |t| {
+        if (host.posing.posing) |p| if (host.animation.animation) |anim| if (anim.hasSource()) if (ui.tabItem("Animation", .{})) |t| {
             defer t.end();
-            self.animation.draw(f.a, s, anim, &self.timeline.lists, e);
+            self.animation.draw(f.a, s, p, anim, &self.clip_lists, e);
         };
     }
     if (camera) |cam| if (ui.tabItem("Camera", .{})) |t| {
