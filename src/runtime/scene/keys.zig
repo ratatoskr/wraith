@@ -10,6 +10,7 @@ const Entity = @import("Table.zig").Entity;
 const Scene = @import("Scene.zig");
 
 const Quat = math.Quat;
+const Mat4 = math.Mat4;
 const Vec3 = math.Vec3;
 const Local = transform.Local;
 const Mode = edits.Mode;
@@ -27,7 +28,7 @@ pub const Interp = enum(u8) {
 pub const same_time = 1e-4;
 
 pub fn Key(comptime V: type) type {
-    return struct { time: f64, value: V, interp: Interp = .smooth };
+    return struct { time: f64 = 0, value: V, interp: Interp = .smooth };
 }
 
 /// One thing's keys, by time.
@@ -40,7 +41,7 @@ pub fn Channel(comptime K: type) type {
         scope: []const u8 = "",
         key: []const u8 = "",
         mode: Mode = K.default_mode,
-        keys: []const One,
+        keys: []const One = &.{},
 
         pub fn is(c: Self, scope: []const u8, key: []const u8) bool {
             return std.mem.eql(u8, c.scope, scope) and std.mem.eql(u8, c.key, key);
@@ -95,7 +96,7 @@ pub fn Keyed(comptime K: type) type {
         pub const Kind = K;
         pub const Chan = Channel(K);
 
-        channels: []const Chan,
+        channels: []const Chan = &.{},
 
         pub fn find(v: *const Self, scope: []const u8, key: []const u8) ?Chan {
             for (v.channels) |c| if (c.is(scope, key)) return c;
@@ -144,17 +145,29 @@ pub fn Keyed(comptime K: type) type {
     };
 }
 
+/// Straight from `a` to `b`. A struct of these goes field by field.
 fn blend(comptime V: type, a: V, b: V, s: f32) V {
     return switch (V) {
         f32 => math.lerp(a, b, s),
+        Vec3 => a.lerp(b, s),
         Local => .{
             .rotation = a.rotation.slerp(b.rotation, s),
             .position = a.position.lerp(b.position, s),
             .scale = a.scale.lerp(b.scale, s),
         },
-        else => @compileError("no blend for " ++ @typeName(V)),
+        View => blk: {
+            const l = blend(Local, .of(a.world), .of(b.world), s);
+            break :blk .{ .world = l.matrix(), .fov = if (a.fov > 0 and b.fov > 0) math.lerp(a.fov, b.fov, s) else a.fov };
+        },
+        else => blk: {
+            var out: V = undefined;
+            inline for (@typeInfo(V).@"struct".field_names) |n| @field(out, n) = blend(@FieldType(V, n), @field(a, n), @field(b, n), s);
+            break :blk out;
+        },
     };
 }
+
+const View = edits.View.Value;
 
 /// Hermite from `a` to `b`, with tangents through the keys either side, scaled to each gap.
 fn smooth(comptime V: type, before: Key(V), a: Key(V), b: Key(V), after: Key(V), s: f32) V {
@@ -165,14 +178,33 @@ fn smooth(comptime V: type, before: Key(V), a: Key(V), b: Key(V), after: Key(V),
     const s2 = s * s;
     const s3 = s2 * s;
     const h = [4]f32{ 2 * s3 - 3 * s2 + 1, s3 - 2 * s2 + s, -2 * s3 + 3 * s2, s3 - s2 };
+    return between(V, before.value, a.value, b.value, after.value, ta, tb, h);
+}
+
+/// `p1` to `p2` eased, `p0` and `p3` the values either side. A struct of these goes field by field.
+fn between(comptime V: type, p0: V, p1: V, p2: V, p3: V, ta: f32, tb: f32, h: [4]f32) V {
     return switch (V) {
-        f32 => hermite(before.value, a.value, b.value, after.value, ta, tb, h),
+        f32 => hermite(p0, p1, p2, p3, ta, tb, h),
+        Vec3 => hermite3(p0, p1, p2, p3, ta, tb, h),
         Local => .{
-            .rotation = smoothTurn(before.value.rotation, a.value.rotation, b.value.rotation, after.value.rotation, ta, tb, h),
-            .position = hermite3(before.value.position, a.value.position, b.value.position, after.value.position, ta, tb, h),
-            .scale = hermite3(before.value.scale, a.value.scale, b.value.scale, after.value.scale, ta, tb, h),
+            .rotation = smoothTurn(p0.rotation, p1.rotation, p2.rotation, p3.rotation, ta, tb, h),
+            .position = hermite3(p0.position, p1.position, p2.position, p3.position, ta, tb, h),
+            .scale = hermite3(p0.scale, p1.scale, p2.scale, p3.scale, ta, tb, h),
         },
-        else => @compileError("no smooth for " ++ @typeName(V)),
+        View => blk: {
+            const l = between(Local, .of(p0.world), .of(p1.world), .of(p2.world), .of(p3.world), ta, tb, h);
+            // 0 is the game's field of view, which can't be eased to
+            const fov = if (p1.fov > 0 and p2.fov > 0)
+                hermite(if (p0.fov > 0) p0.fov else p1.fov, p1.fov, p2.fov, if (p3.fov > 0) p3.fov else p2.fov, ta, tb, h)
+            else
+                p1.fov;
+            break :blk .{ .world = l.matrix(), .fov = fov };
+        },
+        else => blk: {
+            var out: V = undefined;
+            inline for (@typeInfo(V).@"struct".field_names) |n| @field(out, n) = between(@FieldType(V, n), @field(p0, n), @field(p1, n), @field(p2, n), @field(p3, n), ta, tb, h);
+            break :blk out;
+        },
     };
 }
 
@@ -232,6 +264,20 @@ pub fn update(comptime K: type, s: *Scene, t: *Table(Keyed(K)), e: Entity, ctx: 
     }
     if (list.items.len == 0) return s.clear(Keyed(K), t, e);
     s.set(Keyed(K), t, e, .{ .channels = list.items }) catch {};
+}
+
+/// Takes the channel for `key` in `scope` off, keys and all.
+pub fn removeChannel(comptime K: type, s: *Scene, t: *Table(Keyed(K)), e: Entity, scope: []const u8, key: []const u8) void {
+    const Drop = struct {
+        scope: []const u8,
+        key: []const u8,
+        fn f(p: @This(), _: std.mem.Allocator, list: *std.ArrayList(Channel(K))) error{OutOfMemory}!void {
+            for (list.items) |*c| if (c.is(p.scope, p.key)) {
+                c.keys = &.{};
+            };
+        }
+    };
+    update(K, s, t, e, Drop{ .scope = scope, .key = key }, Drop.f);
 }
 
 /// Keys `value` at `time` on `key` in `scope`, replacing one there. A channel takes the mode of its latest key.
@@ -421,6 +467,26 @@ test "keys replace at the same time, stay in order, move, come off, and undo" {
     try testing.expect(get(edits.Transform, &r.scene, &r.bones, kai, a) == null);
     r.scene.undo.undo(&r.scene);
     try testing.expect(get(edits.Transform, &r.scene, &r.bones, kai, a) != null);
+}
+
+test "views ease where they are, their turn and field of view, holding the game's" {
+    const K = Key(View);
+    const turn = Quat.fromAxisAngle(.init(0, 1, 0), 1);
+    const ks = [_]K{
+        .{ .time = 0, .value = .{ .world = .identity, .fov = 1 }, .interp = .linear },
+        .{ .time = 2, .value = .{ .world = Mat4.transform(.init(4, 0, 0), turn, .one), .fov = 0.5 }, .interp = .linear },
+        .{ .time = 4, .value = .{ .world = .identity, .fov = 0 } },
+    };
+    const c: Channel(edits.View) = .{ .keys = &ks };
+    const at2 = c.sample(2).?;
+    try testing.expect(at2.world.getTranslation().approxEql(.init(4, 0, 0), 1e-4));
+    try testing.expectApproxEqAbs(0.5, at2.fov, 1e-5);
+    const mid = c.sample(1).?;
+    try testing.expectApproxEqAbs(2, mid.world.getTranslation().x, 1e-4);
+    try testing.expectApproxEqAbs(0.75, mid.fov, 1e-5);
+    // Toward the game's, it holds its own
+    try testing.expectApproxEqAbs(0.5, c.sample(3).?.fov, 1e-5);
+    try testing.expect(c.sample(3).?.world.rotation().approxEql(turn.slerp(.identity, 0.5), 1e-4));
 }
 
 test "smooth turns pass through their keys" {

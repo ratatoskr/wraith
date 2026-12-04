@@ -105,6 +105,7 @@ test {
     _ = @import("../posing/pose.zig");
     _ = @import("../posing/components.zig");
     _ = @import("../posing/pose_file.zig");
+    _ = @import("../posing/scene_file.zig");
     _ = @import("../posing/ik.zig");
     _ = @import("../posing/Solvers.zig");
     _ = @import("ranked.zig");

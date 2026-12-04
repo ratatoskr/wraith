@@ -41,15 +41,15 @@ pub const Source = struct {
 
 /// A clip placed on a track. Seconds throughout.
 pub const Block = struct {
-    clip: []const u8,
+    clip: []const u8 = "",
     title: []const u8 = "",
     /// The clip's own length
-    clip_length: f64,
-    loops: bool,
+    clip_length: f64 = 0,
+    loops: bool = false,
     /// Where it starts on the clock, never before 0
     start: f64 = 0,
     /// How long it lasts; past the clip's end it loops or holds its last frame
-    duration: f64,
+    duration: f64 = 0,
     /// How far into the clip it starts
     trim: f64 = 0,
 

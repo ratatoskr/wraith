@@ -31,6 +31,8 @@ pub const ShapeEdit = ShapeEdits.One;
 /// Bones' changes from their animation, and shapes' weights, at times on the Studio's clock
 pub const BoneKeys = keys.Keyed(kinds.Transform);
 pub const ShapeKeys = keys.Keyed(kinds.Weight);
+/// IK chains' targets, poles and weights, a channel per chain's tip
+pub const IkKeys = keys.Keyed(own.IkKey);
 pub const Interp = keys.Interp;
 /// Where the player's moved it from where the game has it, unkeyed
 pub const Placements = Scene.Placements;
@@ -45,6 +47,7 @@ edits: Scene.Table(BoneEdits),
 shape_edits: Scene.Table(ShapeEdits),
 bone_keys: Scene.Table(BoneKeys),
 shape_keys: Scene.Table(ShapeKeys),
+ik_keys: Scene.Table(IkKeys),
 /// The Studio's clock, which keys are sampled at. Null is 0
 clock: ?*const fn () f64 = null,
 frozen: Scene.Table(own.Frozen),
@@ -76,6 +79,7 @@ scratch: std.ArrayList(Mat4) = .empty,
 /// This frame's keys, sampled
 keyed: std.ArrayList(BoneEdit) = .empty,
 keyed_shapes: std.ArrayList(ShapeEdit) = .empty,
+keyed_chains: std.ArrayList(own.IkChain) = .empty,
 chain_world: std.ArrayList(Mat4) = .empty,
 chain_names: std.ArrayList([]const u8) = .empty,
 
@@ -107,6 +111,7 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
         .shape_edits = .init(allocator),
         .bone_keys = .init(allocator),
         .shape_keys = .init(allocator),
+        .ik_keys = .init(allocator),
         .frozen = .init(allocator),
         .chains = .init(allocator),
         .posed = .init(allocator),
@@ -120,6 +125,7 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
     self.shape_edits.undoable = true;
     self.bone_keys.undoable = true;
     self.shape_keys.undoable = true;
+    self.ik_keys.undoable = true;
     self.frozen.undoable = true;
     self.chains.undoable = true;
     errdefer self.leave();
@@ -127,6 +133,7 @@ pub fn init(self: *Posing, allocator: std.mem.Allocator, scene: *Scene) error{Ou
     try scene.addEdits(kinds.Weight, "shapes", &self.shape_edits);
     try scene.add(BoneKeys, &self.bone_keys);
     try scene.add(ShapeKeys, &self.shape_keys);
+    try scene.add(IkKeys, &self.ik_keys);
     try scene.add(own.Frozen, &self.frozen);
     try scene.add(own.IkChains, &self.chains);
     try scene.addLive(Mat4, &self.posed, "Posed bones");
@@ -143,6 +150,7 @@ pub fn deinit(self: *Posing) void {
     self.shape_edits.deinit();
     self.bone_keys.deinit();
     self.shape_keys.deinit();
+    self.ik_keys.deinit();
     self.frozen.deinit();
     self.posed.deinit();
     self.weights.deinit();
@@ -163,11 +171,12 @@ pub fn deinit(self: *Posing) void {
     self.scratch.deinit(self.allocator);
     self.keyed.deinit(self.allocator);
     self.keyed_shapes.deinit(self.allocator);
+    self.keyed_chains.deinit(self.allocator);
 }
 
 fn leave(self: *Posing) void {
     const s = self.scene;
-    inline for (.{ "edits", "shape_edits", "bone_keys", "shape_keys", "frozen", "chains", "posed", "weights", "frozen_bones", "frozen_weights", "animated" }) |f| s.drop(&@field(self, f));
+    inline for (.{ "edits", "shape_edits", "bone_keys", "shape_keys", "ik_keys", "frozen", "chains", "posed", "weights", "frozen_bones", "frozen_weights", "animated" }) |f| s.drop(&@field(self, f));
 }
 
 // From the game's threads, through the API
@@ -176,7 +185,7 @@ fn leave(self: *Posing) void {
 pub fn active(self: *Posing) bool {
     if (self.watched()) return true;
     return self.edits.count() > 0 or self.shape_edits.count() > 0 or self.bone_keys.count() > 0 or self.shape_keys.count() > 0 or
-        self.scene.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
+        self.ik_keys.count() > 0 or self.scene.placements.count() > 0 or self.frozen.count() > 0 or self.chains.count() > 0;
 }
 
 /// `matrices` has one per bone of `e`'s skeleton, changed in place to its pose.
@@ -200,7 +209,7 @@ pub fn pose(self: *Posing, e: Entity, matrices: [*]Mat4) void {
     const keyed = self.sampleBones(v, e);
     const edits: []const BoneEdit = if (v.get(BoneEdits, &self.edits, e)) |got| got.value.edits else &.{};
     if (keyed.len > 0 or edits.len > 0) self.applyEdits(bones, world, keyed, edits);
-    if (chains) |got| self.solveChains(bones, world, got.value.chains, toWorld(v, s, e), null);
+    if (chains) |got| self.solveChains(bones, world, self.chainsKeyed(v, e, got.value.chains), toWorld(v, s, e), null);
     self.posed.write(e, world) catch {};
 }
 
@@ -315,6 +324,23 @@ fn sampleBones(self: *Posing, v: Scene.View, e: Entity) []const BoneEdit {
     const got = v.get(BoneKeys, &self.bone_keys, e) orelse return &.{};
     got.value.sample(self.keyTime(), self.allocator, &self.keyed) catch {};
     return self.keyed.items;
+}
+
+/// `e`'s chains as keyed at the clock, but those changed since, into `keyed_chains`. Strings are
+/// `chains`'. Under the lock, with `v` held.
+fn chainsKeyed(self: *Posing, v: Scene.View, e: Entity, chains: []const own.IkChain) []const own.IkChain {
+    const got = v.get(IkKeys, &self.ik_keys, e) orelse return chains;
+    self.keyed_chains.resize(self.allocator, chains.len) catch return chains;
+    const t = self.keyTime();
+    for (chains, self.keyed_chains.items) |c, *out| out.* = chainAt(c, got.value, t);
+    return self.keyed_chains.items;
+}
+
+/// `c` as keyed at `t`, unless it's changed since.
+fn chainAt(c: own.IkChain, k: *const IkKeys, t: f64) own.IkChain {
+    if (c.over_keys) return c;
+    const ch = k.find("", c.tip) orelse return c;
+    return c.withKeyed(ch.sample(t) orelse return c);
 }
 
 fn sampleShapes(self: *Posing, v: Scene.View, e: Entity) []const ShapeEdit {
@@ -723,7 +749,46 @@ pub fn keyTime(self: *const Posing) f64 {
 pub fn hasKeys(self: *Posing, e: Entity) bool {
     const v = self.scene.view();
     defer v.end();
-    return v.get(BoneKeys, &self.bone_keys, e) != null or v.get(ShapeKeys, &self.shape_keys, e) != null;
+    return v.get(BoneKeys, &self.bone_keys, e) != null or v.get(ShapeKeys, &self.shape_keys, e) != null or v.get(IkKeys, &self.ik_keys, e) != null;
+}
+
+/// Whether the chain ending at `tip` has keys, and one at `time`.
+pub fn chainKeyed(self: *Posing, e: Entity, tip: []const u8, time: f64) Keyed {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(IkKeys, &self.ik_keys, e) orelse return .none;
+    const c = got.value.find("", tip) orelse return .none;
+    return if (c.at(time) != null) .here else .elsewhere;
+}
+
+/// Keys the chain ending at `tip` at `time` as it's solved now, then follows its keys again.
+pub fn keyChain(self: *Posing, e: Entity, tip: []const u8, time: f64) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = self.chainFor(e, tip, a) orelse return;
+    keys.set(own.IkKey, self.scene, &self.ik_keys, e, "", tip, time, c.keyed(), .absolute);
+    c.over_keys = false;
+    self.putChain(e, c, false);
+}
+
+/// Every chain changed since it was keyed, keyed at `time`, for auto-keying.
+fn keyChangedChains(self: *Posing, e: Entity, time: f64, all: bool) void {
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tips: std.ArrayList([]const u8) = .empty;
+    {
+        const v = self.scene.view();
+        defer v.end();
+        const got = v.get(own.IkChains, &self.chains, e) orelse return;
+        const k = if (v.get(IkKeys, &self.ik_keys, e)) |kk| kk.value else null;
+        for (got.value.chains) |c| {
+            const keyed = if (k) |kk| kk.find("", c.tip) != null else false;
+            if (c.over_keys or (all and keyed)) addName(a, &tips, c.tip);
+        }
+    }
+    for (tips.items) |tip| self.keyChain(e, tip, time);
 }
 
 pub const Keyed = enum { none, elsewhere, here };
@@ -767,8 +832,17 @@ pub fn keyEdits(self: *Posing, time: f64) void {
         defer v.end();
         v.with(BoneEdits, &self.edits, a, &each) catch return;
         v.with(ShapeEdits, &self.shape_edits, a, &each) catch return;
+        var chained: std.ArrayList(Entity) = .empty;
+        v.with(own.IkChains, &self.chains, a, &chained) catch return;
+        for (chained.items) |e| {
+            const known = for (each.items) |o| {
+                if (std.meta.eql(o, e)) break true;
+            } else false;
+            if (!known) each.append(a, e) catch return;
+        }
     }
     for (each.items) |e| {
+        self.keyChangedChains(e, time, false);
         var bones: std.ArrayList([]const u8) = .empty;
         var shape_names: std.ArrayList([2][]const u8) = .empty;
         {
@@ -813,6 +887,7 @@ pub fn keyPose(self: *Posing, e: Entity, time: f64) void {
     }
     for (bones.items) |b| self.keyBone(e, b, time);
     for (shape_names.items) |p| self.keyShape(e, p[0], p[1], time, 0);
+    self.keyChangedChains(e, time, true);
 }
 
 fn addName(a: std.mem.Allocator, list: *std.ArrayList([]const u8), name: []const u8) void {
@@ -825,6 +900,10 @@ fn addPair(a: std.mem.Allocator, list: *std.ArrayList([2][]const u8), scope: []c
     list.append(a, .{ a.dupe(u8, scope) catch return, a.dupe(u8, key) catch return }) catch {};
 }
 
+pub fn removeChainKey(self: *Posing, e: Entity, tip: []const u8, time: f64) void {
+    keys.remove(own.IkKey, self.scene, &self.ik_keys, e, "", tip, time);
+}
+
 pub fn removeBoneKey(self: *Posing, e: Entity, bone: []const u8, time: f64) void {
     keys.remove(kinds.Transform, self.scene, &self.bone_keys, e, "", bone, time);
 }
@@ -833,28 +912,33 @@ pub fn removeBoneKey(self: *Posing, e: Entity, bone: []const u8, time: f64) void
 pub fn removeKeysAt(self: *Posing, e: Entity, time: f64) void {
     keys.remove(kinds.Transform, self.scene, &self.bone_keys, e, "", null, time);
     keys.remove(kinds.Weight, self.scene, &self.shape_keys, e, "", null, time);
+    keys.remove(own.IkKey, self.scene, &self.ik_keys, e, "", null, time);
 }
 
 /// Every key at `from` moved to `to`.
 pub fn moveKeys(self: *Posing, e: Entity, from: f64, to: f64) void {
     keys.move(kinds.Transform, self.scene, &self.bone_keys, e, from, to);
     keys.move(kinds.Weight, self.scene, &self.shape_keys, e, from, to);
+    keys.move(own.IkKey, self.scene, &self.ik_keys, e, from, to);
 }
 
 pub fn setKeyInterp(self: *Posing, e: Entity, time: f64, interp: Interp) void {
     keys.setInterp(kinds.Transform, self.scene, &self.bone_keys, e, time, interp);
     keys.setInterp(kinds.Weight, self.scene, &self.shape_keys, e, time, interp);
+    keys.setInterp(own.IkKey, self.scene, &self.ik_keys, e, time, interp);
 }
 
 pub fn clearKeys(self: *Posing, e: Entity) void {
     self.scene.clear(BoneKeys, &self.bone_keys, e);
     self.scene.clear(ShapeKeys, &self.shape_keys, e);
+    self.scene.clear(IkKeys, &self.ik_keys, e);
 }
 
 /// The times `e` has keys at, sorted, into `out`.
 pub fn keyTimes(self: *Posing, e: Entity, a: std.mem.Allocator, out: *std.ArrayList(f64)) void {
     keys.times(kinds.Transform, self.scene, &self.bone_keys, e, a, out) catch {};
     keys.times(kinds.Weight, self.scene, &self.shape_keys, e, a, out) catch {};
+    keys.times(own.IkKey, self.scene, &self.ik_keys, e, a, out) catch {};
 }
 
 /// Every character with keys, into `out`.
@@ -864,6 +948,7 @@ pub fn keyedCharacters(self: *Posing, a: std.mem.Allocator, out: *std.ArrayList(
     v.with(BoneKeys, &self.bone_keys, a, out) catch {};
     var shaped: std.ArrayList(Entity) = .empty;
     v.with(ShapeKeys, &self.shape_keys, a, &shaped) catch {};
+    v.with(IkKeys, &self.ik_keys, a, &shaped) catch {};
     for (shaped.items) |e| {
         const known = for (out.items) |o| {
             if (std.meta.eql(o, e)) break true;
@@ -887,18 +972,29 @@ pub fn hasChains(self: *Posing, e: Entity) bool {
 
 // IK chains, render thread. The caller snapshots once the action's done.
 
-/// Puts `chain` on `e`, in place of the one with its tip.
+/// Puts `chain` on `e`, in place of the one with its tip. A changed target, pole or weight is kept
+/// over its keys till it's keyed.
 pub fn setChain(self: *Posing, e: Entity, chain: own.IkChain) void {
+    self.putChain(e, chain, true);
+}
+
+fn putChain(self: *Posing, e: Entity, given: own.IkChain, track: bool) void {
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var next: std.ArrayList(own.IkChain) = .empty;
     var replaced = false;
+    var chain = given;
     {
         const v = self.scene.view();
         defer v.end();
+        const k = if (v.get(IkKeys, &self.ik_keys, e)) |got| got.value else null;
         if (v.get(own.IkChains, &self.chains, e)) |got| for (got.value.chains) |c| {
             if (std.mem.eql(u8, c.tip, chain.tip)) {
+                if (track) {
+                    const was = if (k) |kk| chainAt(c, kk, self.keyTime()) else c;
+                    chain.over_keys = c.over_keys or !std.meta.eql(was.keyed(), chain.keyed()) or (was.pole == null) != (chain.pole == null);
+                }
                 next.append(a, chain) catch return;
                 replaced = true;
             } else next.append(a, keptChain(a, c) catch return) catch return;
@@ -913,7 +1009,20 @@ pub fn chainFor(self: *Posing, e: Entity, tip: []const u8, a: std.mem.Allocator)
     const v = self.scene.view();
     defer v.end();
     const got = v.get(own.IkChains, &self.chains, e) orelse return null;
-    return keptChain(a, (got.value.find(tip) orelse return null).*) catch null;
+    const c = (got.value.find(tip) orelse return null).*;
+    const keyed = if (v.get(IkKeys, &self.ik_keys, e)) |k| chainAt(c, k.value, self.keyTime()) else c;
+    return keptChain(a, keyed) catch null;
+}
+
+/// `e`'s chains as they're solved now, keys and all, strings in `a`.
+pub fn chainsNow(self: *Posing, e: Entity, a: std.mem.Allocator) []const own.IkChain {
+    const v = self.scene.view();
+    defer v.end();
+    const got = v.get(own.IkChains, &self.chains, e) orelse return &.{};
+    const k = if (v.get(IkKeys, &self.ik_keys, e)) |kk| kk.value else null;
+    const out = a.alloc(own.IkChain, got.value.chains.len) catch return &.{};
+    for (got.value.chains, out) |c, *o| o.* = keptChain(a, if (k) |kk| chainAt(c, kk, self.keyTime()) else c) catch return &.{};
+    return out;
 }
 
 /// Takes off the chain ending at `tip`.
@@ -929,6 +1038,7 @@ pub fn removeChain(self: *Posing, e: Entity, tip: []const u8) void {
         for (got.value.chains) |c| if (!std.mem.eql(u8, c.tip, tip)) next.append(a, keptChain(a, c) catch return) catch return;
     }
     self.putChains(e, next.items);
+    keys.removeChannel(own.IkKey, self.scene, &self.ik_keys, e, "", tip);
 }
 
 fn putChains(self: *Posing, e: Entity, chains: []const own.IkChain) void {
@@ -974,7 +1084,7 @@ fn bakeIn(self: *Posing, e: Entity, tip: []const u8) error{OutOfMemory}!bool {
             self.lock.lock();
             defer self.lock.unlock();
             self.applyEdits(bones, world.items, self.sampleBones(v, e), edits);
-            self.solveChains(bones, world.items, chains.chains, toWorld(v, s, e), .{ .tip = tip, .out = &changes, .a = a });
+            self.solveChains(bones, world.items, self.chainsKeyed(v, e, chains.chains), toWorld(v, s, e), .{ .tip = tip, .out = &changes, .a = a });
         }
         // IK's change on top of an edit is the two multiplied, in the same mode
         for (edits) |ed| {
@@ -1000,7 +1110,10 @@ fn bakeIn(self: *Posing, e: Entity, tip: []const u8) error{OutOfMemory}!bool {
         };
     }
     self.putEdits(e, next.items);
-    if (!keep) self.putChains(e, rest.items);
+    if (!keep) {
+        self.putChains(e, rest.items);
+        keys.removeChannel(own.IkKey, self.scene, &self.ik_keys, e, "", tip);
+    }
     return true;
 }
 
@@ -1310,6 +1423,63 @@ test "an IK chain reaches its target after the edits, carrying what hangs off it
     try testing.expect(frame[2].getTranslation().approxEql(.init(1.99, 0.1, 0), 1e-5));
     p.removeChain(kai, "hand");
     try testing.expect(!p.hasChains(kai));
+}
+
+test "a keyed chain reaches for its target at the clock, a change holds till it's keyed, and its keys go with it" {
+    var r: Rig = .{};
+    try r.init();
+    defer r.deinit();
+    const kai: Entity = .{ .owner = 1, .kind = .character, .id = 7 };
+    try r.character(kai, &limb);
+    const p = &r.posing;
+    p.clock = testClock;
+    defer test_time = 0;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const from: math.Vec3 = .init(1, 1, 0.5);
+    const to: math.Vec3 = .init(1, 1, -0.5);
+    p.setChain(kai, handChain(from));
+    p.keyChain(kai, "hand", 0);
+    try testing.expect(!p.chainFor(kai, "hand", arena.allocator()).?.over_keys);
+    test_time = 2;
+    var moved = handChain(to);
+    p.setChain(kai, moved);
+    try testing.expect(p.chainFor(kai, "hand", arena.allocator()).?.over_keys);
+    p.keyChain(kai, "hand", 2);
+    try testing.expectEqual(.here, p.chainKeyed(kai, "hand", 2));
+
+    // Between its keys, its target's between them, and the hand's on it
+    test_time = 1;
+    var frame = limbFrame();
+    p.pose(kai, &frame);
+    const mid = from.lerp(to, 0.5);
+    try testing.expect(frame[2].getTranslation().approxEql(mid, 1e-3));
+
+    // Changed, it's solved as changed whatever the clock, till it's keyed
+    moved.target.position = .init(1.2, 0.8, 0);
+    p.setChain(kai, moved);
+    test_time = 0;
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(moved.target.position, 1e-3));
+
+    // Weight keyed to nothing leaves it to its animation
+    p.keyChain(kai, "hand", 0);
+    var off = handChain(from);
+    off.weight = 0;
+    p.setChain(kai, off);
+    p.keyChain(kai, "hand", 4);
+    test_time = 4;
+    frame = limbFrame();
+    p.pose(kai, &frame);
+    try testing.expect(frame[2].getTranslation().approxEql(.init(1.99, 0.1, 0), 1e-5));
+
+    var times: std.ArrayList(f64) = .empty;
+    defer times.deinit(testing.allocator);
+    p.keyTimes(kai, testing.allocator, &times);
+    try testing.expectEqualSlices(f64, &.{ 0, 2, 4 }, times.items);
+    p.removeChain(kai, "hand");
+    try testing.expect(!p.hasKeys(kai));
 }
 
 test "a world target stays put as the character moves, and an unknown solver does nothing" {

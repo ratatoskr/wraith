@@ -26,8 +26,8 @@ pub const Saved = struct {
     table: []const u8,
     scope: []const u8 = "",
     key: []const u8 = "",
-    mode: Mode,
-    value: SavedValue,
+    mode: Mode = .relative,
+    value: SavedValue = .{ .weight = 0 },
 };
 
 /// A transform, like a bone's or a character's. Relative goes on first, in its own axes.

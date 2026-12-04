@@ -24,6 +24,7 @@ const host_keys = @import("../host/keybinds.zig");
 const rig = @import("rig.zig");
 const frame = @import("../host/frame.zig");
 const scene_area = @import("../host/scene_area.zig");
+const animation_area = @import("../host/animation_area.zig");
 const SceneStore = @import("../scene/Scene.zig");
 
 const W = api.wraith;
@@ -204,6 +205,8 @@ presses: std.EnumArray(Press, PressKey) = .init(.{
 on_flag: Atomic(bool) = .init(false),
 /// Where the editor put each camera, in the scene so it can be undone. Null without a scene.
 placements: ?SceneStore.Table(Views) = null,
+/// Each camera's keys, which it follows as the Studio's clock moves. Null without a scene.
+shot_keys: ?SceneStore.Table(ShotKeys) = null,
 in_scene: ?*SceneStore = null,
 /// Everything it added to the registry, to take out again.
 added: [40]*Registry.Setting = undefined,
@@ -230,12 +233,21 @@ last_ns: u64 = 0,
 /// Pressed keys wait for the frame, so everything changes on the render thread.
 want_toggle: Atomic(bool) = .init(false),
 /// The placement it last followed, so it only moves when that changes, like on undo.
-followed: ?struct { e: SceneStore.Entity, generation: u64 } = null,
+followed: ?Seen = null,
+/// Where on the clock it last went to its keys, so it only goes again once the clock or keys move.
+keyed: ?struct { e: SceneStore.Entity, time: f64, generation: u64 } = null,
+/// Its placement before the editor's last change, so auto-key keys only after one.
+auto_seen: ?Seen = null,
 
 /// A camera as the editor placed it, and its field of view in radians, 0 for the game's.
 pub const Placement = SceneStore.edit_kinds.View.Value;
 /// Each camera's, as the scene's edits, in place of the game's.
 pub const Views = SceneStore.edit_kinds.Edits(SceneStore.edit_kinds.View);
+/// Each camera's placements at times on the Studio's clock.
+const Seen = struct { e: SceneStore.Entity, generation: u64 };
+pub const ShotKeys = SceneStore.keys.Keyed(SceneStore.edit_kinds.View);
+const shot = SceneStore.keys;
+const View = SceneStore.edit_kinds.View;
 
 /// Keep it where it is, since its keys point at it.
 pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Keybinds) !void {
@@ -244,10 +256,15 @@ pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Ke
     if (scene_area.scene) |s| {
         self.placements = .init(core.heap.main);
         self.placements.?.undoable = true;
-        try s.addEdits(SceneStore.edit_kinds.View, "camera", &self.placements.?);
+        self.shot_keys = .init(core.heap.main);
+        self.shot_keys.?.undoable = true;
         self.in_scene = s;
     }
     errdefer self.leaveScene();
+    if (self.in_scene) |s| {
+        try s.addEdits(View, "camera", &self.placements.?);
+        try s.add(ShotKeys, &self.shot_keys.?);
+    }
     self.speed = try self.number("speed", "Speed", "In metres a second. Faster and Slower change it while they're held, and so does the mouse wheel.", 3, 0.1, 100);
     self.smoothing = try self.number("smoothing", "Smoothing", "Seconds it takes to catch up with the controls. 0 is instant.", 0.3, 0, 2);
     self.hide_from_game = try self.add("hide_from_game", "What the game stops seeing while it's on", "Only its controls leaves the rest of the keyboard and mouse to the game: the keys bound here, the button you look with and the wheel. Everything takes them all, for games that read input in ways that get past that.", .{ .choice = .{ .default = hide_options[0], .options = &hide_options } });
@@ -299,10 +316,15 @@ pub fn deinit(self: *Camera) void {
 
 fn leaveScene(self: *Camera) void {
     // Not if the scene's gone first
-    if (self.in_scene) |s| if (scene_area.scene == s) s.drop(&self.placements.?);
+    if (self.in_scene) |s| if (scene_area.scene == s) {
+        s.drop(&self.placements.?);
+        s.drop(&self.shot_keys.?);
+    };
     self.in_scene = null;
     if (self.placements) |*t| t.deinit();
     self.placements = null;
+    if (self.shot_keys) |*t| t.deinit();
+    self.shot_keys = null;
 }
 
 /// Where the camera on screen is now, as the editor places it.
@@ -347,7 +369,104 @@ pub fn keepPlacement(self: *Camera) void {
     s.setQuiet(Views, table, e, .{ .edits = &one }) catch return;
     const v = s.view();
     defer v.end();
-    if (v.get(Views, table, e)) |after| self.followed = .{ .e = e, .generation = after.generation };
+    if (v.get(Views, table, e)) |after| {
+        self.followed = .{ .e = e, .generation = after.generation };
+        self.auto_seen = self.followed;
+    }
+}
+
+// Keys, render thread. The caller snapshots once the action's done.
+
+/// Where the Studio's clock is.
+pub fn keyTime() f64 {
+    const a = animation_area.animation orelse return 0;
+    return a.time();
+}
+
+/// Goes where the camera on screen's keys have it, once the clock or its keys move, so it can be
+/// flown in between.
+fn followKeys(self: *Camera) void {
+    const s = self.in_scene orelse return;
+    const e = frame.viewedEntity() orelse return;
+    const t = keyTime();
+    const at: struct { View.Value, u64 } = blk: {
+        const v = s.view();
+        defer v.end();
+        const got = v.get(ShotKeys, &self.shot_keys.?, e) orelse {
+            self.keyed = null;
+            return;
+        };
+        const c = got.value.find("", "") orelse return;
+        break :blk .{ c.sample(t) orelse return, got.generation };
+    };
+    if (self.keyed) |k| if (std.meta.eql(k.e, e) and k.time == t and k.generation == at[1]) return;
+    self.keyed = .{ .e = e, .time = t, .generation = at[1] };
+    self.place(at[0]);
+}
+
+/// Keys the camera on screen at `time` where it is now.
+pub fn keyCamera(self: *Camera, time: f64) void {
+    const s = self.in_scene orelse return;
+    const e = frame.viewedEntity() orelse return;
+    const now = self.placementNow() orelse return;
+    shot.set(View, s, &self.shot_keys.?, e, "", "", time, now, .absolute);
+    // It's there already, so the new key needn't move it
+    const v = s.view();
+    defer v.end();
+    if (v.get(ShotKeys, &self.shot_keys.?, e)) |got| self.keyed = .{ .e = e, .time = time, .generation = got.generation };
+}
+
+/// Keys the camera at `time` if it was placed since last asked, for auto-keying.
+pub fn autoKey(self: *Camera, time: f64) void {
+    const s = self.in_scene orelse return;
+    const e = frame.viewedEntity() orelse return;
+    const seen: u64 = blk: {
+        const v = s.view();
+        defer v.end();
+        break :blk (v.get(Views, &self.placements.?, e) orelse return).generation;
+    };
+    const was = self.auto_seen orelse return;
+    if (!std.meta.eql(was.e, e) or was.generation == seen) return;
+    self.auto_seen = .{ .e = e, .generation = seen };
+    self.keyCamera(time);
+}
+
+/// The camera on screen, if keys can go on it.
+pub fn keyable(self: *const Camera) ?SceneStore.Entity {
+    if (self.in_scene == null) return null;
+    return frame.viewedEntity();
+}
+
+pub fn hasKeys(self: *Camera, e: SceneStore.Entity) bool {
+    const s = self.in_scene orelse return false;
+    const v = s.view();
+    defer v.end();
+    return v.get(ShotKeys, &self.shot_keys.?, e) != null;
+}
+
+pub fn keyTimes(self: *Camera, e: SceneStore.Entity, a: std.mem.Allocator, out: *std.ArrayList(f64)) void {
+    const s = self.in_scene orelse return;
+    shot.times(View, s, &self.shot_keys.?, e, a, out) catch {};
+}
+
+pub fn removeKeysAt(self: *Camera, e: SceneStore.Entity, time: f64) void {
+    const s = self.in_scene orelse return;
+    shot.remove(View, s, &self.shot_keys.?, e, "", null, time);
+}
+
+pub fn moveKeys(self: *Camera, e: SceneStore.Entity, from: f64, to: f64) void {
+    const s = self.in_scene orelse return;
+    shot.move(View, s, &self.shot_keys.?, e, from, to);
+}
+
+pub fn setKeyInterp(self: *Camera, e: SceneStore.Entity, time: f64, interp: shot.Interp) void {
+    const s = self.in_scene orelse return;
+    shot.setInterp(View, s, &self.shot_keys.?, e, time, interp);
+}
+
+pub fn clearKeys(self: *Camera, e: SceneStore.Entity) void {
+    const s = self.in_scene orelse return;
+    s.clear(ShotKeys, &self.shot_keys.?, e);
 }
 
 /// Straight to `p`, turning on.
@@ -660,6 +779,7 @@ fn isDown(self: *const Camera, h: Hold) bool {
 pub fn tick(self: *Camera) void {
     if (self.want_toggle.swap(false, .acq_rel)) self.flip();
     self.followPlacement();
+    self.followKeys();
     self.shared.acquire();
     const focus_at = self.shared.focus_at;
     self.shared.focus_at = null;

@@ -24,6 +24,7 @@ const GameSpeed = @import("../GameSpeed.zig");
 const Screenshot = @import("../../Screenshot.zig");
 const Selection = @import("Selection.zig");
 const pose_file = @import("../../posing/pose_file.zig");
+const scene_file = @import("../../posing/scene_file.zig");
 const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
 const Registry = @import("../../settings/Registry.zig");
@@ -107,6 +108,7 @@ pub fn deinit(self: *SceneWindow) void {
 fn autoKey(ctx: *anyopaque, _: *Scene) void {
     const self: *SceneWindow = @ptrCast(@alignCast(ctx));
     if (!SceneTimeline.enabled.load(.monotonic) or !self.timeline.auto_key) return;
+    if (self.camera) |c| c.autoKey(FreeCamera.keyTime());
     const p = host.posing.posing orelse return;
     p.keyEdits(p.keyTime());
 }
@@ -245,6 +247,8 @@ pub fn draw(self: *SceneWindow) void {
     }
     if (self.rows.second("timeline")) |child| {
         defer child.end();
+        self.timeline.camera = self.camera;
+        self.timeline.toasts = self.posing.toasts;
         self.timeline.draw(f.a, s, self.timelineCast(&f));
         if (self.timeline.clicked) |e| self.selection.click(e, null, ui.mods().ctrl);
     }
@@ -347,6 +351,12 @@ fn updatePosing(self: *SceneWindow, s: *Scene) void {
     if (pose_file.take()) |loaded| {
         defer loaded.destroy();
         self.posing.putLoaded(loaded);
+    }
+    if (scene_file.take()) |loaded| {
+        defer loaded.destroy();
+        self.timeline.camera = self.camera;
+        self.timeline.toasts = self.posing.toasts;
+        self.timeline.putLoaded(loaded);
     }
     if (self.posing.focus_wanted) |pick| {
         self.posing.focus_wanted = null;

@@ -102,7 +102,11 @@ fn twoBone(req: *const Request, chain: []Mat4) void {
     const axis = req.target.sub(a).normalize();
     const mid = pos(chain, 1).sub(a);
     const toward = pole.sub(a);
-    turnToward(chain, 0, mid.sub(axis.scale(mid.dot(axis))), toward.sub(axis.scale(toward.dot(axis))));
+    const from = mid.sub(axis.scale(mid.dot(axis)));
+    const to = toward.sub(axis.scale(toward.dot(axis)));
+    if (from.lengthSq() < tiny or to.lengthSq() < tiny) return;
+    // Round that line itself, as the short way between them is any way when they're opposite
+    turnAt(chain, 0, .fromAxisAngle(axis, std.math.atan2(axis.dot(from.cross(to)), from.dot(to))));
 }
 
 /// From the bone above the tip back to the root, each turned to put the tip on the line to the target.
@@ -218,10 +222,12 @@ fn lengthsKept(before: []const Mat4, after: []const Mat4) !void {
 }
 
 test "two bone reaches the target, keeps its lengths, and bends toward the pole" {
-    for ([_]Vec3{ .init(0, 1, 0), .init(0, -1, 0), .init(0, 0, 1) }) |pole| {
+    // A target in the pole's plane, where the limb has to swing right round to it
+    for ([_][2]Vec3{ .{ .init(1, 1, 0.5), .init(0, 1, 0) }, .{ .init(1, 1, 0.5), .init(0, -1, 0) }, .{ .init(1, 1, 0.5), .init(0, 0, 1) }, .{ .init(1, 1, 0), .init(0, 1, 0) } }) |tp| {
+        const pole = tp[1];
         const before = arm();
         var chain = before;
-        const req: Request = .{ .target = .init(1, 1, 0.5), .pole = pole };
+        const req: Request = .{ .target = tp[0], .pole = pole };
         twoBone(&req, &chain);
         try testing.expect(pos(&chain, 2).approxEql(req.target, 1e-3));
         try lengthsKept(&before, &chain);

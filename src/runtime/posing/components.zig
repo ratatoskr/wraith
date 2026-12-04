@@ -3,6 +3,7 @@
 const std = @import("std");
 const math = @import("tuft_math");
 const transform = @import("../scene/transform.zig");
+const edits = @import("../scene/edits.zig");
 
 pub const Local = transform.Local;
 
@@ -10,7 +11,7 @@ pub const Space = enum(u8) { character, world };
 
 /// Bones turned so the tip reaches a target, solved each frame after the edits. One per tip.
 pub const IkChain = struct {
-    tip: []const u8,
+    tip: []const u8 = "",
     /// The tip and those above it
     bones: u32 = 2,
     solver: []const u8 = "wraith.ccd",
@@ -28,10 +29,26 @@ pub const IkChain = struct {
     tolerance: f32 = 1e-3,
     /// The solver's own settings
     options: []const u8 = "",
+    /// Its target, pole or weight changed since it was last keyed, so it's solved as it is, not as keyed
+    over_keys: bool = false,
 
     /// Solved each frame.
     pub fn live(c: *const IkChain) bool {
         return c.enabled and !c.auto_bake and c.weight > 0;
+    }
+
+    /// What keys hold of it.
+    pub fn keyed(c: *const IkChain) IkKey.Value {
+        return .{ .target = c.target, .pole = c.pole orelse .zero, .weight = c.weight };
+    }
+
+    /// As keyed at a time. A pole's only taken where it has one.
+    pub fn withKeyed(c: IkChain, k: IkKey.Value) IkChain {
+        var out = c;
+        out.target = k.target;
+        if (c.pole != null) out.pole = k.pole;
+        out.weight = std.math.clamp(k.weight, 0, 1);
+        return out;
     }
 
     fn copy(c: IkChain, a: std.mem.Allocator) error{OutOfMemory}!IkChain {
@@ -100,6 +117,13 @@ pub const IkChains = struct {
     pub fn summary(v: *const IkChains, buf: []u8) []const u8 {
         return std.fmt.bufPrint(buf, "{d} IK chains", .{v.chains.len}) catch buf;
     }
+};
+
+/// A chain's target, pole and weight, keyed on a channel named by its tip.
+pub const IkKey = struct {
+    pub const Value = struct { target: Local = .{}, pole: math.Vec3 = .zero, weight: f32 = 1 };
+    pub const default_mode: edits.Mode = .absolute;
+    pub const noun = "IK chains";
 };
 
 /// Held where it was, edits and all, whatever the game animates.

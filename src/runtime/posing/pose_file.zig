@@ -256,7 +256,7 @@ pub fn load(e: Entity, as: LoadAs, toasts: *Toasts) bool {
 
 fn runLoad(e: Entity, as: LoadAs, toasts: *Toasts) void {
     defer busy.store(false, .release);
-    const path = ask(.open, "Load pose", "") orelse return;
+    const path = ask(.open, "Load pose", "", "Wraith pose", extension) orelse return;
     defer gpa.free(path);
     const io = @import("../host/wraith.zig").ioOf() orelse return;
     const l = gpa.create(Loaded) catch return;
@@ -280,16 +280,16 @@ fn runLoad(e: Entity, as: LoadAs, toasts: *Toasts) void {
     _ = toasts.push(.{ .kind = .@"error", .title = "Pose", .text = problem });
 }
 
-/// The player's pick, or null if they didn't. Remembers its folder for next time.
-fn ask(mode: @FieldType(tuft_window.FileDialog, "mode"), title: []const u8, file_name: []const u8) ?[]u8 {
+/// The player's pick, or null if they didn't. Remembers its folder for next time, shared with scene files.
+pub fn ask(mode: @FieldType(tuft_window.FileDialog, "mode"), title: []const u8, file_name: []const u8, kind: []const u8, ext: []const u8) ?[]u8 {
     const picked = tuft_window.pickFile(gpa, .{
         .mode = mode,
         .over = @import("../host/ui.zig").dialogOver(),
         .title = title,
         .folder = last_folder,
         .file_name = file_name,
-        .kind = "Wraith pose",
-        .extension = extension,
+        .kind = kind,
+        .extension = ext,
     }) catch |err| {
         log.warn("Couldn't show the dialog: {t}", .{err});
         return null;
@@ -331,18 +331,23 @@ fn free(job: *Job) void {
 
 /// The actor's name with what paths can't have taken out, and the extension.
 fn fileName(a: std.mem.Allocator, actor: []const u8) ![]u8 {
+    return safeName(a, actor, "pose", extension);
+}
+
+/// `name` with what paths can't have taken out, or `fallback`, and `ext`.
+pub fn safeName(a: std.mem.Allocator, name: []const u8, fallback: []const u8, ext: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
-    for (actor) |c| if (std.mem.indexOfScalar(u8, "<>:\"/\\|?*", c) == null and c >= ' ') try out.append(a, c);
-    if (out.items.len == 0) try out.appendSlice(a, "pose");
-    try out.appendSlice(a, extension);
+    for (name) |c| if (std.mem.indexOfScalar(u8, "<>:\"/\\|?*", c) == null and c >= ' ') try out.append(a, c);
+    if (out.items.len == 0) try out.appendSlice(a, fallback);
+    try out.appendSlice(a, ext);
     return out.toOwnedSlice(a);
 }
 
 fn run(job: *Job) void {
     defer busy.store(false, .release);
     defer free(job);
-    const path = ask(.save, "Save pose", job.name) orelse return;
+    const path = ask(.save, "Save pose", job.name, "Wraith pose", extension) orelse return;
     defer gpa.free(path);
     const io = @import("../host/wraith.zig").ioOf() orelse return;
     Files.write(io, path, job.text) catch |err| {

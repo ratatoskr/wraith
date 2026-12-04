@@ -419,18 +419,29 @@ fn drawEdit(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, p: *Posing, e: 
 /// Keys the picked bones at the clock, lit when the active one has a key there. Right-click takes theirs off.
 fn drawKeyButton(s: *Scene, p: *Posing, sel: *const Selection, e: Entity, name: []const u8, several: bool) void {
     const t = p.keyTime();
-    const state = p.boneKeyed(e, name, t);
+    // At a chain's tip, its boxes are the target's, so that's what's keyed
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
+    const chain = p.chainFor(e, name, arena.allocator());
+    const on_chain = if (chain) |c| c.enabled else false;
+    const state = if (on_chain) p.chainKeyed(e, name, t) else p.boneKeyed(e, name, t);
     const icon = if (state == .none) icons.diamond_plus else icons.diamond;
     if (buttons.toolButton(ui.format("{s}##bone_key", .{icon}), state == .here, "Key {s} at {d:.2} s, as posed now.{s}", .{
         if (several) "the bones picked" else "it",
         t,
         if (state == .here) " Right-click to take the key off" else "",
     })) {
-        for (sel.picks.items) |*pk| if (pk.bone()) |b| p.keyBone(pk.entity, b, t);
+        for (sel.picks.items) |*pk| if (pk.bone()) |b| {
+            const tip = if (p.chainFor(pk.entity, b, arena.allocator())) |c| c.enabled else false;
+            if (tip) p.keyChain(pk.entity, b, t) else p.keyBone(pk.entity, b, t);
+        };
         s.undo.snapshot(s);
     }
     if (ui.isItemClicked(.right) and state == .here) {
-        for (sel.picks.items) |*pk| if (pk.bone()) |b| p.removeBoneKey(pk.entity, b, t);
+        for (sel.picks.items) |*pk| if (pk.bone()) |b| {
+            p.removeBoneKey(pk.entity, b, t);
+            p.removeChainKey(pk.entity, b, t);
+        };
         s.undo.snapshot(s);
     }
 }

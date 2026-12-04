@@ -191,8 +191,11 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
     }
     for (self.entities.items) |e| {
         if (!sel.touches(e)) continue;
-        const chains = v.get(posing_parts.IkChains, &p.chains, e) orelse continue;
-        drawTargets(s, v, p, e, chains.value.chains, view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
+        if (v.get(posing_parts.IkChains, &p.chains, e) == null) continue;
+        // Where they're solved to now, keys and all
+        var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+        defer arena.deinit();
+        drawTargets(s, v, p, e, p.chainsNow(e, arena.allocator()), view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
     }
     const b = best orelse return null;
     const bones = (v.get(C.Skeleton, &s.skeleton, b.entity) orelse return null).value.bones;
