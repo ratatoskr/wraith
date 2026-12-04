@@ -43,6 +43,8 @@ timeline: SceneTimeline = .{},
 animation: SceneAnimation = .{},
 /// Entities and bones, the last active
 selection: Selection = .{},
+/// Picked over the game, to show in the outliner, inspector and bone tree
+reveal: ?Reveal = null,
 filter: [64]u8 = @splat(0),
 /// Each frame's lists, kept between frames so it doesn't allocate each time.
 arena: std.heap.ArenaAllocator = .init(core.heap.main),
@@ -103,6 +105,14 @@ fn keep(self: *const SceneWindow) usize {
 }
 
 /// One frame's look at the scene.
+/// A pick to bring into view, over a few frames, as a tab takes a frame to switch.
+const Reveal = struct {
+    pick: Selection.Pick,
+    frames: u8 = 3,
+    outliner: bool = false,
+    tab: bool = false,
+};
+
 const Frame = struct {
     a: std.mem.Allocator,
     scene: *Scene,
@@ -113,6 +123,13 @@ const Frame = struct {
     children: std.AutoHashMapUnmanaged(Entity, std.ArrayList(Entity)) = .empty,
     /// Each plugin's entities without a parent, and the plugins in the order they're shown
     roots: std.AutoArrayHashMapUnmanaged(usize, std.ArrayList(Entity)) = .empty,
+    /// What's being revealed, then what it's under, up to the top
+    reveal_chain: []const Entity = &.{},
+
+    fn revealing(f: *const Frame, e: Entity) bool {
+        for (f.reveal_chain) |r| if (std.meta.eql(r, e)) return true;
+        return false;
+    }
 
     fn gather(f: *Frame) error{OutOfMemory}!void {
         const s = f.scene;
@@ -192,13 +209,18 @@ pub fn draw(self: *SceneWindow) void {
     self.drawCameraTools();
     drawToolbarParts();
     self.updatePosing(s);
-    if (self.view.update(s, &self.selection)) |clicked| self.selection.clickPart(clicked.entity, clicked.bone, clicked.part, ui.mods().ctrl);
+    if (self.view.update(s, &self.selection)) |clicked| {
+        self.selection.clickPart(clicked.entity, clicked.bone, clicked.part, ui.mods().ctrl);
+        self.reveal = .{ .pick = .of(clicked.entity, clicked.bone) };
+    }
     var f: Frame = .{ .a = self.arena.allocator(), .scene = s, .view = s.view() };
     defer f.view.end();
     f.gather() catch {
         ui.textDisabled("Out of memory.", .{});
         return;
     };
+    self.startReveal(&f);
+    defer self.endReveal();
     if (!self.timeline.open) return self.drawPanes(&f);
     if (self.rows.first("panes")) |child| {
         defer child.end();
@@ -224,6 +246,27 @@ fn drawPanes(self: *SceneWindow, f: *Frame) void {
 }
 
 /// The characters picked, then any others playing a clip.
+fn startReveal(self: *SceneWindow, f: *Frame) void {
+    const r = &(self.reveal orelse return);
+    var chain: std.ArrayList(Entity) = .empty;
+    var at: ?Entity = r.pick.entity;
+    while (at) |e| : (at = f.parentOf(e)) {
+        if (chain.items.len >= max_depth) break;
+        chain.append(f.a, e) catch break;
+    }
+    f.reveal_chain = chain.items;
+    if (r.pick.bone() != null and self.posing.reveal == null and r.frames == 3) self.posing.reveal = r.pick;
+}
+
+fn endReveal(self: *SceneWindow) void {
+    const r = &(self.reveal orelse return);
+    r.frames -|= 1;
+    if (r.frames == 0) {
+        self.reveal = null;
+        self.posing.reveal = null;
+    }
+}
+
 /// Characters with a skeleton, and which are picked, for the timeline.
 fn timelineCast(self: *SceneWindow, f: *Frame) SceneTimeline.Cast {
     var all: std.ArrayList(SceneTimeline.Row) = .empty;
@@ -394,7 +437,8 @@ fn drawTree(self: *SceneWindow, f: *Frame) void {
         const name = std.fmt.allocPrintSentinel(f.a, "{s}  {s}##plugin{x}", .{ icons.puzzle, pluginName(owner), owner }, 0) catch continue;
         const adds = host.scene.has(owner, .camera).add;
         const right = rightEdge();
-        const node = ui.pickNode(name, .{ .open_at_first = true, .overlap = adds });
+        const opening = f.reveal_chain.len > 0 and f.reveal_chain[0].owner == owner;
+        const node = ui.pickNode(name, .{ .open_at_first = true, .overlap = adds, .open = if (opening) true else null });
         defer node.end();
         pluginMenu(owner);
         if (adds) {
@@ -415,7 +459,10 @@ fn folders(self: *SceneWindow, f: *Frame, owner: usize, roots: []const Entity) v
         var count: usize = 0;
         for (named) |n| count += @intFromBool(n.entity.kind == k[0]);
         if (count == 0) continue;
-        const node = ui.pickNode(ui.format("{s}  {s} ({d})##{s}{x}", .{ icons.folder, k[1], count, k[1], owner }), .{ .open_at_first = true });
+        // The folder its top-most parent's in
+        const top = if (f.reveal_chain.len > 0) f.reveal_chain[f.reveal_chain.len - 1] else null;
+        const opening = if (top) |t| t.owner == owner and t.kind == k[0] else false;
+        const node = ui.pickNode(ui.format("{s}  {s} ({d})##{s}{x}", .{ icons.folder, k[1], count, k[1], owner }), .{ .open_at_first = true, .open = if (opening) true else null });
         defer node.end();
         if (node.open) for (named) |n| if (n.entity.kind == k[0]) self.branch(f, n.entity, 0);
     }
@@ -453,7 +500,14 @@ fn row(self: *SceneWindow, f: *Frame, e: Entity, leaf: bool) ui.PickNode {
     const picked = self.selection.touches(e);
     const is_camera = f.view.get(C.Camera, &f.scene.camera, e) != null;
     const right = rightEdge();
-    const node = ui.pickNode(label, .{ .picked = picked, .leaf = leaf, .overlap = is_camera });
+    // What it's under opens; it scrolls into view
+    const target = f.reveal_chain.len > 0 and std.meta.eql(f.reveal_chain[0], e);
+    const opening = !leaf and !target and f.revealing(e);
+    const node = ui.pickNode(label, .{ .picked = picked, .leaf = leaf, .overlap = is_camera, .open = if (opening) true else null });
+    if (target) if (self.reveal) |*r| if (!r.outliner) {
+        ui.setScrollHereY(0.5);
+        r.outliner = true;
+    };
     if (node.clicked) self.selection.click(e, null, ui.mods().ctrl);
     if (is_camera) {
         self.cameraRow(e, right);
@@ -557,7 +611,12 @@ fn drawInspector(self: *SceneWindow, f: *Frame) void {
     const tabs = ui.tabBar("inspector") orelse return;
     defer tabs.end();
     if (skeleton != null) {
-        if (ui.tabItem("Pose", .{})) |t| {
+        const to_pose = if (self.reveal) |*r| blk: {
+            const want = !r.tab and r.pick.bone() != null and std.meta.eql(r.pick.entity, e);
+            if (want) r.tab = true;
+            break :blk want;
+        } else false;
+        if (ui.tabItem("Pose", .{ .select = to_pose })) |t| {
             defer t.end();
             inlineParts("skeleton", e);
             self.posing.drawPose(f.a, s, f.view, e, &self.selection);

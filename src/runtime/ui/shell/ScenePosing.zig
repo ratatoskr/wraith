@@ -23,6 +23,8 @@ const Entity = Scene.Entity;
 
 /// A bone's right-click asked for the camera to orbit it, for the scene window to do.
 focus_wanted: ?Selection.Pick = null,
+/// A bone picked over the game, to open the tree to and scroll to, then null
+reveal: ?Selection.Pick = null,
 /// The bones shown last frame, in order, on `order_of`, so Shift-click can pick those between.
 order: std.ArrayList(u32) = .empty,
 order_of: ?Entity = null,
@@ -188,7 +190,21 @@ fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View,
     const last = self.order.items;
     var next: std.ArrayList(u32) = .empty;
     const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
-    const rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains };
+    var rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains };
+    if (self.reveal) |*r| if (std.meta.eql(r.entity, e)) if (r.bone()) |name| if (Posing.boneIndex(bones, name)) |i| {
+        rows.target = i;
+        // Its parents, to open
+        if (a.alloc(bool, bones.len)) |up| {
+            @memset(up, false);
+            var up_at = bones[i].parent;
+            var n: usize = 0;
+            while (up_at >= 0 and up_at < bones.len and n < max_depth) : (n += 1) {
+                up[@intCast(up_at)] = true;
+                up_at = bones[@intCast(up_at)].parent;
+            }
+            rows.opening = up;
+        } else |_| {}
+    };
 
     ui.setNextItemWidth(ui.fill);
     _ = ui.inputTextHint("##bone_filter", "Filter bones", &self.filter);
@@ -222,6 +238,9 @@ const Rows = struct {
     a: std.mem.Allocator,
     /// The character's IK chains, whose tips are marked
     chains: []const own.IkChain = &.{},
+    /// A bone to reveal, and its parents, by index
+    target: ?usize = null,
+    opening: []const bool = &.{},
 
     fn isTip(rows: Rows, name: []const u8) bool {
         for (rows.chains) |c| if (std.mem.eql(u8, c.tip, name)) return true;
@@ -261,7 +280,12 @@ fn bone(rows: Rows, e: Entity, bones: []const C.Bone, edits: anytype, i: usize, 
     const name = bones[i].name;
     rows.next.append(rows.a, @intCast(i)) catch {};
     const edited = if (edits) |got| got.value.find("", name) != null else false;
-    const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ bones[i].shown(), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0 });
+    const opening = i < rows.opening.len and rows.opening[i];
+    const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ bones[i].shown(), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0, .open = if (opening) true else null });
+    if (rows.target == i) {
+        ui.setScrollHereY(0.5);
+        rows.panel.reveal = null;
+    }
     if (node.clicked) clickBone(rows, e, bones, @intCast(i));
     if (ui.contextMenu(ui.format("##bone{d}", .{i}))) |m| {
         defer m.end();
