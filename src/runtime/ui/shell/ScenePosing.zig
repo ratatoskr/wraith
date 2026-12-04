@@ -10,7 +10,6 @@ const icons = @import("wraith_ui").icons;
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Posing = @import("../../posing/Posing.zig");
-const own = @import("../../posing/components.zig");
 const pose_file = @import("../../posing/pose_file.zig");
 const transform_ = @import("../../scene/transform.zig");
 const buttons = @import("buttons.zig");
@@ -209,13 +208,13 @@ fn savePose(self: *ScenePosing, p: *Posing, e: Entity) void {
 
 /// The picked bone's edit, then the bones as a tree.
 fn drawBones(self: *ScenePosing, a: std.mem.Allocator, s: *Scene, v: Scene.View, p: *Posing, e: Entity, bones: []const C.Bone, sel: *Selection) void {
-    const edits = v.get(Posing.BoneEdits, &p.edits, e);
+    const edits = p.edits.items(v, e);
     if (sel.activeBone(e)) |name| {
         if (Posing.boneIndex(bones, name) != null) self.drawEdit(a, s, p, e, name, sel) else ui.textDisabled("That bone's gone.", .{});
     } else ui.textDisabled("Pick a bone to pose it. Ctrl-click picks more, Shift-click those between.", .{});
     const last = self.order.items;
     var next: std.ArrayList(u32) = .empty;
-    const chains: []const own.IkChain = if (v.get(own.IkChains, &p.chains, e)) |got| got.value.chains else &.{};
+    const chains = p.chains.items(v, e);
     var rows: Rows = .{ .panel = self, .sel = sel, .last = if (self.order_of) |o| (if (std.meta.eql(o, e)) last else &.{}) else &.{}, .next = &next, .a = a, .chains = chains, .edited = editedOf(a, bones, edits) };
     if (self.reveal) |*r| if (std.meta.eql(r.entity, e)) if (r.bone()) |name| if (Posing.boneIndex(bones, name)) |i| {
         rows.target = i;
@@ -263,7 +262,7 @@ const Rows = struct {
     next: *std.ArrayList(u32),
     a: std.mem.Allocator,
     /// The character's IK chains, whose tips are marked
-    chains: []const own.IkChain = &.{},
+    chains: []const Scene.kept.Item = &.{},
     /// A bone to reveal, and its parents, by index
     target: ?usize = null,
     opening: []const bool = &.{},
@@ -271,7 +270,7 @@ const Rows = struct {
     edited: []const bool = &.{},
 
     fn isTip(rows: Rows, name: []const u8) bool {
-        for (rows.chains) |c| if (std.mem.eql(u8, c.tip, name)) return true;
+        for (rows.chains) |c| if (std.mem.eql(u8, c.key, name)) return true;
         return false;
     }
 };
@@ -304,10 +303,10 @@ fn branch(rows: Rows, e: Entity, bones: []const C.Bone, tree: *const Tree, i: u3
 }
 
 /// Which bones have edits, by index, found once rather than a row at a time.
-fn editedOf(a: std.mem.Allocator, bones: []const C.Bone, edits: anytype) []const bool {
-    const got = edits orelse return &.{};
+fn editedOf(a: std.mem.Allocator, bones: []const C.Bone, edits: []const Scene.kept.Item) []const bool {
+    if (edits.len == 0) return &.{};
     var names: std.StringHashMapUnmanaged(void) = .empty;
-    for (got.value.edits) |ed| if (ed.scope.len == 0) names.put(a, ed.key, {}) catch return &.{};
+    for (edits) |ed| names.put(a, ed.key, {}) catch return &.{};
     const out = a.alloc(bool, bones.len) catch return &.{};
     for (bones, out) |b, *o| o.* = names.contains(b.name);
     return out;
@@ -319,7 +318,7 @@ fn bone(rows: Rows, e: Entity, bones: []const C.Bone, i: usize, leaf: bool) ui.P
     rows.next.append(rows.a, @intCast(i)) catch {};
     const edited = i < rows.edited.len and rows.edited[i];
     const opening = i < rows.opening.len and rows.opening[i];
-    const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ bones[i].shown(), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0, .open = if (opening) true else null });
+    const node = ui.pickNode(ui.format("{f}{s}{s}##{d}", .{ C.boneShown(bones[i]), if (edited) "  *" else "", if (rows.isTip(name)) "  IK" else "", i }), .{ .picked = rows.sel.has(e, name), .leaf = leaf, .open_at_first = i == 0, .open = if (opening) true else null });
     if (rows.target == i) {
         ui.setScrollHereY(0.5);
         rows.panel.reveal = null;
@@ -429,7 +428,7 @@ pub const Edited = struct {
         if (c.match_rotation) c.target.rotation = l.rotation else mine.rotation = l.rotation;
         mine.scale = l.scale;
         p.setBoneChange(e, bone_name, mine);
-        p.setChain(e, c);
+        p.setChain(e, bone_name, c);
         if (c.auto_bake) _ = p.bake(e, bone_name);
     }
 };

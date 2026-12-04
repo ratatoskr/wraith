@@ -90,22 +90,8 @@ pub const HooksImpl = struct {
             handler.release();
             return error.Failed;
         };
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const names = a.alloc(api.Name, options.names.len) catch {
-            handler.release();
-            return error.Failed;
-        };
-        for (options.names, names) |n, *o| o.* = .of(n.name, n.address);
         var problem: api.AsmProblem = .{};
-        const h = host.hooks.createMid(loaded, target, handler, .{
-            .replace = options.replace,
-            .size = options.size,
-            .expect = options.expect,
-            .problem = &problem,
-            .names = names,
-        }) catch |err| {
+        const h = host.hooks.createMid(loaded, target, handler, options, &problem) catch |err| {
             const e = hookError(err);
             if (problem.message().len == 0) return e;
             return sal.host().explain(e, "{s}", .{problem.message()});
@@ -148,8 +134,7 @@ test "generated fn values match by their call's signature, not the trait hash" {
 }
 
 fn nativeEnter() callconv(.c) W.Hook.Call {
-    const call = host.hooks.enter(nobody);
-    return .{ .hook = @intFromPtr(call.hook), .original = call.trampoline, .context = call.user_data, .entered = call.entered };
+    return host.hooks.enter(nobody);
 }
 
 fn nativeLeave(h: usize) callconv(.c) void {
@@ -214,14 +199,7 @@ pub const WatchesImpl = struct {
             handler.release();
             return error.Failed;
         };
-        const k: api.WatchKind = switch (kind) {
-            inline .write, .access, .execute => |x| @field(api.WatchKind, @tagName(x)),
-            else => {
-                handler.release();
-                return error.Failed;
-            },
-        };
-        const record = host.watches.add(loaded, address, length, k, handler) catch |err| return switch (err) {
+        const record = host.watches.add(loaded, address, length, kind, handler) catch |err| return switch (err) {
             error.WatchesUnavailable => error.Unavailable,
             error.NoFreeSlot => error.NoFreeSlot,
             error.Misaligned => error.Misaligned,

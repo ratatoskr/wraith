@@ -205,22 +205,15 @@ pub fn metre() f32 {
     return if (w.metre > 0) w.metre else 1;
 }
 
-fn axisOf(a: W.Game.Axis) ?C.Axis {
-    return switch (a) {
-        _ => null,
-        inline else => |k| @field(C.Axis, @tagName(k)),
-    };
-}
-
 pub const Impl = struct {
     pub fn setWorld(loaded: *Loaded, w: W.Game.World) void {
         const lease = world_cleanup.lease(&loaded.owner) orelse return;
         defer lease.end();
-        const up = axisOf(w.up) orelse return;
-        const look = axisOf(w.look) orelse return;
+        // From a newer API this Wraith doesn't know
+        if (std.enums.tagName(W.Game.Axis, w.up) == null or std.enums.tagName(W.Game.Axis, w.look) == null) return;
         world_lock.lock();
         defer world_lock.unlock();
-        world_now = .{ .up = up, .look = look, .left_handed = w.left_handed, .metre = w.metre };
+        world_now = w;
         world_owner = @intFromPtr(&loaded.owner);
     }
 

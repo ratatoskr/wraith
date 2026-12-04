@@ -9,7 +9,7 @@ const atomic = @import("tuft_arch").atomic;
 const api = @import("wraith_api");
 const core = @import("wraith_core");
 
-pub const Stats = api.FrameStats;
+pub const Stats = api.wraith.Display.Stats;
 
 /// Every frame for `max_window_seconds` up to about 540 fps. Faster than that and the window's shorter.
 pub const capacity = 16384;
@@ -114,7 +114,7 @@ fn compute(self: *FrameStats) Stats {
     var out: Stats = .{ .hitch_factor = factor };
 
     const frames = count - since;
-    out.total_frames = @intCast(@min(frames, std.math.maxInt(usize)));
+    out.total_frames = frames;
     if (frames > 0) {
         out.total_avg_ms = @floatCast(@as(f64, @floatFromInt(self.total_us.load(.monotonic))) / @as(f64, @floatFromInt(frames)) / 1000);
         out.total_min_ms = ms(self.min_us.load(.monotonic));

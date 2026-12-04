@@ -139,8 +139,8 @@ fn drawRow(picking: anytype, row: usize, e: *const Entry) void {
     _ = ui.tableNextColumn();
     switch (e.outcome) {
         .missing => ui.textColored(.{ 1, 0.45, 0.4, 1 }, "missing", .{}),
-        .asked => ui.textDisabled("asked", .{}),
         .loaded => ui.text("loaded", .{}),
+        .asked, _ => ui.textDisabled("asked", .{}),
     }
     _ = ui.tableNextColumn();
     if (e.count > 1) ui.text("{d}", .{e.count}) else ui.textDisabled("1", .{});
@@ -258,10 +258,10 @@ fn kindTitle(k: Kind) [:0]const u8 {
         .asset => "Assets",
         .package => "Packages",
         .scene => "Scenes",
-        .other => "Other",
+        .other, _ => "Other",
     };
 }
 
 fn outcomeTitle(o: Resources.Outcome) []const u8 {
-    return @tagName(o);
+    return std.enums.tagName(Resources.Outcome, o) orelse "asked";
 }

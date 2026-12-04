@@ -4,7 +4,6 @@ const Frames = @This();
 
 const std = @import("std");
 
-const api = @import("wraith_api");
 const devtools = @import("tuft_devtools");
 const ui = @import("wraith_ui");
 
@@ -52,7 +51,7 @@ pub fn draw(self: *Frames) void {
     if (menu.item(.{ .label = "Reset", .tooltip = "Starts the totals and the window over" })) frames.reset();
 }
 
-fn drawTable(s: api.FrameStats) void {
+fn drawTable(s: FrameStats.Stats) void {
     const table = ui.table("frame_stats", 3, .{ .borders = true, .row_background = true, .sizing = .stretch_prop }) orelse return;
     defer table.end();
     ui.tableColumnWith("", .{ .stretch = true, .width = 1 });
@@ -83,7 +82,7 @@ fn row(label: []const u8, comptime window_fmt: []const u8, window_args: anytype,
     if (total_fmt.len == 0) ui.textDisabled("-", .{}) else ui.text(total_fmt, total_args);
 }
 
-fn drawGraphs(self: *Frames, frames: *const FrameStats, s: api.FrameStats) void {
+fn drawGraphs(self: *Frames, frames: *const FrameStats, s: FrameStats.Stats) void {
     const n = @min(s.frames, graph_max);
     const times = self.graph_f64[0..frames.times(self.graph[0..n]).len];
     for (times, self.graph[0..times.len]) |*d, t| d.* = t;
@@ -126,7 +125,7 @@ fn drawSettings(shell: *Shell) void {
     if (changed or save) shell.setFrameSettings(settings, save);
 }
 
-fn copy(s: api.FrameStats) void {
+fn copy(s: FrameStats.Stats) void {
     var clip: Clip = .{};
     clip.line("Window\t{d:.1} s\t{d} frames", .{ s.window_seconds, s.frames });
     clip.line("Fps\t{d:.1}", .{s.fps});

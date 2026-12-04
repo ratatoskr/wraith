@@ -203,7 +203,7 @@ presses: std.EnumArray(Press, PressKey) = .init(.{
 /// Whether it's on, for any thread.
 on_flag: Atomic(bool) = .init(false),
 /// Where the editor put each camera, in the scene so it can be undone. Null without a scene.
-placements: ?SceneStore.Table(Views) = null,
+placements: ?Views = null,
 in_scene: ?*SceneStore = null,
 /// Everything it added to the registry, to take out again.
 added: [40]*Registry.Setting = undefined,
@@ -232,26 +232,23 @@ want_toggle: Atomic(bool) = .init(false),
 /// The placement it last followed, so it only moves when that changes, like on undo.
 followed: ?Seen = null,
 
-/// A camera as the editor placed it, and its field of view in radians, 0 for the game's.
-pub const Placement = SceneStore.edit_kinds.View.Value;
-/// Each camera's, as the scene's edits, in place of the game's.
-pub const Views = SceneStore.edit_kinds.Edits(SceneStore.edit_kinds.View);
+pub const Placement = @import("wraith_api").wraith.Scene.CameraPlacement;
+/// Each camera's, kept in the scene, in place of the game's.
+const Views = SceneStore.kept.Typed(Placement);
 /// A camera's placement as last followed, by its generation.
 const Seen = struct { e: SceneStore.Entity, generation: u64 };
-const View = SceneStore.edit_kinds.View;
 
 /// Keep it where it is, since its keys point at it.
 pub fn init(self: *Camera, registry: *Registry, overlay: *Overlay, keybinds: *Keybinds) !void {
     self.* = .{ .registry = registry, .overlay = overlay, .keybinds = keybinds };
     errdefer self.removeSettings();
     if (scene_area.scene) |s| {
-        self.placements = .init(core.heap.main);
-        self.placements.?.undoable = true;
+        self.placements = .init(core.heap.main, "Wraith.Scene.CameraPlacement");
         self.in_scene = s;
     }
     errdefer self.leaveScene();
     if (self.in_scene) |s| {
-        try s.addEdits(View, "camera", &self.placements.?);
+        try s.keep(&self.placements.?.kept);
     }
     self.speed = try self.number("speed", "Speed", "In metres a second. Faster and Slower change it while they're held, and so does the mouse wheel.", 3, 0.1, 100);
     self.smoothing = try self.number("smoothing", "Smoothing", "Seconds it takes to catch up with the controls. 0 is instant.", 0.3, 0, 2);
@@ -305,7 +302,7 @@ pub fn deinit(self: *Camera) void {
 fn leaveScene(self: *Camera) void {
     // Not if the scene's gone first
     if (self.in_scene) |s| if (scene_area.scene == s) {
-        s.drop(&self.placements.?);
+        s.drop(&self.placements.?.kept.table);
     };
     self.in_scene = null;
     if (self.placements) |*t| t.deinit();
@@ -327,9 +324,8 @@ fn followPlacement(self: *Camera) void {
     const got: ?struct { Placement, u64 } = blk: {
         const v = s.view();
         defer v.end();
-        const got = v.get(Views, table, e) orelse break :blk null;
-        const one = got.value.find("", "") orelse break :blk null;
-        break :blk .{ one.value, got.generation };
+        const one = table.get(v, e, "") orelse break :blk null;
+        break :blk .{ one.*, table.kept.generation(v, e) orelse break :blk null };
     };
     const known = if (self.followed) |f| std.meta.eql(f.e, e) else false;
     const g = got orelse return;
@@ -350,11 +346,10 @@ pub fn keepPlacement(self: *Camera) void {
     const e = frame.viewedEntity() orelse return;
     const table = &self.placements.?;
     const now = self.placementNow() orelse return;
-    const one = [_]Views.One{.{ .value = now }};
-    s.setQuiet(Views, table, e, .{ .edits = &one }) catch return;
+    table.replaceQuiet(s, e, &.{.{ .key = "", .value = now }});
     const v = s.view();
     defer v.end();
-    if (v.get(Views, table, e)) |after| self.followed = .{ .e = e, .generation = after.generation };
+    if (table.kept.generation(v, e)) |after| self.followed = .{ .e = e, .generation = after };
 }
 
 /// Straight to `p`, turning on.

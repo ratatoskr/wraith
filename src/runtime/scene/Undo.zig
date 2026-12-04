@@ -284,21 +284,21 @@ test "writes to an undoable table are one step per snapshot, undone and redone q
         edits.deinit();
     }
     const e: Entity = .{ .owner = 1, .kind = .object, .id = 2 };
-    try s.setQuiet(Parent, &edits, e, .{ .kind = .object, .id = 1 });
+    try s.setQuiet(Parent, &edits, e, .{ .kind = .object, .key = 1 });
     try testing.expect(!s.undo.canUndo());
     // A drag: several writes, one step
-    for ([_]u64{ 5, 6, 7 }) |id| try s.set(Parent, &edits, e, .{ .kind = .object, .id = id });
+    for ([_]u64{ 5, 6, 7 }) |id| try s.set(Parent, &edits, e, .{ .kind = .object, .key = id });
     s.undo.snapshot(&s);
     try testing.expectEqual(1, s.undo.undos.items.len);
     s.undo.undo(&s);
-    try testing.expectEqual(1, edits.get(e).?.value.id);
+    try testing.expectEqual(1, edits.get(e).?.value.key);
     try testing.expect(!s.undo.canUndo());
     s.undo.redo(&s);
-    try testing.expectEqual(7, edits.get(e).?.value.id);
+    try testing.expectEqual(7, edits.get(e).?.value.key);
 
     // Changed and back again is no step
-    try s.set(Parent, &edits, e, .{ .kind = .object, .id = 8 });
-    try s.set(Parent, &edits, e, .{ .kind = .object, .id = 7 });
+    try s.set(Parent, &edits, e, .{ .kind = .object, .key = 8 });
+    try s.set(Parent, &edits, e, .{ .kind = .object, .key = 7 });
     s.undo.snapshot(&s);
     try testing.expectEqual(1, s.undo.undos.items.len);
 
@@ -310,7 +310,7 @@ test "writes to an undoable table are one step per snapshot, undone and redone q
     // Only as many as are kept
     s.undo.keep = 1;
     for ([_]u64{ 8, 9 }) |id| {
-        try s.set(Parent, &edits, e, .{ .kind = .object, .id = id });
+        try s.set(Parent, &edits, e, .{ .kind = .object, .key = id });
         s.undo.snapshot(&s);
     }
     try testing.expectEqual(1, s.undo.undos.items.len);

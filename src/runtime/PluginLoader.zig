@@ -496,18 +496,18 @@ const tests = struct {
 
         var problem: api.TweakProblem = .{};
         try testing.expectEqual(.ok, tweaks.call("c_fixture:count", .{ .kind = .changed, .field = "step", .value = 3 }, &problem));
-        try testing.expectEqual(.ok, tweaks.call("c_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.ok, tweaks.call("c_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expectEqual(3, countNow());
         // Its error code comes back as the error, which says why
         _ = tweaks.call("c_fixture:count", .{ .kind = .changed, .field = "step", .value = 0 }, &problem);
-        try testing.expectEqual(.failed, tweaks.call("c_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.failed, tweaks.call("c_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expect(problem.message().len > 0);
         try testing.expectEqual(3, countNow());
 
         try expectNotesTab("c_fixture");
 
         try (try loader.unload("c_fixture")).wait();
-        try testing.expectEqual(.gone, tweaks.call("c_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.gone, tweaks.call("c_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
     }
 
     test "a C plugin uses what a plugin it depends on offers, and offers its own" {
@@ -571,16 +571,16 @@ const tests = struct {
 
         var problem: api.TweakProblem = .{};
         try testing.expectEqual(.ok, tweaks.call("cpp_fixture:count", .{ .kind = .changed, .field = "step", .value = 3 }, &problem));
-        try testing.expectEqual(.ok, tweaks.call("cpp_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.ok, tweaks.call("cpp_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expectEqual(3, countNow());
         _ = tweaks.call("cpp_fixture:count", .{ .kind = .changed, .field = "step", .value = 0 }, &problem);
-        try testing.expectEqual(.failed, tweaks.call("cpp_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.failed, tweaks.call("cpp_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expectEqual(3, countNow());
 
         try expectNotesTab("cpp_fixture");
 
         try (try loader.unload("cpp_fixture")).wait();
-        try testing.expectEqual(.gone, tweaks.call("cpp_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.gone, tweaks.call("cpp_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
     }
 
     test "a C++ plugin uses what a plugin it depends on offers, and offers its own with a coroutine" {
@@ -645,16 +645,16 @@ const tests = struct {
 
         var problem: api.TweakProblem = .{};
         try testing.expectEqual(.ok, tweaks.call("rust_fixture:count", .{ .kind = .changed, .field = "step", .value = 3 }, &problem));
-        try testing.expectEqual(.ok, tweaks.call("rust_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.ok, tweaks.call("rust_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expectEqual(3, countNow());
         _ = tweaks.call("rust_fixture:count", .{ .kind = .changed, .field = "step", .value = 0 }, &problem);
-        try testing.expectEqual(.failed, tweaks.call("rust_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.failed, tweaks.call("rust_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
         try testing.expectEqual(3, countNow());
 
         try expectNotesTab("rust_fixture");
 
         try (try loader.unload("rust_fixture")).wait();
-        try testing.expectEqual(.gone, tweaks.call("rust_fixture:count", .{ .kind = .on }, &problem));
+        try testing.expectEqual(.gone, tweaks.call("rust_fixture:count", .{ .kind = .on, .field = "", .value = 0 }, &problem));
     }
 
     test "a Rust plugin offers a service, with an async method settled by an async block" {

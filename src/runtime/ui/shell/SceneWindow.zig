@@ -162,7 +162,7 @@ const Frame = struct {
 
     fn parentOf(f: *const Frame, e: Entity) ?Entity {
         const p = f.view.get(C.Parent, &f.scene.parent, e) orelse return null;
-        return .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.id };
+        return .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.key };
     }
 
     /// `Friendly (name)`, else its id.
@@ -632,7 +632,7 @@ fn drawDetails(self: *SceneWindow, f: *Frame, e: Entity, name: anytype, friendly
     }
     if (parent) |p| {
         ui.separatorText("Parent");
-        const pe: Entity = .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.id };
+        const pe: Entity = .{ .owner = e.owner, .kind = p.value.kind, .id = p.value.key };
         if (ui.selectable(ui.format("{s}##parent", .{f.label(pe)}), false)) self.selection.set(pe, null);
         inlineParts("parent", e);
     }
@@ -752,7 +752,7 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
     const scene = host.scene.scene;
     // Where the game has it, for one its plugin can move
     const game: ?math.Mat4 = if (is_camera) null else if (scene) |s| s.gamePlacement(e) else null;
-    var current: transform_.Local = .of(if (free) |f| f.transform() orelse world else world);
+    var current = transform_.of(if (free) |f| f.transform() orelse world else world);
     // Another's degrees still do if it has the same turn
     if (@abs(self.shown_turn.dot(current.rotation)) < 1 - 1e-6) {
         self.shown_degrees = transform_.eulerOf(current.rotation);
@@ -793,12 +793,12 @@ fn drawTransform(self: *SceneWindow, e: Entity, world: math.Mat4, is_camera: boo
     } else ui.textDisabled("Where the game has it.", .{});
     if (changed) if (free) |f| {
         var after = f.placementNow() orelse return;
-        after.world = current.matrix();
+        after.world = transform_.matrix(current);
         placeCamera(f, e, after);
     } else if (game) |g| {
         // As a change in its own axes from where the game has it
         const undo = g.inverse() orelse return;
-        scene.?.setPlacement(e, .of(current.matrix().mul(undo)));
+        scene.?.setPlacement(e, transform_.of(transform_.matrix(current).mul(undo)));
     };
 }
 
@@ -807,8 +807,7 @@ fn placeCamera(free: *FreeCamera, e: Entity, after: FreeCamera.Placement) void {
     free.keepPlacement();
     free.place(after);
     const s = free.in_scene orelse return;
-    const one = [_]FreeCamera.Views.One{.{ .value = after }};
-    s.set(FreeCamera.Views, &free.placements.?, e, .{ .edits = &one }) catch {};
+    free.placements.?.put(s, e, "", after);
 }
 
 /// Once the widget just drawn's let go after changing something, that's one step to undo.

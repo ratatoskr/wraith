@@ -61,9 +61,9 @@ fn drawPlaying(s: *Scene, p: *Posing, e: Entity, x: Posing.Playing) bool {
     {
         const strong = ui.bold();
         defer strong.end();
-        ui.text("{s}", .{x.shown()});
+        ui.text("{s}", .{Animation.shown(x)});
     }
-    if (!std.mem.eql(u8, x.shown(), x.clip)) ui.tooltip("{s}", .{x.clip});
+    if (!std.mem.eql(u8, Animation.shown(x), x.clip)) ui.tooltip("{s}", .{x.clip});
     ui.sameLine();
     if (ui.smallButton("Stop##anim_stop")) {
         p.stopClip(e);
@@ -75,19 +75,17 @@ fn drawPlaying(s: *Scene, p: *Posing, e: Entity, x: Posing.Playing) bool {
     var next = x;
     var changed = false;
     var done = false;
-    const running = x.clock.playing();
+    const running = Animation.running(x.clock);
     if (buttons.toolButton(if (running) icons.pause ++ "##anim_play" else icons.play ++ "##anim_play", running, "{s}", .{if (running) "Pause" else "Play"})) {
-        // Held at its end, so it plays from the start again
-        if (!running and !x.loops and x.at(now) >= x.clip_length) next.clock = next.clock.seeked(0, now);
-        next.clock = next.clock.played(!running, now);
+        Animation.pause(&next, running, now);
         changed = true;
         done = true;
     }
     ui.sameLine();
-    var t: f32 = @floatCast(x.at(now));
+    var t: f32 = @floatCast(Animation.at(x, now));
     ui.setNextItemWidth(ui.fill);
     if (ui.sliderWith("##anim_time", &t, 0, @floatCast(@max(x.clip_length, 0.01)), .{ .format = "%.2f s", .clamp = true })) {
-        next.clock = next.clock.played(false, now).seeked(t, now);
+        next.clock = Animation.seeked(Animation.played(next.clock, false, now), t, now);
         changed = true;
     }
     if (ui.isItemDeactivatedAfterEdit()) done = true;
@@ -96,15 +94,15 @@ fn drawPlaying(s: *Scene, p: *Posing, e: Entity, x: Posing.Playing) bool {
     var r: f32 = @floatCast(x.clock.rate);
     ui.setNextItemWidth(150);
     if (ui.sliderWith("##anim_rate", &r, 0.1, 4, .{ .format = "Speed %.2fx", .logarithmic = true })) {
-        next.clock = next.clock.rated(r, now);
+        next.clock = Animation.rated(next.clock, r, now);
         changed = true;
     }
     if (ui.isItemDeactivatedAfterEdit()) done = true;
     ui.tooltip("How fast it plays, apart from the game's speed. Ctrl+click to type one", .{});
     ui.sameLine();
-    if (ui.checkbox("Loops##anim_loops", &next.loops)) {
-        // From where it's shown, so it doesn't jump
-        next.clock = next.clock.seeked(x.at(now), now);
+    var loops = x.loops;
+    if (ui.checkbox("Loops##anim_loops", &loops)) {
+        Animation.setLoops(&next, loops, now);
         changed = true;
         done = true;
     }

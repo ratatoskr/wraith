@@ -93,7 +93,7 @@ pub const MidHook = struct {
     }
 };
 
-/// Like `Hooks.MidOptions` in hooks.sal.
+/// `Hooks.MidOptions` with names left out. Its own since SDK hooks start off, like `Options`.
 pub const MidOptions = struct {
     /// The callback replaces the code there, rather than running before it.
     replace: bool = false,

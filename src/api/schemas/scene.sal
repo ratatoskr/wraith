@@ -49,6 +49,17 @@ namespace Scene {
         f32 far;
     }
 
+    // The player's move of an entity from where the game has it, in its own axes.
+    struct Placement {
+        Posing.Transform move;
+    }
+
+    // Where the player put a camera, and its vertical field of view in radians, 0 for the game's.
+    struct CameraPlacement {
+        Mat4 world;
+        f32 fov;
+    }
+
     enum ComponentKind : u8 { name, parent, transform, skeleton, attachment, camera, shapes, friendly, rest }
 
     union Component : ComponentKind {

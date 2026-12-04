@@ -39,10 +39,12 @@ pub fn play(_: *Loaded, wav: []const u8) api.SoundError!void {
     try p.play(wav);
 }
 
-pub fn playSystem(_: *Loaded, which: api.SystemSound) void {
+pub fn playSystem(_: *Loaded, which: api.wraith.Sound.System) void {
     const p = player orelse return;
     if (!enabled.load(.acquire)) return;
+    // Tuft's own, which can't know the API
     p.playSystem(switch (which) {
+        _ => .default,
         inline else => |w| @field(sound.System, @tagName(w)),
     });
 }

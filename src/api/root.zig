@@ -4,7 +4,6 @@
 const std = @import("std");
 
 const core = @import("wraith_core");
-const input = @import("wraith_platform").input;
 const tuft_text = @import("tuft_text");
 /// Salamander's runtime, for traits shared between plugins in any language.
 pub const salamander = @import("salamander_runtime");
@@ -45,86 +44,10 @@ pub const HookError = error{
     SplitsInstruction,
 };
 
-pub const MidOptions = struct {
-    /// Replaces code there, so returning carries on after it. Else it runs before the instruction.
-    replace: bool = false,
-    /// Bytes replaced, ending between instructions. 0 is what `expect` covers, or the one instruction.
-    size: u32 = 0,
-    /// Bytes like `89 83 ?? ??` or asm like `cmp ecx, eax` that must be there. Empty skips the check.
-    expect: []const u8 = "",
-    /// What was there instead, or what's wrong with `expect`.
-    problem: ?*AsmProblem = null,
-    /// More names asm in `expect` can use, before the address list's.
-    names: []const Name = &.{},
-};
-
-pub const HookCall = struct {
-    hook: *Hook,
-    /// The original function, or for a slot hook the old pointer.
-    trampoline: usize,
-    user_data: usize,
-    /// False while it's being destroyed: call the trampoline and skip `hook_leave`.
-    entered: bool,
-};
-
-pub const CursorHint = enum {
-    auto,
-    visible,
-    hidden,
-};
-
-/// What the overlay can take from the game.
-pub const InputDevice = enum {
-    keyboard,
-    mouse,
-    gamepad,
-};
-
-pub const ToastKind = enum(u8) { info, success, warning, @"error" };
-
-/// Crosses by value, so never add fields; add a new fn.
-pub const Toast = struct {
-    kind: ToastKind = .info,
-    /// Empty shows the plugin's name.
-    title: []const u8 = "",
-    text: []const u8 = "",
-    /// Paused while hovered. 0 stays till clicked or dismissed.
-    seconds: f32 = 4,
-};
-
 /// 0 is none.
 pub const ToastId = u32;
 
-/// Present-to-present frame times over the user's window. Crosses by value, so never add fields.
-pub const FrameStats = struct {
-    /// What these cover. Less than the window early on or after a reset.
-    window_seconds: f32 = 0,
-    frames: u32 = 0,
-    /// From the average frame time.
-    fps: f32 = 0,
-    avg_ms: f32 = 0,
-    min_ms: f32 = 0,
-    max_ms: f32 = 0,
-    p50_ms: f32 = 0,
-    p95_ms: f32 = 0,
-    p99_ms: f32 = 0,
-    /// The fps at the 99th percentile frame time.
-    low_1_fps: f32 = 0,
-    /// The fps at the 99.9th percentile frame time.
-    low_01_fps: f32 = 0,
-    /// Frames over `hitch_factor` times the median.
-    hitches: u32 = 0,
-    hitch_factor: f32 = 0,
-    /// Since the game started or the stats were reset.
-    total_frames: usize = 0,
-    total_avg_ms: f32 = 0,
-    total_min_ms: f32 = 0,
-    total_max_ms: f32 = 0,
-};
-
 pub const Keybind = opaque {};
-
-pub const KeyPhase = enum { pressed, released };
 
 pub const KeybindError = error{
     KeybindsUnavailable,
@@ -132,24 +55,6 @@ pub const KeybindError = error{
     AlreadyBound,
     InvalidChord,
     KeybindFailed,
-};
-
-/// Where a setting's value is kept: for every game, or just this one.
-pub const Scope = enum { global, game };
-
-pub const Action = struct {
-    id: []const u8,
-    name: []const u8,
-    /// The default. The player's pick in Settings wins.
-    chord: input.Chord,
-    /// More that do the same by default, like a controller button.
-    also: []const input.Chord = &.{},
-    consume: bool = true,
-    while_typing: bool = false,
-    /// Held, like a move key: fires with any modifiers down, and can be a modifier itself.
-    held: bool = false,
-    /// Where the key someone picks is kept.
-    scope: Scope = .global,
 };
 
 /// A setting a plugin registers, which Wraith stores and lists in its Settings.
@@ -164,33 +69,6 @@ pub const SettingError = error{
     /// Not the setting's kind, or not one of a choice's options.
     InvalidValue,
     SettingFailed,
-};
-
-pub const SettingKind = enum { toggle, number, choice, text, colour };
-
-/// `setting_add`'s JSON. Values are JSON too: `true`, `1.5`, `"fast"` or `[r, g, b, a]`.
-pub const SettingDefinition = struct {
-    /// Unique for the plugin. Letters, digits, `_`, `-` and `.`.
-    id: []const u8,
-    /// Defaults to the id.
-    name: []const u8 = "",
-    help: []const u8 = "",
-    /// A heading in the plugin's part of Settings.
-    section: []const u8 = "",
-    /// Where its value's kept: for every game, or just this one.
-    scope: Scope = .global,
-    /// Only takes effect next time the game starts.
-    restart: bool = false,
-    kind: SettingKind,
-    /// The kind's zero if left out: false, `min`, the first option, "" or white.
-    default: std.json.Value = .null,
-    /// For numbers.
-    min: f64 = 0,
-    max: f64 = 1,
-    /// 1 or more makes it whole steps.
-    step: f64 = 0,
-    /// For choices.
-    options: []const []const u8 = &.{},
 };
 
 // Subscribers get messages next frame, never inside the publish.
@@ -247,64 +125,13 @@ pub const FrameError = error{
     OwnerGone,
 };
 
-pub const PostStatus = enum {
-    run,
-    /// Called while it closes, on whichever thread that is.
-    cancelled,
-};
-
-pub const TweakEventKind = enum(u8) {
-    /// Turned on, or an action run. Each field comes as a `changed` just before.
-    on,
-    off,
-    /// A field's value, before `on` or when it changes while on.
-    changed,
-};
-
-pub const TweakEvent = struct {
-    kind: TweakEventKind,
-    /// For `changed`.
-    field: []const u8 = "",
-    value: f64 = 0,
-};
-
 /// Why turning a tweak on failed, shown with it.
 pub const TweakProblem = tuft_text.Message(200);
-
-/// A tweak a plugin lists with the project's, and runs itself. Crosses as JSON, so it can grow.
-pub const TweakDefinition = struct {
-    /// The plugin's own name for it, kept with your settings. Letters, digits, `_`, `-` and `.`.
-    id: []const u8,
-    /// Shown in the list. Empty shows the id.
-    title: []const u8 = "",
-    /// Like `Ctrl+F8`. Empty is none.
-    key: []const u8 = "",
-    mode: tweak.Mode = .toggle,
-    /// Like `@data`'s. Their memory isn't touched, changes come through the callback.
-    fields: []const TweakField = &.{},
-};
-
-pub const TweakField = struct {
-    name: []const u8,
-    type: tweak.Type = .f64,
-    value: f64 = 0,
-    /// Empty shows the name.
-    label: []const u8 = "",
-    /// A checkbox for 0 and 1.
-    toggle: bool = false,
-    hex: bool = false,
-    min: ?f64 = null,
-    max: ?f64 = null,
-    /// Flips a `toggle`, like `F9`. Empty is none.
-    key: []const u8 = "",
-    /// A dropdown.
-    choices: []const tweak.Choice = &.{},
-};
 
 pub const TweakError = error{
     OutOfMemory,
     InvalidId,
-    /// Not a `TweakDefinition` as JSON, or a key that isn't one.
+    /// A field with no name, or a key that isn't one.
     InvalidDefinition,
     OwnerGone,
 };
@@ -343,76 +170,9 @@ pub fn validLibraryName(name: []const u8) bool {
     return true;
 }
 
-pub const CapturePoint = enum(u8) {
-    /// Just the game, before the overlay draws on it.
-    before_overlay,
-    /// With the overlay drawn on top, as it gets presented.
-    after_overlay,
-};
-
-/// How pixels are laid out. Every format here is 4 bytes a pixel except `rgba16f`'s 8.
-pub const PixelFormat = enum(u8) {
-    unknown,
-    rgba8,
-    bgra8,
-    /// Alpha is junk.
-    bgrx8,
-    /// Packed in 32 bits from the low bits up: 10 red, 10 green, 10 blue, 2 alpha.
-    rgb10a2,
-    /// Same with red and blue swapped.
-    bgr10a2,
-    /// Half floats, usually scRGB.
-    rgba16f,
-};
-
-/// What pixel values mean. HDR ones are left as they are.
-pub const ColorSpace = enum(u8) {
-    /// SDR, sRGB-encoded.
-    srgb,
-    /// Linear, Rec.709 primaries, 1.0 is 80 nits and values can go past 0..1.
-    scrgb,
-    /// Rec.2020 primaries with the PQ curve, 1.0 is 10000 nits.
-    hdr10,
-};
-
-pub const GraphicsApi = enum(u8) { unknown, d3d9, d3d10, d3d11, d3d12, vulkan, opengl };
-
-/// A copy of a frame. `pixels` only lives for the call it's passed to.
-pub const Image = struct {
-    width: u32 = 0,
-    height: u32 = 0,
-    /// Bytes from one row to the next, top row first. Can be more than a row of pixels.
-    pitch: u32 = 0,
-    format: PixelFormat = .unknown,
-    /// The graphics API's own format code: `DXGI_FORMAT`, `VkFormat`, `D3DFORMAT` or a GL internal format.
-    native_format: u32 = 0,
-    graphics_api: GraphicsApi = .unknown,
-    color_space: ColorSpace = .srgb,
-    /// SDR white on the game's display, in nits.
-    sdr_white_nits: f32 = 200,
-    pixels: []const u8 = &.{},
-};
-
 /// Lives in the owner's memory. Unlisted when the owner is released.
 pub const Zone = core.timing.Zone;
 pub const Heap = core.heap.Usage;
-
-pub const ScanOutcome = enum { found, not_found, not_unique };
-
-/// Which copy of the game's code a scan read, see `addresses.sal`.
-pub const AddressSource = enum(u8) { live, snapshot, disk };
-
-pub const Scan = struct {
-    name: []const u8,
-    pattern: []const u8,
-    start: usize,
-    len: usize,
-    source: AddressSource = .live,
-    first_match: bool = false,
-    outcome: ScanOutcome,
-    address: usize,
-    ns: u64,
-};
 
 pub const Patch = opaque {};
 
@@ -437,100 +197,6 @@ pub const AsmProblem = extern struct {
     }
 };
 
-pub const PatchOptions = struct {
-    /// A signature like `89 83 ?? ??` the bytes there have to match. Empty skips the check.
-    expect: []const u8 = "",
-    /// More names asm in `expect` can use, before the address list's.
-    names: []const Name = &.{},
-};
-
-pub const AsmPatchOptions = struct {
-    /// Bytes replaced, ending between instructions. 0 is what `expect` covers, or the one instruction.
-    size: u32 = 0,
-    /// Bytes like `89 83 ?? ??` or asm like `cmp ecx, eax` that must be there. Empty skips the check.
-    expect: []const u8 = "",
-    /// More names the asm can use, before the address list's.
-    names: []const Name = &.{},
-};
-
-pub const InjectOptions = struct {
-    /// More names the asm can use, before the address list's.
-    names: []const Name = &.{},
-};
-
-/// Data for `code_place`, placed with the code that reads it.
-pub const PlaceData = extern struct {
-    len: usize,
-    alignment: u32 = 8,
-    /// Names for its code, each at an offset in it.
-    names_ptr: [*]const Name = &[_]Name{},
-    names_len: usize = 0,
-
-    pub fn of(len: usize, names_: []const Name) PlaceData {
-        return .{ .len = len, .names_ptr = names_.ptr, .names_len = names_.len };
-    }
-
-    pub fn names(self: PlaceData) []const Name {
-        return self.names_ptr[0..self.names_len];
-    }
-};
-
-/// Code for `code_place`.
-pub const PlaceCode = extern struct {
-    address: usize,
-    source_ptr: [*]const u8,
-    source_len: usize,
-    /// Goes before the instruction like `code_inject`, else replaces code like `code_patch_asm`.
-    inject: bool = false,
-    /// Like `AsmPatchOptions`.
-    size: u32 = 0,
-    expect_ptr: [*]const u8 = "",
-    expect_len: usize = 0,
-    /// More names the asm can use, after the data's and before the address list's.
-    names_ptr: [*]const Name = &[_]Name{},
-    names_len: usize = 0,
-
-    pub const Options = struct {
-        inject: bool = false,
-        size: u32 = 0,
-        expect: []const u8 = "",
-        names: []const Name = &.{},
-    };
-
-    pub fn of(address: usize, source_: []const u8, options: Options) PlaceCode {
-        return .{
-            .address = address,
-            .source_ptr = source_.ptr,
-            .source_len = source_.len,
-            .inject = options.inject,
-            .size = options.size,
-            .expect_ptr = options.expect.ptr,
-            .expect_len = options.expect.len,
-            .names_ptr = options.names.ptr,
-            .names_len = options.names.len,
-        };
-    }
-
-    pub fn source(self: PlaceCode) []const u8 {
-        return self.source_ptr[0..self.source_len];
-    }
-
-    pub fn expect(self: PlaceCode) []const u8 {
-        return self.expect_ptr[0..self.expect_len];
-    }
-
-    pub fn names(self: PlaceCode) []const Name {
-        return self.names_ptr[0..self.names_len];
-    }
-};
-
-pub const PlaceRequest = struct {
-    /// What the data's for when no code jumps to it, like `code_alloc`'s `near`.
-    near: usize = 0,
-    data: []const PlaceData = &.{},
-    code: []const PlaceCode = &.{},
-};
-
 /// Why `code_place` failed, for people.
 pub const PlaceProblem = extern struct {
     /// Which code failed, if `failed`. Else there wasn't room for it all in one place.
@@ -543,27 +209,6 @@ pub const PlaceProblem = extern struct {
 };
 
 pub const PlaceError = PatchError || error{OutOfReach};
-
-/// A name for an address, like a tweak's own `@data`. Extern so lists of them can be shared.
-pub const Name = extern struct {
-    ptr: [*]const u8,
-    len: usize,
-    address: usize,
-
-    pub fn of(name_: []const u8, address: usize) Name {
-        return .{ .ptr = name_.ptr, .len = name_.len, .address = address };
-    }
-
-    pub fn name(self: Name) []const u8 {
-        return self.ptr[0..self.len];
-    }
-
-    /// The first called `wanted`.
-    pub fn find(names: []const Name, wanted: []const u8) ?usize {
-        for (names) |n| if (std.mem.eql(u8, n.name(), wanted)) return n.address;
-        return null;
-    }
-};
 
 /// Why some location text didn't work, for people.
 pub const LocationProblem = tuft_text.Message(256);
@@ -590,9 +235,6 @@ pub const AllocError = error{
     OutOfReach,
 };
 
-/// What a page lets code do with it.
-pub const Protection = enum(u8) { no_access, read, read_write, read_execute, read_write_execute };
-
 pub const ProtectError = error{
     OutOfMemory,
     /// Not mapped, or Windows wouldn't change it.
@@ -600,14 +242,6 @@ pub const ProtectError = error{
 };
 
 pub const Watch = opaque {};
-
-pub const WatchKind = enum(u8) {
-    write,
-    /// Reads or writes, since the CPU can't watch reads alone.
-    access,
-    /// About to run. The length has to be 1.
-    execute,
-};
 
 pub const WatchError = error{
     /// No debug registers here, like when the game's being debugged.
@@ -623,35 +257,10 @@ pub const WatchError = error{
     OwnerGone,
 };
 
-/// Crosses by value, so never add fields; add a new fn.
-pub const WatchHit = struct {
-    /// What's watched.
-    address: usize,
-    /// The instruction that hit if known, else `ip`. For `execute`, the one about to run.
-    instruction: usize,
-    /// The CPU's ip, just past the instruction for `write` and `access`.
-    ip: usize,
-    thread: u32,
-};
-
 pub const AddressError = error{
     NotFound,
     Unreadable,
     InvalidAddress,
-};
-
-/// An address a plugin adds to the game's list. Its id gets the plugin's name in front.
-pub const AddressEntry = struct {
-    id: []const u8,
-    /// Location text, like `0x7FF6A0001000`, `game.exe+0x1234` or `sig("48 8B ??", Rip)`.
-    address: []const u8,
-    /// Pointers to follow from there, each one's offset added after.
-    offsets: []const i64 = &.{},
-    name: []const u8 = "",
-    /// What's there, like `u32` or a schema type's name. Empty if it doesn't say.
-    type: []const u8 = "",
-    /// Bytes, so addresses inside it are named after it. 0 is just the one.
-    size: u32 = 0,
 };
 
 pub const AddressAddError = error{
@@ -673,24 +282,10 @@ pub const ImageError = error{
     OwnerGone,
 };
 
-pub const ImageSize = struct {
-    width: u32 = 0,
-    height: u32 = 0,
-};
-
-/// Windows' own sounds, as the user set them up.
-pub const SystemSound = enum { default, info, warning, @"error", question, notification };
-
 pub const SoundError = error{
     OutOfMemory,
     /// Not a WAV file.
     InvalidSound,
-};
-
-/// ImGui's `ImTextureRef`, for `ImGui_Image` and co. A null `tex_data` can't be drawn.
-pub const TextureRef = extern struct {
-    tex_data: ?*anyopaque = null,
-    tex_id: u64 = 0,
 };
 
 // Files. Paths use forward slashes, like `C:/Game/data.pak`, and either slash works going in.
@@ -707,99 +302,6 @@ pub const VfsError = error{
     WrongKind,
     NotFound,
     OwnerGone,
-};
-
-pub const VfsEventKind = enum(u8) {
-    /// Before an open. The reply can redirect or refuse it.
-    open,
-    opened,
-    /// An open that failed, with its status.
-    failed,
-    /// After a read. Its data can be changed in place.
-    read,
-    /// Before a write. The reply can refuse it.
-    write,
-    /// The last handle to a file closed.
-    closed,
-};
-
-pub const VfsKinds = bitpack struct(u8) {
-    open: bool = false,
-    opened: bool = false,
-    failed: bool = false,
-    read: bool = false,
-    write: bool = false,
-    closed: bool = false,
-    _: u2 = 0,
-
-    pub fn has(self: VfsKinds, kind: VfsEventKind) bool {
-        return switch (kind) {
-            inline else => |k| @field(self, @tagName(k)),
-        };
-    }
-};
-
-pub const VfsWatchOptions = struct {
-    kinds: VfsKinds,
-    /// Like `C:/Game/data/*.pak`: `*` matches anything, slashes too, `?` one character. Case-insensitive. Empty is all.
-    pattern: []const u8 = "",
-    /// Also while the loader opens a DLL. It holds a lock then, so don't wait on other threads.
-    loader: bool = false,
-    /// Also existence checks like `GetFileAttributes`, as `open`s with `query` set.
-    queries: bool = false,
-};
-
-pub const VfsEvent = struct {
-    kind: VfsEventKind,
-    /// Where the file is. For `open`, where it'll be opened after any earlier redirect.
-    path: []const u8,
-    /// What the game asked for. The same as `path` unless it's redirected.
-    requested: []const u8,
-    /// The same for every handle to one open file. 0 for `open` and `failed`.
-    file: u64 = 0,
-    read_access: bool = false,
-    write_access: bool = false,
-    virtual: bool = false,
-    directory: bool = false,
-    /// An existence check, with no handle coming of it.
-    query: bool = false,
-    thread: u32 = 0,
-    /// Where a read or write starts. -1 for the file's current position.
-    offset: i64 = -1,
-    /// What a read got, which can be changed in place, or what a write writes, which can't.
-    data: []u8 = &.{},
-    /// The system's status for `failed`, an NTSTATUS on Windows.
-    status: u32 = 0,
-};
-
-pub const VfsDenial = enum(u8) { access_denied, not_found, sharing_violation, write_protected };
-
-/// What an `open` or `write` callback wants done. Left alone, it goes ahead.
-pub const VfsReply = extern struct {
-    /// 0 to go ahead, or a `VfsDenial` plus one.
-    deny: u8 = 0,
-    redirect_len: u16 = 0,
-    /// For `open`, where to open instead, which can be a virtual file.
-    redirect: [1024]u8 = undefined,
-
-    pub fn refuse(self: *VfsReply, why: VfsDenial) void {
-        self.deny = @backingInt(why) + 1;
-    }
-
-    pub fn redirectTo(self: *VfsReply, path: []const u8) error{InvalidPath}!void {
-        if (path.len > self.redirect.len) return error.InvalidPath;
-        @memcpy(self.redirect[0..path.len], path);
-        self.redirect_len = @intCast(path.len);
-    }
-
-    pub fn denial(self: *const VfsReply) ?VfsDenial {
-        if (self.deny == 0 or self.deny > 4) return null;
-        return @fromBackingInt(self.deny - 1);
-    }
-
-    pub fn redirected(self: *const VfsReply) ?[]const u8 {
-        return if (self.redirect_len == 0) null else self.redirect[0..@min(self.redirect_len, self.redirect.len)];
-    }
 };
 
 /// `C:/Game/*.pak` style matching, ignoring case and which slash.

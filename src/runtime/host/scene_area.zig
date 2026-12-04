@@ -138,17 +138,7 @@ pub fn show(e: Scene.Entity, kind: W.Scene.ComponentKind) void {
 
 /// As the plugin knows it.
 fn idOf(e: Scene.Entity) W.Scene.Id {
-    return .{ .kind = switch (e.kind) {
-        inline else => |k| @field(W.Scene.Kind, @tagName(k)),
-    }, .key = e.id };
-}
-
-/// Null for one from a newer API this Wraith doesn't know.
-fn kindOf(k: W.Scene.Kind) ?Scene.Kind {
-    return switch (k) {
-        _ => null,
-        inline else => |known| @field(Scene.Kind, @tagName(known)),
-    };
+    return .{ .kind = e.kind, .key = e.id };
 }
 
 /// Plugins' names by owner, copied for diagnostics. Under `names_lock`.
@@ -183,23 +173,11 @@ pub fn pluginName(owner: usize, buf: []u8) []const u8 {
 /// The scene, its entity `id`, and a lease so it's cleaned up once the plugin goes. Null if either's going.
 fn entityOf(loaded: *Loaded, id: W.Scene.Id) ?struct { *Scene, Scene.Entity, Owner.Lease } {
     const s = scene orelse return null;
-    const kind = kindOf(id.kind) orelse return null;
+    // One from a newer API this Wraith doesn't know
+    if (std.enums.tagName(W.Scene.Kind, id.kind) == null) return null;
     const lease = cleanup.lease(&loaded.owner) orelse return null;
     keepName(loaded);
-    return .{ s, .{ .owner = @intFromPtr(&loaded.owner), .kind = kind, .id = id.key }, lease };
-}
-
-comptime {
-    // `set` takes a plugin's bones as Wraith's own
-    const P = W.Scene.Bone;
-    const B = C.Bone;
-    if (@sizeOf(P) != @sizeOf(B) or @offsetOf(P, "name") != @offsetOf(B, "name") or @offsetOf(P, "friendly") != @offsetOf(B, "friendly") or @offsetOf(P, "parent") != @offsetOf(B, "parent"))
-        @compileError("Scene.Bone and the scene's Bone differ");
-    // And their rest poses as its own
-    const T = W.Posing.Transform;
-    const R = C.RestBone;
-    if (@sizeOf(T) != @sizeOf(R) or @offsetOf(T, "position") != @offsetOf(R, "position") or @offsetOf(T, "rotation") != @offsetOf(R, "rotation") or @offsetOf(T, "scale") != @offsetOf(R, "scale"))
-        @compileError("Posing.Transform and the scene's RestBone differ");
+    return .{ s, .{ .owner = @intFromPtr(&loaded.owner), .kind = id.kind, .id = id.key }, lease };
 }
 
 pub const Impl = struct {
@@ -208,17 +186,14 @@ pub const Impl = struct {
         defer lease.end();
         const result = switch (component) {
             .name => |text| s.set(C.Name, &s.name, e, .{ .text = text }),
-            .parent => |id| s.set(C.Parent, &s.parent, e, .{ .kind = kindOf(id.kind) orelse return, .id = id.key }),
+            .parent => |id| s.set(C.Parent, &s.parent, e, id),
             .transform => |m| s.set(C.Transform, &s.transform, e, .{ .world = m }),
             .friendly => |text| s.set(C.Friendly, &s.friendly, e, .{ .text = text }),
-            // The same fields: a name, a friendly name, then a parent
-            .skeleton => |bones| s.set(C.Skeleton, &s.skeleton, e, .{ .bones = @ptrCast(bones) }),
+            .skeleton => |bones| s.set(C.Skeleton, &s.skeleton, e, .{ .bones = bones }),
             .attachment => |bone| s.set(C.Attachment, &s.attachment, e, .{ .bone = bone }),
-            .camera => |cam| s.set(C.Camera, &s.camera, e, .{ .projection = cam.projection, .fov = cam.fov, .near = cam.near, .far = cam.far }),
-            // The same fields, a name, a mesh then a toggle
-            .shapes => |list| s.set(C.Shapes, &s.shapes, e, .{ .shapes = @ptrCast(list) }),
-            // The same fields: a position, a rotation, then a scale
-            .rest => |list| s.set(C.Rest, &s.rest, e, .{ .locals = @ptrCast(list) }),
+            .camera => |cam| s.set(C.Camera, &s.camera, e, cam),
+            .shapes => |list| s.set(C.Shapes, &s.shapes, e, .{ .shapes = list }),
+            .rest => |list| s.set(C.Rest, &s.rest, e, .{ .locals = list }),
         };
         result catch log.warn("Out of memory for a plugin's scene", .{});
     }
@@ -270,15 +245,6 @@ pub const Impl = struct {
         };
     }
 };
-
-comptime {
-    // `set` hands the API's bones on as the scene's
-    std.debug.assert(@sizeOf(W.Scene.Bone) == @sizeOf(C.Bone));
-    std.debug.assert(@offsetOf(W.Scene.Bone, "name") == @offsetOf(C.Bone, "name"));
-    std.debug.assert(@offsetOf(W.Scene.Bone, "parent") == @offsetOf(C.Bone, "parent"));
-    std.debug.assert(@sizeOf(W.Scene.Shape) == @sizeOf(C.Shape));
-    for (.{ "name", "mesh", "toggle" }) |f| std.debug.assert(@offsetOf(W.Scene.Shape, f) == @offsetOf(C.Shape, f));
-}
 
 test "a plugin's entities go as it does" {
     const testing = std.testing;

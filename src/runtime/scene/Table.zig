@@ -6,7 +6,7 @@ const sync = @import("tuft_sys").sync;
 const Atomic = @import("tuft_arch").atomic.Value;
 
 /// What an entity is, so a plugin's ids of different kinds never clash.
-pub const Kind = enum(u8) { camera, character, object };
+pub const Kind = @import("wraith_api").wraith.Scene.Kind;
 
 pub const Entity = struct {
     /// The plugin it's from, by its owner's address

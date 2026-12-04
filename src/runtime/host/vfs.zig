@@ -4,6 +4,7 @@ const std = @import("std");
 const Atomic = @import("tuft_arch").atomic.Value;
 
 const api = @import("wraith_api");
+const sal = api.salamander;
 
 const host = @import("root.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
@@ -119,16 +120,13 @@ const W = api.wraith;
 /// From `vfs.sal`, kept till the watch stops.
 pub const Handler = W.Vfs.Handler;
 
-/// What a handler said, with a read's new bytes if it gave some.
-const Reply = struct {
-    reply: api.VfsReply = .{},
-    data: []const u8 = &.{},
-};
+/// What a handler said, as it crossed. Good till the handler's next call.
+const Reply = W.Vfs.Reply.salamander_raw;
 
 pub const Watch = struct {
     loaded: *Loaded,
     pattern: []u8,
-    options: api.VfsWatchOptions,
+    options: W.Vfs.WatchOptions,
     /// Null once it's not ours to release.
     handler: ?Handler,
     subs: Subs = .{},
@@ -169,64 +167,40 @@ pub const Watch = struct {
         return if (requested) |r| api.vfsMatches(self.pattern, r) else false;
     }
 
-    fn call(self: *Watch, event: api.VfsEvent) Reply {
-        const f = self.handler orelse return .{};
-        const got = f.invoke(.{.{
-            .kind = switch (event.kind) {
-                inline else => |k| @field(W.Vfs.EventKind, @tagName(k)),
-            },
-            .path = .init(event.path),
-            .requested = .init(event.requested),
-            .file = event.file,
-            .read_access = event.read_access,
-            .write_access = event.write_access,
-            .virtual = event.virtual,
-            .directory = event.directory,
-            .query = event.query,
-            .thread = event.thread,
-            .offset = event.offset,
-            .data = .init(event.data),
-            .status = event.status,
-        }});
-        var out: Reply = .{};
-        switch (got.deny) {
-            inline .access_denied, .not_found, .sharing_violation, .write_protected => |d| out.reply.refuse(@field(api.VfsDenial, @tagName(d))),
-            else => {},
-        }
-        out.reply.redirectTo(got.redirect.get()) catch log.warn("{s} redirected {s} to a path that's too long", .{ self.loaded.name, event.path });
-        if (got.replace) out.data = got.data.get();
-        return out;
+    fn call(self: *Watch, event: W.Vfs.Event) Reply {
+        const f = self.handler orelse return std.mem.zeroes(Reply);
+        // Nothing's copied, so nothing's allocated
+        var none: std.heap.FixedBufferAllocator = .init(&.{});
+        return f.invoke(.{sal.toWire(W.Vfs.Event.salamander_raw, none.allocator(), event) catch unreachable});
     }
 
-    fn fileEvent(kind: api.VfsEventKind, f: *const tuft_vfs.File) api.VfsEvent {
-        return .{
-            .kind = kind,
-            .path = f.path,
-            .requested = f.requested orelse f.path,
-            .file = f.id,
-            .read_access = f.access.read,
-            .write_access = f.access.write or f.access.append,
-            .virtual = f.kind == .virtual,
-            .directory = f.directory,
-            .thread = f.thread,
-        };
+    /// One with nothing but these set.
+    fn eventOf(kind: W.Vfs.EventKind, path: []const u8, requested: []const u8, thread: u32) W.Vfs.Event {
+        return .{ .kind = kind, .path = path, .requested = requested, .file = 0, .read_access = false, .write_access = false, .virtual = false, .directory = false, .query = false, .thread = thread, .offset = -1, .data = &.{}, .status = 0 };
+    }
+
+    fn fileEvent(kind: W.Vfs.EventKind, f: *const tuft_vfs.File) W.Vfs.Event {
+        var e = eventOf(kind, f.path, f.requested orelse f.path, f.thread);
+        e.file = f.id;
+        e.read_access = f.access.read;
+        e.write_access = f.access.write or f.access.append;
+        e.virtual = f.kind == .virtual;
+        e.directory = f.directory;
+        return e;
     }
 
     fn onOpen(self: *Watch, req: *tuft_vfs.OpenRequest) void {
         if (req.query and !self.options.queries) return;
         if (!self.wants(req.path, req.requested)) return;
-        const reply = self.call(.{
-            .kind = .open,
-            .path = req.path,
-            .requested = req.requested,
-            .read_access = req.access.read,
-            .write_access = req.access.write or req.access.append,
-            .directory = req.directory orelse false,
-            .query = req.query,
-            .thread = req.thread,
-        });
-        if (reply.reply.denial()) |d| return req.deny(denialOf(d));
-        if (reply.reply.redirected()) |to| req.redirect(to) catch log.warn("{s} redirected {s} to a path that isn't a full one: {s}", .{ self.loaded.name, req.path, to });
+        var e = eventOf(.open, req.path, req.requested, req.thread);
+        e.read_access = req.access.read;
+        e.write_access = req.access.write or req.access.append;
+        e.directory = req.directory orelse false;
+        e.query = req.query;
+        const reply = self.call(e);
+        if (denialOf(reply.deny)) |d| return req.deny(d);
+        const to = reply.redirect.get();
+        if (to.len > 0) req.redirect(to) catch log.warn("{s} redirected {s} to a path that isn't a full one: {s}", .{ self.loaded.name, req.path, to });
     }
 
     fn onOpened(self: *Watch, f: *const tuft_vfs.File) void {
@@ -236,7 +210,10 @@ pub const Watch = struct {
     fn onFailed(self: *Watch, req: *const tuft_vfs.OpenRequest, status: u32) void {
         if (req.query and !self.options.queries) return;
         if (!self.wants(req.path, req.requested)) return;
-        _ = self.call(.{ .kind = .failed, .path = req.path, .requested = req.requested, .thread = req.thread, .query = req.query, .status = status });
+        var e = eventOf(.failed, req.path, req.requested, req.thread);
+        e.query = req.query;
+        e.status = status;
+        _ = self.call(e);
     }
 
     fn onRead(self: *Watch, r: *tuft_vfs.Read) void {
@@ -246,9 +223,10 @@ pub const Watch = struct {
         e.offset = if (r.offset) |o| @intCast(o) else -1;
         e.data = r.data;
         const reply = self.call(e);
-        if (reply.data.len > 0) {
-            const n = @min(reply.data.len, r.data.len);
-            @memcpy(r.data[0..n], reply.data[0..n]);
+        if (reply.replace) {
+            const data = reply.data.get();
+            const n = @min(data.len, r.data.len);
+            @memcpy(r.data[0..n], data[0..n]);
         }
     }
 
@@ -259,7 +237,7 @@ pub const Watch = struct {
         e.offset = if (w.offset) |o| @intCast(o) else -1;
         e.data = @constCast(w.data);
         const reply = self.call(e);
-        if (reply.reply.denial()) |d| w.deny(denialOf(d));
+        if (denialOf(reply.deny)) |d| w.deny(d);
     }
 
     fn onClosed(self: *Watch, f: *const tuft_vfs.File) void {
@@ -267,8 +245,10 @@ pub const Watch = struct {
     }
 };
 
-fn denialOf(d: api.VfsDenial) tuft_vfs.Denial {
+/// Tuft's own, which can't know the API. Null to go ahead.
+fn denialOf(d: W.Vfs.Denial) ?tuft_vfs.Denial {
     return switch (d) {
+        .none, _ => null,
         inline else => |tag| @field(tuft_vfs.Denial, @tagName(tag)),
     };
 }
@@ -276,14 +256,14 @@ fn denialOf(d: api.VfsDenial) tuft_vfs.Denial {
 var watches: host.Owned(Watch) = .{};
 
 /// Through `vfs.sal`. Released if it fails.
-pub fn watch(loaded: *Loaded, options: api.VfsWatchOptions, handler: Handler) api.VfsError!*Watch {
+pub fn watch(loaded: *Loaded, options: W.Vfs.WatchOptions, handler: Handler) api.VfsError!*Watch {
     return subscribe(loaded, options, handler) catch |err| {
         handler.release();
         return err;
     };
 }
 
-fn subscribe(loaded: *Loaded, options: api.VfsWatchOptions, handler: Handler) api.VfsError!*Watch {
+fn subscribe(loaded: *Loaded, options: W.Vfs.WatchOptions, handler: Handler) api.VfsError!*Watch {
     const vfs = try vfsOrFail();
     const allocator = loaded.allocator;
     const w = try allocator.create(Watch);

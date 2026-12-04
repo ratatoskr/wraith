@@ -97,12 +97,11 @@ test {
     _ = @import("../scene/components.zig");
     _ = @import("../scene/Undo.zig");
     _ = @import("../scene/Live.zig");
-    _ = @import("../scene/edits.zig");
+    _ = @import("../scene/kept.zig");
     _ = @import("../posing/Posing.zig");
     _ = @import("../posing/Animation.zig");
     _ = animation;
     _ = @import("../posing/pose.zig");
-    _ = @import("../posing/components.zig");
     _ = @import("../posing/pose_file.zig");
     _ = @import("../posing/ik.zig");
     _ = @import("../posing/Solvers.zig");

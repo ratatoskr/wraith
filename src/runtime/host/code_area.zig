@@ -17,7 +17,6 @@ const W = api.wraith;
 pub const Addresses = W.Addresses;
 pub const Code = W.Code;
 pub const Patch = W.Patch;
-const SalName = W.Addresses.Name;
 
 const allocator = core.heap.main;
 const local = mem.Memory.local;
@@ -28,13 +27,6 @@ const nobody: *Loaded = undefined;
 
 fn explain(err: anytype, comptime fmt: []const u8, args: anytype) @TypeOf(err) {
     return sal.host().explain(err, fmt, args);
-}
-
-/// `names` as the API's, pointing into them, in `a`.
-fn namesOf(a: std.mem.Allocator, names: []const SalName) error{OutOfMemory}![]api.Name {
-    const out = try a.alloc(api.Name, names.len);
-    for (names, out) |n, *o| o.* = .of(n.name, n.address);
-    return out;
 }
 
 // Addresses
@@ -55,12 +47,9 @@ pub const AddressesImpl = struct {
         return host.addresses.get(loaded, id) catch |err| addressError(err);
     }
 
-    pub fn resolve(loaded: *Loaded, text: []const u8, names: []const SalName) sal.Plain(Addresses, "resolve") {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const scope = namesOf(arena.allocator(), names) catch return error.Failed;
+    pub fn resolve(loaded: *Loaded, text: []const u8, names: []const host.addresses.Name) sal.Plain(Addresses, "resolve") {
         var problem: api.LocationProblem = .{};
-        return host.addresses.resolve(loaded, text, scope, &problem) catch |err| {
+        return host.addresses.resolve(loaded, text, names, &problem) catch |err| {
             const e = addressError(err);
             if (problem.message().len == 0) return e;
             return explain(e, "{s}", .{problem.message()});
@@ -68,26 +57,16 @@ pub const AddressesImpl = struct {
     }
 
     pub fn add(loaded: *Loaded, entry: W.Addresses.Entry) sal.Plain(Addresses, "add") {
-        host.addresses.add(loaded, .{
-            .id = entry.id,
-            .address = entry.address,
-            .offsets = entry.offsets,
-            .name = entry.name,
-            .type = entry.type,
-            .size = entry.size,
-        }) catch |err| return addressError(err);
+        host.addresses.add(loaded, entry) catch |err| return addressError(err);
     }
 
     pub fn remove(loaded: *Loaded, id: []const u8) void {
         host.addresses.remove(loaded, id);
     }
 
-    pub fn find(loaded: *Loaded, text: []const u8, names: []const SalName) sal.Plain(Addresses, "find") {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const scope = namesOf(arena.allocator(), names) catch return error.Failed;
+    pub fn find(loaded: *Loaded, text: []const u8, names: []const host.addresses.Name) sal.Plain(Addresses, "find") {
         var problem: api.LocationProblem = .{};
-        const found = host.addresses.find(loaded, text, scope, &problem) catch |err| {
+        const found = host.addresses.find(loaded, text, names, &problem) catch |err| {
             const e = addressError(err);
             if (problem.message().len == 0) return e;
             return explain(e, "{s}", .{problem.message()});
@@ -160,29 +139,20 @@ pub const CodeImpl = struct {
     }
 
     pub fn patch(loaded: *Loaded, target: usize, source: []const u8, options: W.Patch.Options) sal.Plain(Code, "patch") {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const names = namesOf(arena.allocator(), options.names) catch return error.Failed;
         var problem: api.AsmProblem = .{};
-        const p = host.code.patchAsm(loaded, target, source, .{ .size = options.size, .expect = options.expect, .names = names }, &problem) catch |err| return asmFailed(err, &problem);
+        const p = host.code.patchAsm(loaded, target, source, options, &problem) catch |err| return asmFailed(err, &problem);
         return patchMade(loaded, p, options.disabled);
     }
 
     pub fn patchBytes(loaded: *Loaded, target: usize, bytes: []const u8, options: W.Patch.Options) sal.Plain(Code, "patchBytes") {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const names = namesOf(arena.allocator(), options.names) catch return error.Failed;
-        const p = host.code.patch(loaded, target, bytes, .{ .expect = options.expect, .names = names }) catch |err| return codeError(err);
+        const p = host.code.patch(loaded, target, bytes, options) catch |err| return codeError(err);
         return patchMade(loaded, p, options.disabled);
     }
 
     pub fn inject(loaded: *Loaded, target: usize, source: []const u8, options: W.Patch.Options) sal.Plain(Code, "inject") {
         const t = wraith.tablesOf(loaded) orelse return error.Failed;
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const names = namesOf(arena.allocator(), options.names) catch return error.Failed;
         var problem: api.AsmProblem = .{};
-        const h = host.hooks.createInject(loaded, target, source, .{ .names = names }, &problem) catch |err| return asmFailed(err, &problem);
+        const h = host.hooks.createInject(loaded, target, source, options, &problem) catch |err| return asmFailed(err, &problem);
         if (!options.disabled) host.hooks.enable(nobody, h) catch |err| {
             host.hooks.destroy(nobody, h);
             return codeError(err);
@@ -200,32 +170,12 @@ pub const CodeImpl = struct {
 
     pub fn place(loaded: *Loaded, request: W.Code.PlaceRequest) sal.Plain(Code, "place") {
         const t = wraith.tablesOf(loaded) orelse return error.Failed;
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const data_in = request.data;
-        const code_in = request.code;
-        const data = a.alloc(api.PlaceData, data_in.len) catch return error.Failed;
-        for (data_in, data) |d, *out| {
-            const names = a.alloc(api.Name, d.names.len) catch return error.Failed;
-            for (d.names, names) |n, *o| o.* = .of(n.name, n.offset);
-            out.* = .of(d.size, names);
-            if (d.alignment > 0) out.alignment = d.alignment;
-        }
-        const code = a.alloc(api.PlaceCode, code_in.len) catch return error.Failed;
-        for (code_in, code) |c, *out| out.* = .of(c.target, c.source, .{
-            .inject = c.inject,
-            .size = c.size,
-            .expect = c.expect,
-            .names = namesOf(a, c.names) catch return error.Failed,
-        });
-
         const out = scratch.begin();
-        const data_out = out.alloc(usize, data.len) catch return error.Failed;
-        const made = a.alloc(*api.Patch, code.len) catch return error.Failed;
-        const patches = out.alloc(sal.Object(Patch), code.len) catch return error.Failed;
+        const data_out = out.alloc(usize, request.data.len) catch return error.Failed;
+        const made = out.alloc(*api.Patch, request.code.len) catch return error.Failed;
+        const patches = out.alloc(sal.Object(Patch), request.code.len) catch return error.Failed;
         var problem: api.PlaceProblem = .{};
-        host.code.place(loaded, .{ .near = request.near, .data = data, .code = code }, data_out, made, &problem) catch |err| {
+        host.code.place(loaded, request, data_out, made, &problem) catch |err| {
             if (!problem.failed) {
                 if (err == error.OutOfReach) return explain(error.OutOfReach, "no room for {d} bytes of code and data together", .{problem.bytes});
                 return codeError(err);
@@ -353,7 +303,7 @@ const tests = struct {
         try testing.expectError(error.InvalidId, list.add(.{ .id = "h p", .address = "0x1" }));
         try testing.expectEqual(@intFromPtr(&value), try list.get("kai.hp"));
 
-        const names = [_]SalName{.{ .name = "mine", .address = 0x40 }};
+        const names = [_]host.addresses.Name{.{ .name = "mine", .address = 0x40 }};
         try testing.expectEqual(0x48, try list.resolve("mine + 8", &names));
         try testing.expectError(error.InvalidAddress, list.resolve("nobody", &.{}));
         try testing.expectEqualStrings("there's no nobody", sal.host().explanation("InvalidAddress"));

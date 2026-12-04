@@ -17,9 +17,11 @@ pub const Table = @import("Table.zig").Table;
 pub const Stats = @import("Table.zig").Stats;
 pub const Undo = @import("Undo.zig");
 pub const Live = @import("Live.zig").Live;
-pub const edit_kinds = @import("edits.zig");
-/// The player's moves, each from where the game has it, in its own axes.
-pub const Placements = edit_kinds.Edits(edit_kinds.Transform);
+pub const kept = @import("kept.zig");
+pub const Kept = kept.Kept;
+const transforms = @import("transform.zig");
+const api = @import("wraith_api");
+pub const Local = transforms.Local;
 
 /// Frames its plugin sets something in, before an entity it's stopped setting goes.
 pub const stale_frames = 120;
@@ -34,8 +36,8 @@ epoch: Atomic(u64) = .init(1),
 
 name: Table(components.Name),
 friendly: Table(components.Friendly),
-/// The player's moves of what plugins let them move, any kind. Undoable, saved as `placement` edits.
-placements: Table(Placements),
+/// The player's moves of what plugins let them move, any kind, from where the game has them.
+placements: kept.Typed(api.wraith.Scene.Placement),
 /// Where the game has each movable entity this frame, before the player's move.
 game_placed: Live(Mat4),
 parent: Table(components.Parent),
@@ -49,8 +51,8 @@ rest: Table(components.Rest),
 /// Every table, so removing an entity reaches them all. Under `tables_lock`.
 tables_lock: sync.RwLock = .{},
 tables: std.ArrayList(AnyTable) = .empty,
-/// The player's edits, every kind, for what's the same whatever the kind. Under `tables_lock`.
-edit_tables: std.ArrayList(edit_kinds.AnyEdits) = .empty,
+/// The player's components, every type. Under `tables_lock`.
+kepts: std.ArrayList(*Kept) = .empty,
 
 /// The epochs views are open in, and how many in each. Under `views_lock`.
 views_lock: sync.Mutex = .{},
@@ -163,7 +165,7 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
         .shapes = .init(allocator),
         .rest = .init(allocator),
         .friendly = .init(allocator),
-        .placements = .init(allocator),
+        .placements = .init(allocator, "Wraith.Scene.Placement"),
         .game_placed = .init(allocator),
     };
     errdefer self.tables.deinit(allocator);
@@ -176,8 +178,7 @@ pub fn init(self: *Scene, allocator: std.mem.Allocator) error{OutOfMemory}!void 
     try self.add(components.Shapes, &self.shapes);
     try self.add(components.Rest, &self.rest);
     try self.add(components.Friendly, &self.friendly);
-    self.placements.undoable = true;
-    try self.addEdits(edit_kinds.Transform, "placement", &self.placements);
+    try self.keep(&self.placements.kept);
     try self.addLive(Mat4, &self.game_placed, "Game placements");
 }
 
@@ -196,7 +197,7 @@ pub fn deinit(self: *Scene) void {
     self.game_placed.deinit();
     self.undo.deinit();
     self.tables.deinit(self.allocator);
-    self.edit_tables.deinit(self.allocator);
+    self.kepts.deinit(self.allocator);
     self.views.deinit(self.allocator);
     self.seen.deinit(self.allocator);
     self.plugins.deinit(self.allocator);
@@ -220,8 +221,8 @@ pub fn drop(self: *Scene, t: *anyopaque) void {
     self.undo.forgetTable(t);
     self.tables_lock.lock();
     defer self.tables_lock.unlock();
-    for (self.edit_tables.items, 0..) |a, i| if (a.ctx == t) {
-        _ = self.edit_tables.orderedRemove(i);
+    for (self.kepts.items, 0..) |k, i| if (@as(*anyopaque, &k.table) == t) {
+        _ = self.kepts.orderedRemove(i);
         break;
     };
     for (self.tables.items, 0..) |a, i| if (a.ctx == t) {
@@ -230,52 +231,69 @@ pub fn drop(self: *Scene, t: *anyopaque) void {
     };
 }
 
-/// A kind of the player's edits, by the name it's saved under. `drop` it before the table goes.
-pub fn addEdits(self: *Scene, comptime K: type, name: []const u8, t: *Table(edit_kinds.Edits(K))) error{OutOfMemory}!void {
+/// A type of the player's components. `drop` its table before it goes.
+pub fn keep(self: *Scene, k: *Kept) error{OutOfMemory}!void {
     self.tables_lock.lock();
     defer self.tables_lock.unlock();
-    try self.edit_tables.ensureUnusedCapacity(self.allocator, 1);
-    // Shown by its name, since its type's the same as other kinds'
-    var any: AnyTable = .of(edit_kinds.Edits(K), t);
-    any.name = name;
+    try self.kepts.ensureUnusedCapacity(self.allocator, 1);
+    var any: AnyTable = .of(kept.Bag, &k.table);
+    any.name = k.type.shortName();
     try self.tables.append(self.allocator, any);
-    self.edit_tables.appendAssumeCapacity(.of(K, name, t));
+    self.kepts.appendAssumeCapacity(k);
 }
 
-/// The edit tables, copied so they can be used without the lock.
-fn editTables(self: *Scene, buf: []edit_kinds.AnyEdits) []edit_kinds.AnyEdits {
+/// The kept type with the hash of `name`'s, if one's been kept.
+pub fn keptType(self: *Scene, hash: u64) ?*Kept {
     self.tables_lock.lockShared();
     defer self.tables_lock.unlockShared();
-    const n = @min(buf.len, self.edit_tables.items.len);
-    @memcpy(buf[0..n], self.edit_tables.items[0..n]);
+    for (self.kepts.items) |k| if (k.type.hash == hash) return k;
+    return null;
+}
+
+/// The kept types, copied so they can be used without the lock.
+fn keptTypes(self: *Scene, buf: []*Kept) []*Kept {
+    self.tables_lock.lockShared();
+    defer self.tables_lock.unlockShared();
+    const n = @min(buf.len, self.kepts.items.len);
+    @memcpy(buf[0..n], self.kepts.items[0..n]);
     return buf[0..n];
 }
 
-const max_edit_tables = 16;
+const max_kept = 32;
 
-/// Whether the player's edited `e` in any way.
+/// Whether the player's edited `e`, in what a reset takes off.
 pub fn hasEdits(self: *Scene, e: Entity) bool {
-    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
-    for (self.editTables(&buf)) |t| if (t.has(t.ctx, self, e)) return true;
+    var buf: [max_kept]*Kept = undefined;
+    for (self.keptTypes(&buf)) |k| if (k.type.saved and k.has(self, e)) return true;
     return false;
 }
 
-/// Every edit of `e`'s off, undoably.
+/// Every edit of `e`'s a reset takes off, undoably.
 pub fn clearEdits(self: *Scene, e: Entity) void {
-    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
-    for (self.editTables(&buf)) |t| t.clear(t.ctx, self, e);
+    var buf: [max_kept]*Kept = undefined;
+    for (self.keptTypes(&buf)) |k| if (k.type.saved) k.clear(self, e);
 }
 
-/// Every edit of `e`'s, by table, with what they point at in `a`.
-pub fn saveEdits(self: *Scene, e: Entity, a: std.mem.Allocator, out: *std.ArrayList(edit_kinds.Saved)) error{OutOfMemory}!void {
-    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
-    for (self.editTables(&buf)) |t| try t.save(t.ctx, t.name, self, e, a, out);
+/// `e`'s edits as JSON in `a`, an object by type name then key. Null for none.
+pub fn saveEdits(self: *Scene, e: Entity, a: std.mem.Allocator) error{OutOfMemory}!?std.json.Value {
+    var buf: [max_kept]*Kept = undefined;
+    var out: std.json.ObjectMap = .empty;
+    for (self.keptTypes(&buf)) |k| if (k.type.saved) {
+        if (try k.save(self, e, a)) |v| try out.put(a, k.type.name, v);
+    };
+    return if (out.count() == 0) null else .{ .object = out };
 }
 
-/// `saved` in place of `e`'s edits, each into its table by name. Undoably.
-pub fn loadEdits(self: *Scene, e: Entity, saved: []const edit_kinds.Saved) error{OutOfMemory}!void {
-    var buf: [max_edit_tables]edit_kinds.AnyEdits = undefined;
-    for (self.editTables(&buf)) |t| try t.load(t.ctx, t.name, self, e, saved);
+/// `saved`, like `saveEdits` gives, in place of `e`'s edits, undoably. Types not kept are left out.
+pub fn loadEdits(self: *Scene, e: Entity, saved: std.json.Value) error{OutOfMemory}!void {
+    var buf: [max_kept]*Kept = undefined;
+    const object = switch (saved) {
+        .object => |o| o,
+        else => return self.clearEdits(e),
+    };
+    for (self.keptTypes(&buf)) |k| if (k.type.saved) {
+        if (object.get(k.type.name)) |v| try k.load(self, e, v) else k.clear(self, e);
+    };
 }
 
 /// Gives `e` a value in `table`. Undoable tables journal it.
@@ -345,9 +363,8 @@ pub fn place(self: *Scene, e: Entity, to_world: *Mat4) bool {
     self.game_placed.write(e, &.{to_world.*}) catch {};
     const v = self.view();
     defer v.end();
-    const got = v.get(Placements, &self.placements, e) orelse return false;
-    const moved = got.value.find("", "") orelse return false;
-    to_world.* = moved.on(to_world.*);
+    const moved = self.placements.get(v, e, "") orelse return false;
+    to_world.* = transforms.matrix(moved.move).mul(to_world.*);
     return true;
 }
 
@@ -357,13 +374,14 @@ pub fn gamePlacement(self: *Scene, e: Entity) ?Mat4 {
 }
 
 /// Its move from where the game has it, in its own axes.
-pub fn placement(self: *Scene, e: Entity) ?edit_kinds.Transform.Value {
-    return (edit_kinds.get(edit_kinds.Transform, self, &self.placements, e, "", "") orelse return null).value;
+pub fn placement(self: *Scene, e: Entity) ?Local {
+    return (self.placements.value(self, e, "") orelse return null).move;
 }
 
-/// Moves it, or puts it back where the game has it for null.
-pub fn setPlacement(self: *Scene, e: Entity, local: ?edit_kinds.Transform.Value) void {
-    edit_kinds.put(edit_kinds.Transform, self, &self.placements, e, "", "", if (local) |l| .{ .value = l } else null);
+/// Moves it, or puts it back where the game has it for null or no move.
+pub fn setPlacement(self: *Scene, e: Entity, local: ?Local) void {
+    const l = local orelse return self.placements.put(self, e, "", null);
+    self.placements.put(self, e, "", if (transforms.isNothing(l)) null else .{ .move = l });
 }
 
 pub fn saw(self: *Scene, e: Entity) void {
@@ -528,9 +546,9 @@ test "removing an entity takes every component, a system's own too" {
 test "an entity goes stale only in frames its plugin's setting things" {
     const s = try testScene();
     defer freeScene(s);
-    const kept: Entity = .{ .owner = 1, .kind = .object, .id = 1 };
+    const still: Entity = .{ .owner = 1, .kind = .object, .id = 1 };
     const left: Entity = .{ .owner = 1, .kind = .object, .id = 2 };
-    try s.set(components.Name, &s.name, kept, .{ .text = "posed" });
+    try s.set(components.Name, &s.name, still, .{ .text = "posed" });
     try s.set(components.Name, &s.name, left, .{ .text = "left" });
     // A pause: the plugin sets nothing, however long, and nothing goes
     for (0..stale_frames * 3) |_| s.advance();
@@ -541,12 +559,12 @@ test "an entity goes stale only in frames its plugin's setting things" {
     }
     // Running again, it keeps setting one and not the other
     for (0..stale_frames + expire_every) |_| {
-        s.saw(kept);
+        s.saw(still);
         s.advance();
     }
     const v = s.view();
     defer v.end();
-    try testing.expect(v.get(components.Name, &s.name, kept) != null);
+    try testing.expect(v.get(components.Name, &s.name, still) != null);
     try testing.expectEqual(null, v.get(components.Name, &s.name, left));
 }
 

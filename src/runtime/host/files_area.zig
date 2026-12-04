@@ -418,13 +418,7 @@ pub const VfsImpl = struct {
             handler.release();
             return error.Failed;
         };
-        const k = options.kinds;
-        const w = host.vfs.watch(loaded, .{
-            .kinds = .{ .open = k.open, .opened = k.opened, .failed = k.failed, .read = k.read, .write = k.write, .closed = k.closed },
-            .pattern = options.pattern,
-            .loader = options.loader,
-            .queries = options.queries,
-        }, handler) catch |err| return vfsError(err);
+        const w = host.vfs.watch(loaded, options, handler) catch |err| return vfsError(err);
         return .init(w, t.vfs_watch);
     }
 };
@@ -579,13 +573,11 @@ const Load = struct {
 
 pub const ImageImpl = struct {
     pub fn dimensions(h: *Held) W.Image.Size {
-        const s = host.images.size(h.loaded, h.image);
-        return .{ .width = s.width, .height = s.height };
+        return host.images.size(h.loaded, h.image);
     }
 
     pub fn texture(h: *Held) W.TextureRef {
-        const ref = host.images.textureOf(h.loaded, h.image);
-        return .{ .data = @intFromPtr(ref.tex_data), .id = ref.tex_id };
+        return host.images.textureOf(h.loaded, h.image);
     }
 
     pub fn destroy(h: *Held) void {

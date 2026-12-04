@@ -18,6 +18,7 @@ const camera_area = @import("camera_area.zig");
 const game_area = @import("game_area.zig");
 const Camera = @import("../camera/Camera.zig");
 const PosingSystem = @import("../posing/Posing.zig");
+const Animation = @import("../posing/Animation.zig");
 const Scene = @import("../scene/Scene.zig");
 const C = Scene.components;
 const Entity = Scene.Entity;
@@ -30,18 +31,14 @@ fn Ret(comptime name: []const u8) type {
     return sal.Plain(Area, name);
 }
 
+/// Null for a kind from a newer API this Wraith doesn't know.
 fn entityOf(r: W.Studio.Ref) ?Entity {
-    const kind: Scene.Kind = switch (r.kind) {
-        _ => return null,
-        inline else => |k| @field(Scene.Kind, @tagName(k)),
-    };
-    return .{ .owner = @intCast(r.owner), .kind = kind, .id = r.key };
+    if (std.enums.tagName(W.Scene.Kind, r.kind) == null) return null;
+    return .{ .owner = @intCast(r.owner), .kind = r.kind, .id = r.key };
 }
 
 fn refOf(e: Entity) W.Studio.Ref {
-    return .{ .owner = e.owner, .kind = switch (e.kind) {
-        inline else => |k| @field(W.Scene.Kind, @tagName(k)),
-    }, .key = e.id };
+    return .{ .owner = e.owner, .kind = e.kind, .key = e.id };
 }
 
 /// Posing, on the render thread, for a change.
@@ -180,7 +177,7 @@ pub const Impl = struct {
         const id = if (solver.len > 0) solver else "wraith.ccd";
         const info = (p.solvers.info(id, a) catch return error.Failed) orelse return error.NotFound;
         if (p.posed.at(e, 0) == null) return error.NotPosed;
-        p.setChain(e, p.newChain(e, list, tip, info, if (count > 0) count else null, game_area.metre()));
+        p.setChain(e, tip, p.newChain(e, list, tip, info, if (count > 0) count else null, game_area.metre()));
     }
 
     pub fn setIkTarget(_: *Loaded, r: W.Studio.Ref, tip: []const u8, position: math.Vec3) Ret("setIkTarget") {
@@ -190,7 +187,7 @@ pub const Impl = struct {
         var c = p.chainFor(e, tip, a) orelse return error.NotFound;
         const from_world = toWorld(p.scene, e).inverse() orelse Mat4.identity;
         c.target.position = if (c.space == .character) from_world.transformPoint(position) else position;
-        p.setChain(e, c);
+        p.setChain(e, tip, c);
     }
 
     pub fn setIkWeight(_: *Loaded, r: W.Studio.Ref, tip: []const u8, weight: f32) Ret("setIkWeight") {
@@ -198,7 +195,7 @@ pub const Impl = struct {
         const e = try character(p, r);
         var c = p.chainFor(e, tip, scratch.begin()) orelse return error.NotFound;
         c.weight = std.math.clamp(weight, 0, 1);
-        p.setChain(e, c);
+        p.setChain(e, tip, c);
     }
 
     pub fn removeChain(_: *Loaded, r: W.Studio.Ref, tip: []const u8) Ret("removeChain") {
@@ -265,13 +262,13 @@ pub const Impl = struct {
         const p = posing_area.posing orelse return null;
         const e = character(p, r) catch return null;
         const x = p.clipOf(e, scratch.begin()) orelse return null;
-        return .{ .clip = x.clip, .time = x.at(core.timing.now()), .length = x.clip_length, .rate = x.clock.rate, .paused = !x.clock.playing(), .loops = x.loops };
+        return .{ .clip = x.clip, .time = Animation.at(x, core.timing.now()), .length = x.clip_length, .rate = x.clock.rate, .paused = !Animation.running(x.clock), .loops = x.loops };
     }
 
     pub fn seekClip(_: *Loaded, r: W.Studio.Ref, t: f64) Ret("seekClip") {
         return changeClip(r, struct {
             fn f(x: *PosingSystem.Playing, now: u64, to: f64) void {
-                x.clock = x.clock.seeked(@max(to, 0), now);
+                x.clock = Animation.seeked(x.clock, @max(to, 0), now);
             }
         }.f, t);
     }
@@ -279,9 +276,7 @@ pub const Impl = struct {
     pub fn pauseClip(_: *Loaded, r: W.Studio.Ref, paused: bool) Ret("pauseClip") {
         return changeClip(r, struct {
             fn f(x: *PosingSystem.Playing, now: u64, on: bool) void {
-                // Held at its end, so it plays from the start again
-                if (!on and !x.loops and x.at(now) >= x.clip_length) x.clock = x.clock.seeked(0, now);
-                x.clock = x.clock.played(!on, now);
+                Animation.pause(x, on, now);
             }
         }.f, paused);
     }
@@ -289,7 +284,7 @@ pub const Impl = struct {
     pub fn setClipRate(_: *Loaded, r: W.Studio.Ref, rate: f64) Ret("setClipRate") {
         return changeClip(r, struct {
             fn f(x: *PosingSystem.Playing, now: u64, to: f64) void {
-                x.clock = x.clock.rated(std.math.clamp(to, 0.01, 100), now);
+                x.clock = Animation.rated(x.clock, std.math.clamp(to, 0.01, 100), now);
             }
         }.f, rate);
     }
@@ -297,9 +292,7 @@ pub const Impl = struct {
     pub fn setClipLoops(_: *Loaded, r: W.Studio.Ref, loops: bool) Ret("setClipLoops") {
         return changeClip(r, struct {
             fn f(x: *PosingSystem.Playing, now: u64, on: bool) void {
-                // From where it is, so it doesn't jump
-                x.clock = x.clock.seeked(x.at(now), now);
-                x.loops = on;
+                Animation.setLoops(x, on, now);
             }
         }.f, loops);
     }

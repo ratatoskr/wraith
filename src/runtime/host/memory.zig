@@ -34,21 +34,24 @@ var changes: host.Owned(Changes) = .{};
 /// So two first calls from one owner don't both make a `Changes`.
 var making: sync.RwLock = .{};
 
-pub fn protect(loaded: *Loaded, address: usize, len: usize, protection: api.Protection) api.ProtectError!api.Protection {
+pub fn protect(loaded: *Loaded, address: usize, len: usize, protection: Protection) api.ProtectError!Protection {
     const record = try changesOf(loaded);
     record.lock.lock();
     defer record.lock.unlock();
     try record.list.ensureUnusedCapacity(loaded.allocator, 1);
-    const old = mem.protect(address, len, convert(mem.Protection, protection)) catch return error.ProtectFailed;
+    const to: mem.Protection = switch (protection) {
+        inline else => |p| @field(mem.Protection, @tagName(p)),
+        _ => return error.ProtectFailed,
+    };
+    const old = mem.protect(address, len, to) catch return error.ProtectFailed;
     record.list.appendAssumeCapacity(.{ .address = address, .len = len, .old = old });
-    return convert(api.Protection, old);
-}
-
-fn convert(comptime To: type, from: anytype) To {
-    return switch (from) {
-        inline else => |p| @field(To, @tagName(p)),
+    // Tuft's own, since it can't know the API
+    return switch (old) {
+        inline else => |p| @field(Protection, @tagName(p)),
     };
 }
+
+const Protection = @import("wraith_api").wraith.Memory.Protection;
 
 fn changesOf(loaded: *Loaded) api.ProtectError!*Changes {
     if (changes.first(&loaded.owner)) |c| return c;

@@ -14,12 +14,26 @@ const host = @import("root.zig");
 const frame = @import("frame.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 
-pub const Point = api.CapturePoint;
+const W = api.wraith;
+pub const Point = W.Capture.Point;
+
+/// A frame as copied: `W.Capture` but with `pixels` borrowed for the call it's passed to, not a blob.
+pub const Image = struct {
+    width: u32 = 0,
+    height: u32 = 0,
+    pitch: u32 = 0,
+    format: W.PixelFormat = .unknown,
+    native_format: u32 = 0,
+    graphics_api: W.GraphicsApi = .unknown,
+    color_space: W.ColorSpace = .srgb,
+    sdr_white_nits: f32 = 200,
+    pixels: []const u8 = &.{},
+};
 
 pub const Event = union(enum) {
     /// Copying started, so what's asked for now waits for the next one.
     started: Point,
-    done: struct { point: Point, image: *const api.Image },
+    done: struct { point: Point, image: *const Image },
     failed: Point,
 };
 
@@ -62,16 +76,17 @@ pub fn fromOverlay(event: tuft_capture.Event, graphics: gfx.Api) void {
         .started => |point| deliver(.{ .started = pointOf(point) }),
         .failed => |point| deliver(.{ .failed = pointOf(point) }),
         .done => |image| {
-            const converted: api.Image = .{
+            // Tuft's own, which can't know the API
+            const converted: Image = .{
                 .width = image.width,
                 .height = image.height,
                 .pitch = image.pitch,
                 .format = switch (image.format) {
-                    inline else => |f| @field(api.PixelFormat, @tagName(f)),
+                    inline else => |f| @field(W.PixelFormat, @tagName(f)),
                 },
                 .native_format = image.native_format,
                 .graphics_api = switch (graphics) {
-                    inline .d3d9, .d3d10, .d3d11, .d3d12, .vulkan, .opengl => |g| @field(api.GraphicsApi, @tagName(g)),
+                    inline .d3d9, .d3d10, .d3d11, .d3d12, .vulkan, .opengl => |g| @field(W.GraphicsApi, @tagName(g)),
                     _ => .unknown,
                 },
                 .color_space = switch (image.color_space) {
@@ -105,29 +120,22 @@ pub fn failAll() void {
 }
 
 const sal = api.salamander;
-const W = api.wraith;
 /// What `display.sal`'s `capture` gives.
 pub const Promise = sal.Plain(W.Display, "capture");
 // Settles back on the thread that asked
 const Request = @import("threads.zig").Back(@import("wraith.zig").ResolverOf(Promise));
 
 /// Settles with a copy of the frame in a blob, which the taker owns.
-fn settle(r: Request, image: *const api.Image) void {
+fn settle(r: Request, image: *const Image) void {
     const pixels = sal.blobs.copy(image.pixels) catch return r.fail(error.Failed);
     r.settle(.{
         .width = image.width,
         .height = image.height,
         .pitch = image.pitch,
-        .format = switch (image.format) {
-            inline else => |f| @field(W.PixelFormat, @tagName(f)),
-        },
+        .format = image.format,
         .native_format = image.native_format,
-        .graphics_api = switch (image.graphics_api) {
-            inline else => |g| @field(W.GraphicsApi, @tagName(g)),
-        },
-        .color_space = switch (image.color_space) {
-            inline else => |c| @field(W.ColorSpace, @tagName(c)),
-        },
+        .graphics_api = image.graphics_api,
+        .color_space = image.color_space,
         .sdr_white_nits = image.sdr_white_nits,
         .pixels = pixels,
     });
@@ -347,7 +355,7 @@ const tests = struct {
     const sdk = @import("wraith_sdk");
 
     const zeros: [16]u8 = .{ 1, 2, 3, 4 } ++ @as([12]u8, @splat(0));
-    const image: api.Image = .{ .width = 4, .height = 1, .pitch = 16, .format = .rgba8, .graphics_api = .d3d11, .pixels = &zeros };
+    const image: Image = .{ .width = 4, .height = 1, .pitch = 16, .format = .rgba8, .graphics_api = .d3d11, .pixels = &zeros };
 
     fn start(loaded: *Loaded) sal.Object(W.Display) {
         loaded.initForTest(testing.allocator, "a");

@@ -136,28 +136,29 @@ pub fn createSlot(loaded: *Loaded, slot: usize, detour: usize, user_data: usize,
 }
 
 /// Before the instruction at `target`, or replacing what `options` says. `handler`'s released if it fails.
-pub fn createMid(loaded: *Loaded, target: usize, handler: MidHandler, options: api.MidOptions) api.HookError!*api.Hook {
-    return midWith(loaded, target, handler, options) catch |err| {
+/// `disabled` doesn't count. `problem` says what was there instead, or what's wrong with `expect`.
+pub fn createMid(loaded: *Loaded, target: usize, handler: MidHandler, options: api.wraith.Hooks.MidOptions, problem: ?*api.AsmProblem) api.HookError!*api.Hook {
+    return midWith(loaded, target, handler, options, problem) catch |err| {
         handler.release();
         return err;
     };
 }
 
-fn midWith(loaded: *Loaded, target: usize, handler: MidHandler, options: api.MidOptions) api.HookError!*api.Hook {
+fn midWith(loaded: *Loaded, target: usize, handler: MidHandler, options: api.wraith.Hooks.MidOptions, problem: ?*api.AsmProblem) api.HookError!*api.Hook {
     var replace: u8 = 0;
     var names: code.Names = .{ .loaded = loaded, .scope = options.names };
     if (options.replace) {
         const expect: ?[]const u8 = if (options.expect.len > 0) options.expect else null;
         var found: Patch.ExpectProblem = .{};
         const size = Patch.replaceSize(target, .{ .size = options.size, .expect = expect, .problem = &found, .resolver = names.resolver() }) catch |err| {
-            if (options.problem) |p| code.describeExpect(err, &found, p);
+            if (problem) |p| code.describeExpect(err, &found, p);
             return errorFor(err, target);
         };
         replace = std.math.cast(u8, size) orelse return error.HookFailed;
     } else if (options.expect.len > 0) {
         var found: Patch.ExpectProblem = .{};
         _ = Patch.expected(target, options.expect, .{ .problem = &found, .resolver = names.resolver() }) catch |err| {
-            if (options.problem) |p| code.describeExpect(err, &found, p);
+            if (problem) |p| code.describeExpect(err, &found, p);
             return errorFor(err, target);
         };
     }
@@ -165,7 +166,8 @@ fn midWith(loaded: *Loaded, target: usize, handler: MidHandler, options: api.Mid
 }
 
 /// Code before the instruction at `target`, which runs after it.
-pub fn createInject(loaded: *Loaded, target: usize, source: []const u8, options: api.InjectOptions, problem: *api.AsmProblem) api.InjectError!*api.Hook {
+/// Only `names` counts.
+pub fn createInject(loaded: *Loaded, target: usize, source: []const u8, options: api.wraith.Patch.Options, problem: *api.AsmProblem) api.InjectError!*api.Hook {
     const allocator = loaded.allocator;
     const record = try allocator.create(Record);
     record.* = .{ .engine = undefined, .loaded = loaded, .user_data = 0 };
@@ -235,14 +237,14 @@ pub fn resumeAt(_: *Loaded, h: *api.Hook) usize {
     return Record.of(h).engine.resume_addr;
 }
 
-pub fn enter(_: *Loaded) api.HookCall {
+pub fn enter(_: *Loaded) api.wraith.Hook.Call {
     // Must be the first thing on this thread since the stub ran
     const engine = Hook.current();
     const record: *Record = @ptrFromInt(engine.user_data);
     return .{
-        .hook = record.handle(),
-        .trampoline = engine.trampoline_addr,
-        .user_data = record.user_data,
+        .hook = @intFromPtr(record.handle()),
+        .original = engine.trampoline_addr,
+        .context = record.user_data,
         .entered = engine.enterCall(),
     };
 }

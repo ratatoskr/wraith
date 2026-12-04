@@ -523,7 +523,7 @@ pub const PluginCall = struct {
     /// The tweak's, then the field's.
     names: []u8,
     name_len: usize,
-    kind: api.TweakEventKind,
+    kind: api.wraith.Tweaks.EventKind,
     value: f64 = 0,
 
     fn tweak(self: PluginCall) []const u8 {
@@ -547,7 +547,7 @@ fn tellPlugin(tw: *Tweaks, t: *Tweak, field: []const u8, value: f64) void {
 }
 
 /// Under the lock.
-fn queueCall(tw: *Tweaks, t: *Tweak, kind: api.TweakEventKind, field: []const u8, value: f64) void {
+fn queueCall(tw: *Tweaks, t: *Tweak, kind: api.wraith.Tweaks.EventKind, field: []const u8, value: f64) void {
     const names = std.mem.concat(tw.allocator, u8, &.{ t.name, field }) catch return;
     tw.calls.append(tw.allocator, .{ .names = names, .name_len = t.name.len, .kind = kind, .value = value }) catch tw.allocator.free(names);
 }

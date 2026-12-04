@@ -5,37 +5,38 @@ const std = @import("std");
 const memory = @import("tuft_mem");
 const Owner = @import("tuft_event").Owner;
 const OnGone = @import("Owned.zig").OnGone;
-const api = @import("wraith_api");
+const W = @import("wraith_api").wraith;
 
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const Names = @import("../Names.zig");
 const OriginalCode = @import("../OriginalCode.zig");
 
-pub fn record(loaded: *Loaded, scan: api.Scan) void {
+pub fn record(loaded: *Loaded, scan: W.Diagnostics.ScanRecord) void {
     const lease = cleanup.lease(&loaded.owner) orelse return;
     defer lease.end();
     Names.global.recordScan(&loaded.owner, &.{
         .name = scan.name,
         .pattern = scan.pattern,
         .start = scan.start,
-        .len = scan.len,
+        .len = scan.length,
         .source = sourceOf(scan.source),
         .first_match = scan.first_match,
         .outcome = switch (scan.outcome) {
             .found => .found,
             .not_unique => .not_unique,
-            .not_found => .not_found,
+            .not_found, _ => .not_found,
         },
         .address = scan.address,
         .ns = scan.ns,
     }) catch {};
 }
 
-pub fn sourceOf(source: api.AddressSource) memory.AddressSource {
+/// Tuft's own, which can't know the API. Live for one from a newer API.
+pub fn sourceOf(source: W.Addresses.Source) memory.AddressSource {
     return switch (source) {
-        .live => .live,
         .snapshot => .snapshot,
         .disk => .disk,
+        .live, _ => .live,
     };
 }
 

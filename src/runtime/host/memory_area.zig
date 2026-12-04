@@ -202,16 +202,10 @@ pub const Impl = struct {
     }
 
     pub fn protect(loaded: *Loaded, address: usize, length: usize, protection: W.Memory.Protection) Read("protect") {
-        const p: api.Protection = switch (protection) {
-            inline .no_access, .read, .read_write, .read_execute, .read_write_execute => |x| @field(api.Protection, @tagName(x)),
-            else => return error.Failed,
-        };
-        const old = host.memory.protect(loaded, address, length, p) catch |err| return switch (err) {
+        if (std.enums.tagName(W.Memory.Protection, protection) == null) return error.Failed;
+        return host.memory.protect(loaded, address, length, protection) catch |err| switch (err) {
             error.ProtectFailed => error.ProtectFailed,
             error.OutOfMemory => error.Failed,
-        };
-        return switch (old) {
-            inline else => |x| @field(W.Memory.Protection, @tagName(x)),
         };
     }
 
@@ -226,11 +220,9 @@ const ScanPromise = sal.Plain(Memory, "scan");
 const NextPromise = sal.Plain(MemoryScan, "next");
 const ScanError = error{ InvalidValue, NoModule, Busy, Failed, Cancelled };
 
-fn typeOf(t: W.Memory.Scan.Type) error{InvalidValue}!scans.Type {
-    return switch (t) {
-        inline .u8, .u16, .u32, .u64, .i8, .i16, .i32, .i64, .f32, .f64, .string, .utf16, .bytes => |x| @field(scans.Type, @tagName(x)),
-        else => error.InvalidValue,
-    };
+/// Not one from a newer API.
+fn typeOf(t: scans.Type) error{InvalidValue}!scans.Type {
+    return if (std.enums.tagName(scans.Type, t) != null) t else error.InvalidValue;
 }
 
 fn startFirst(loaded: *Loaded, options: W.Memory.Scan.Options, resolver: wraith.ResolverOf(ScanPromise)) ScanError!void {
@@ -354,11 +346,10 @@ fn startNext(s: *scans.Scan, compare: W.Memory.Scan.Compare, value: []const u8, 
     const tables = wraith.tablesOf(s.loaded) orelse return error.Cancelled;
     const t = s.value_type;
     const step: scans.Step = switch (compare) {
-        .changed => .{ .next = .{ .compare = .changed } },
-        .unchanged => .{ .next = .{ .compare = .unchanged } },
+        .changed, .unchanged => .{ .next = .{ .compare = compare } },
         .increased, .decreased => blk: {
             if (!scans.isNumber(t)) return error.InvalidValue;
-            break :blk .{ .next = .{ .compare = if (compare == .increased) .increased else .decreased } };
+            break :blk .{ .next = .{ .compare = compare } };
         },
         .exact => blk: {
             _ = scans.boundOf(t, value) catch return error.InvalidValue;
@@ -368,11 +359,7 @@ fn startNext(s: *scans.Scan, compare: W.Memory.Scan.Compare, value: []const u8, 
             if (!scans.isNumber(t)) return error.InvalidValue;
             const low = scans.boundOf(t, value) catch return error.InvalidValue;
             const top: scans.Bound = if (compare == .between) scans.boundOf(t, high) catch return error.InvalidValue else .{};
-            break :blk .{ .next = .{ .compare = switch (compare) {
-                .greater => .greater,
-                .less => .less,
-                else => .between,
-            }, .low = low, .high = top } };
+            break :blk .{ .next = .{ .compare = compare, .low = low, .high = top } };
         },
         else => return error.InvalidValue,
     };

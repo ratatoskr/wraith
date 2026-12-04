@@ -18,7 +18,7 @@ const Inbox = core.Mailbox(watch.Hit, 128);
 
 const Delivery = struct {
     hit: *const watch.Hit,
-    info: api.WatchHit,
+    info: api.wraith.Watch.Hit,
 };
 
 const Bus = core.Event(fn (delivery: *const Delivery) void);
@@ -56,7 +56,7 @@ pub const Record = struct {
         if (self.stopped.load(.acquire)) return;
         if (d.hit.slot != self.slot or !std.meta.eql(d.hit.watch, self.watched)) return;
         const f = self.handler orelse return;
-        f.invoke(.{ .{ .address = d.info.address, .instruction = d.info.instruction, .ip = d.info.ip, .thread = d.info.thread }, cpu_regs.copy(&d.hit.cpu) });
+        f.invoke(.{ d.info, cpu_regs.copy(&d.hit.cpu) });
     }
 
     pub fn stop(self: *Record) void {
@@ -77,20 +77,23 @@ pub const Record = struct {
 var records: host.Owned(Record) = .{};
 
 /// Through `watches.sal`. Released if it fails.
-pub fn add(loaded: *Loaded, address: usize, len: u8, kind: api.WatchKind, handler: Handler) api.WatchError!*Record {
+pub fn add(loaded: *Loaded, address: usize, len: u8, kind: api.wraith.Watch.Kind, handler: Handler) api.WatchError!*Record {
     return watchWith(loaded, address, len, kind, handler) catch |err| {
         handler.release();
         return err;
     };
 }
 
-fn watchWith(loaded: *Loaded, address: usize, len: u8, kind: api.WatchKind, handler: Handler) api.WatchError!*Record {
-    try start();
-    const w: watch.Watch = .{ .address = address, .len = len, .on = switch (kind) {
+fn watchWith(loaded: *Loaded, address: usize, len: u8, kind: api.wraith.Watch.Kind, handler: Handler) api.WatchError!*Record {
+    // Tuft's own, which can't know the API
+    const on: @FieldType(watch.Watch, "on") = switch (kind) {
         .write => .write,
         .access => .access,
         .execute => .execute,
-    } };
+        _ => return error.WatchFailed,
+    };
+    try start();
+    const w: watch.Watch = .{ .address = address, .len = len, .on = on };
     const record = try loaded.allocator.create(Record);
     record.* = .{ .loaded = loaded, .handler = handler, .watched = w, .slot = undefined };
     record.subscription = bus.subscribeUnscoped(record, Record.receive) catch {

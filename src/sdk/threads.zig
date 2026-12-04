@@ -19,7 +19,11 @@ const tasks = @import("tasks.zig");
 const sal = api.salamander;
 const W = api.wraith;
 
-pub const PostStatus = api.PostStatus;
+pub const PostStatus = enum {
+    run,
+    /// Called while it closes, on whichever thread that is.
+    cancelled,
+};
 
 pub const Error = error{ NoFrames, Failed, OwnerGone, OutOfMemory, Unsupported };
 

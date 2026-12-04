@@ -73,17 +73,12 @@ const PluginClips = struct {
 
 /// Null for a kind from a newer API this Wraith doesn't know.
 fn entityOf(loaded: *Loaded, id: W.Scene.Id) ?Entity {
-    const kind: Scene.Kind = switch (id.kind) {
-        _ => return null,
-        inline else => |k| @field(Scene.Kind, @tagName(k)),
-    };
-    return .{ .owner = @intFromPtr(&loaded.owner), .kind = kind, .id = id.key };
+    if (std.enums.tagName(W.Scene.Kind, id.kind) == null) return null;
+    return .{ .owner = @intFromPtr(&loaded.owner), .kind = id.kind, .id = id.key };
 }
 
 fn idOf(e: Entity) W.Scene.Id {
-    return .{ .kind = switch (e.kind) {
-        inline else => |k| @field(W.Scene.Kind, @tagName(k)),
-    }, .key = e.id };
+    return .{ .kind = e.kind, .key = e.id };
 }
 
 pub const Impl = struct {
@@ -159,10 +154,11 @@ test "the posing holder's clips are listed, and its characters driven by what po
     try testing.expect(Impl.drive(&game, id) == null);
     const p = posing_area.posing.?;
     p.playClip(e, list[1]);
-    var x = p.clipOf(e, testing.allocator).?;
-    x.clock = x.clock.played(false, 1).seeked(0.5, 1);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var x = p.clipOf(e, arena.allocator()).?;
+    x.clock = AnimationSystem.seeked(AnimationSystem.played(x.clock, false, 1), 0.5, 1);
     p.setClip(e, x);
-    x.free(testing.allocator);
     try testing.expect(p.active() and p.wanted(e));
     const d = Impl.drive(&game, id).?;
     try testing.expectEqualStrings("wave", d.clip);

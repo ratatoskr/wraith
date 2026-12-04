@@ -15,10 +15,9 @@ const parse = mem.values.parse;
 const max_len = mem.values.max_len;
 const allocator = core.heap.main;
 
-/// What the scanned value is.
-pub const Type = enum { u8, u16, u32, u64, i8, i16, i32, i64, f32, f64, string, utf16, bytes };
-
-pub const Compare = enum { exact, changed, unchanged, increased, decreased, greater, less, between };
+/// What the scanned value is. Callers turn away ones from a newer API.
+pub const Type = @import("wraith_api").wraith.Memory.Scan.Type;
+pub const Compare = @import("wraith_api").wraith.Memory.Scan.Compare;
 
 pub fn kindOf(t: Type) Search.Kind {
     return switch (t) {
@@ -31,6 +30,8 @@ pub fn kindOf(t: Type) Search.Kind {
         .string => .text,
         .utf16 => .text_utf16,
         .bytes => .bytes,
+        // Turned away when the scan starts
+        _ => unreachable,
     };
 }
 
@@ -74,7 +75,7 @@ const Num = union(enum) {
             .i64 => .{ .int = std.mem.readInt(i64, bytes[0..8], .little) },
             .f32 => .{ .float = @as(f32, @bitCast(std.mem.readInt(u32, bytes[0..4], .little))) },
             .f64 => .{ .float = @as(f64, @bitCast(std.mem.readInt(u64, bytes[0..8], .little))) },
-            .string, .utf16, .bytes => unreachable,
+            .string, .utf16, .bytes, _ => unreachable,
         };
     }
 

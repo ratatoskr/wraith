@@ -148,19 +148,17 @@ pub fn countOf(loaded: *Loaded) u32 {
     return records.count(&loaded.owner);
 }
 
-/// Through `input.sal`. Released if it fails.
-pub fn bind(loaded: *Loaded, action: api.Action, fired: Fired) api.KeybindError!*Record {
-    return register(loaded, action, fired) catch |err| {
+/// Through `input.sal`, on `defaults`, its chords as tuft's. Released if it fails.
+pub fn bind(loaded: *Loaded, action: api.wraith.Input.Action, defaults: tuft_input.Keys, fired: Fired) api.KeybindError!*Record {
+    return register(loaded, action, defaults, fired) catch |err| {
         fired.release();
         return err;
     };
 }
 
-fn register(loaded: *Loaded, action: api.Action, fired: Fired) api.KeybindError!*Record {
+fn register(loaded: *Loaded, action: api.wraith.Input.Action, defaults: tuft_input.Keys, fired: Fired) api.KeybindError!*Record {
     if (keybinds == null) return error.KeybindsUnavailable;
     const r = registry orelse return error.KeybindsUnavailable;
-    var defaults: tuft_input.Keys = .one(action.chord);
-    for (action.also) |c| defaults = defaults.with(c);
     if (!defaults.isValid(action.held)) return error.InvalidChord;
     var id_buf: [256]u8 = undefined;
     const id = std.fmt.bufPrint(&id_buf, "{s}.{s}", .{ loaded.name, action.id }) catch {
@@ -175,11 +173,9 @@ fn register(loaded: *Loaded, action: api.Action, fired: Fired) api.KeybindError!
         .id = id,
         .name = action.name,
         .group = loaded.displayName(),
-        .scope = switch (action.scope) {
-            .global => .global,
-            .game => .game,
-        },
-        .kind = .{ .key = .{ .default = defaults, .consume = action.consume, .while_typing = action.while_typing, .held = action.held } },
+        // Tuft's own, which can't know the API
+        .scope = if (action.scope == .game) .game else .global,
+        .kind = .{ .key = .{ .default = defaults, .consume = !action.passthrough, .while_typing = action.while_typing, .held = action.held } },
     }, .{ .key = .{ .ctx = record, .call = Record.fire } }) catch |err| {
         allocator.destroy(record);
         return switch (err) {

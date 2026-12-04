@@ -5,6 +5,7 @@ const std = @import("std");
 
 const memory = @import("tuft_mem");
 const api = @import("wraith_api");
+const W = api.wraith;
 
 const Owner = @import("Owner.zig");
 
@@ -32,11 +33,7 @@ pub fn detach() void {
     attached = false;
 }
 
-pub const Found = struct {
-    address: usize,
-    /// Not live means something hooked the code it was found in.
-    source: memory.AddressSource,
-};
+pub const Found = W.Addresses.Found;
 
 pub const Error = error{ NotFound, Unreadable, InvalidAddress, Unavailable, Failed };
 
@@ -49,11 +46,7 @@ pub fn findText(text: []const u8) Error!Found {
         error.InvalidAddress => error.InvalidAddress,
         else => error.Failed,
     };
-    return .{ .address = found.address, .source = switch (found.source) {
-        .snapshot => .snapshot,
-        .disk => .disk,
-        else => .live,
-    } };
+    return found;
 }
 
 /// Where `sig` is, through the runtime.

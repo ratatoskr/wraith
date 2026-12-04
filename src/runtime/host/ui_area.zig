@@ -147,11 +147,11 @@ pub const UiImpl = struct {
     }
 
     pub fn toast(loaded: *Loaded, t: W.Toast) u32 {
-        return host.ui.toast(loaded, toastOf(t));
+        return host.ui.toast(loaded, t);
     }
 
     pub fn updateToast(loaded: *Loaded, id: u32, t: W.Toast) bool {
-        return host.ui.toastUpdate(loaded, id, toastOf(t));
+        return host.ui.toastUpdate(loaded, id, t);
     }
 
     pub fn dismissToast(loaded: *Loaded, id: u32) void {
@@ -163,11 +163,7 @@ pub const UiImpl = struct {
     }
 
     pub fn setCursorHint(loaded: *Loaded, hint: W.Ui.CursorHint) void {
-        host.ui.setCursorHint(loaded, switch (hint) {
-            .visible => .visible,
-            .hidden => .hidden,
-            else => .auto,
-        });
+        host.ui.setCursorHint(loaded, hint);
     }
 
     pub fn setMouseFree(loaded: *Loaded, free: bool) void {
@@ -175,11 +171,11 @@ pub const UiImpl = struct {
     }
 
     pub fn takeInput(loaded: *Loaded, device: W.Ui.InputDevice, take: bool) void {
-        host.ui.takeInput(loaded, deviceOf(device) orelse return, take);
+        host.ui.takeInput(loaded, device, take);
     }
 
     pub fn inputTaken(loaded: *Loaded, device: W.Ui.InputDevice) bool {
-        return host.ui.inputTaken(loaded, deviceOf(device) orelse return false);
+        return host.ui.inputTaken(loaded, device);
     }
 
     pub fn holdMouse(loaded: *Loaded, hold: bool) void {
@@ -534,29 +530,6 @@ fn drawList(loaded: *Loaded, comptime get: fn () ui.DrawList) ?sal.Object(DrawLi
     if (!host.ui.inFrame()) return null;
     const t = wraith.tablesOf(loaded) orelse return null;
     return .init(get().ptr, t.draw_list);
-}
-
-fn deviceOf(d: W.Ui.InputDevice) ?api.InputDevice {
-    return switch (d) {
-        .keyboard => .keyboard,
-        .mouse => .mouse,
-        .gamepad => .gamepad,
-        else => null,
-    };
-}
-
-fn toastOf(t: W.Toast) api.Toast {
-    return .{
-        .kind = switch (t.style) {
-            .success => .success,
-            .warning => .warning,
-            .failure => .@"error",
-            else => .info,
-        },
-        .title = t.title,
-        .text = t.text,
-        .seconds = t.seconds,
-    };
 }
 
 /// Edited in place while it's typed in, so the box keeps the edit until it's left.

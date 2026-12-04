@@ -3,11 +3,15 @@
 const std = @import("std");
 const math = @import("tuft_math");
 const Mat4 = math.Mat4;
+const W = @import("wraith_api").wraith;
 const Local = @import("transform.zig").Local;
 
 /// A value in a few words, for diagnostics.
 pub fn summarize(comptime T: type, v: *const T, buf: []u8) []const u8 {
     if (comptime @hasDecl(T, "summary")) return v.summary(buf);
+    if (T == Parent) return print(buf, "{t} #{x}", .{ v.kind, v.key });
+    if (T == Camera) return print(buf, "{d:.0} degrees, near {d:.3}, far {d:.1}", .{ std.math.radiansToDegrees(v.fov), v.near, v.far });
+    if (T == World) return print(buf, "{t} up, looking {t}, {s}-handed, {d} a metre", .{ v.up, v.look, if (v.left_handed) "left" else "right", v.metre });
     return std.fmt.bufPrint(buf, "{any}", .{v.*}) catch buf;
 }
 
@@ -79,14 +83,7 @@ pub const Name = struct {
 };
 
 /// The entity it belongs to, from the same plugin.
-pub const Parent = struct {
-    kind: @import("Table.zig").Kind,
-    id: u64,
-
-    pub fn summary(v: *const Parent, buf: []u8) []const u8 {
-        return print(buf, "{t} #{x}", .{ v.kind, v.id });
-    }
-};
+pub const Parent = W.Scene.Id;
 
 /// Where it is in the world, row-vector style.
 pub const Transform = struct {
@@ -97,19 +94,12 @@ pub const Transform = struct {
     }
 };
 
-pub const Bone = struct {
-    /// The game's own. Kept by it, so stable across frames
-    name: []const u8,
-    /// What players call it, or empty
-    friendly: []const u8 = "",
-    /// Its parent's index, before it, or -1
-    parent: i32,
+pub const Bone = W.Scene.Bone;
 
-    /// `Friendly (name)`, or its name, with `{f}`.
-    pub fn shown(b: Bone) Shown {
-        return .{ .name = b.name, .friendly = b.friendly };
-    }
-};
+/// `Friendly (name)`, or its name, with `{f}`.
+pub fn boneShown(b: Bone) Shown {
+    return .{ .name = b.name, .friendly = b.friendly };
+}
 
 /// Its bones, parents first.
 pub const Skeleton = struct {
@@ -158,27 +148,16 @@ pub const Skeleton = struct {
     }
 };
 
-/// A bone at rest, relative to its parent, in plugins' field order so theirs are taken as they are.
-pub const RestBone = struct {
-    position: math.Vec3,
-    rotation: math.Quat,
-    scale: math.Vec3,
-
-    pub fn local(b: RestBone) Local {
-        return .{ .position = b.position, .rotation = b.rotation, .scale = b.scale };
-    }
-};
-
 /// Each bone at rest, relative to its parent, in its Skeleton's order.
 pub const Rest = struct {
-    locals: []const RestBone,
+    locals: []const Local,
 
     pub fn summary(v: *const Rest, buf: []u8) []const u8 {
         return print(buf, "{d} bones at rest", .{v.locals.len});
     }
 
     pub fn copy(v: Rest, a: std.mem.Allocator) error{OutOfMemory}!Rest {
-        return .{ .locals = try a.dupe(RestBone, v.locals) };
+        return .{ .locals = try a.dupe(Local, v.locals) };
     }
 
     pub fn free(v: Rest, a: std.mem.Allocator) void {
@@ -190,13 +169,7 @@ pub const Rest = struct {
     }
 };
 
-pub const Shape = struct {
-    /// Kept by it and its mesh, so stable across frames
-    name: []const u8,
-    mesh: []const u8,
-    /// Only ever on or off
-    toggle: bool,
-};
+pub const Shape = W.Scene.Shape;
 
 /// Its blend shapes, in the order its weights come in.
 pub const Shapes = struct {
@@ -245,18 +218,7 @@ pub const Shapes = struct {
 };
 
 /// A camera: what the game projects its view through. Its Transform is where it is, the view's inverse.
-pub const Camera = struct {
-    /// The game's own, exactly, row-vector style, since each engine's differs
-    projection: Mat4,
-    /// Vertical, in radians
-    fov: f32,
-    near: f32,
-    far: f32,
-
-    pub fn summary(v: *const Camera, buf: []u8) []const u8 {
-        return print(buf, "{d:.0} degrees, near {d:.3}, far {d:.1}", .{ std.math.radiansToDegrees(v.fov), v.near, v.far });
-    }
-};
+pub const Camera = W.Scene.Camera;
 
 test "names show as Friendly (name), or whichever there is" {
     var buf: [64]u8 = undefined;
@@ -266,20 +228,9 @@ test "names show as Friendly (name), or whichever there is" {
     try std.testing.expectEqualStrings("Rean", try std.fmt.bufPrint(&buf, "{f}", .{shown("Rean", "Rean")}));
 }
 
-pub const Axis = enum(u8) { pos_y, neg_y, pos_z, neg_z, pos_x, neg_x };
-
+pub const Axis = W.Game.Axis;
 /// How the game's world is laid out, from `Game.setWorld`. Not a component.
-pub const World = struct {
-    up: Axis,
-    look: Axis,
-    left_handed: bool,
-    /// Game units per metre, like 100 in Unreal
-    metre: f32,
-
-    pub fn summary(v: *const World, buf: []u8) []const u8 {
-        return print(buf, "{t} up, looking {t}, {s}-handed, {d} a metre", .{ v.up, v.look, if (v.left_handed) "left" else "right", v.metre });
-    }
-};
+pub const World = W.Game.World;
 
 /// The parent's bone it hangs off, by name, for an entity whose parent has a Skeleton.
 pub const Attachment = struct {

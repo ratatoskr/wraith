@@ -14,15 +14,23 @@ pub const capacity = 2048;
 /// Ids kept per request, the one asked with first.
 pub const max_ids = 3;
 
-pub const Kind = enum(u8) { file, bundle, asset, package, scene, other };
-pub const Form = enum(u8) { path, name, key, hash, guid, number };
-pub const Outcome = enum(u8) { asked, loaded, missing };
+const W = @import("wraith_api").wraith;
 
-pub const Kinds = std.EnumSet(Kind);
-
+pub const Kind = W.Resources.Kind;
+pub const Form = W.Resources.IdForm;
+pub const Outcome = W.Resources.Outcome;
+pub const Kinds = W.Resources.Kinds;
 /// What the Workbench can show it as, as its plugin says.
-pub const Previews = @import("wraith_api").wraith.Resources.Previews;
+pub const Previews = W.Resources.Previews;
 
+pub fn hasKind(kinds: Kinds, k: Kind) bool {
+    return switch (k) {
+        inline else => |t| @field(kinds, @tagName(t)),
+        _ => false,
+    };
+}
+
+/// `W.Resources.Id` kept in place, its strings in fixed buffers, so the ring never allocates.
 pub const Id = struct {
     form: Form = .path,
     value: u64 = 0,
@@ -43,6 +51,7 @@ pub const Id = struct {
     }
 };
 
+/// `W.Resources.Request` kept in place, like `Id`.
 pub const Entry = struct {
     seq: u64 = 0,
     /// Since the first request.
@@ -124,7 +133,7 @@ pub fn newest(self: *Resources, kinds: Kinds, out: []Entry) []Entry {
     while (seq > oldest and n < out.len) {
         seq -= 1;
         const e = &self.entries[@intCast(seq % capacity)];
-        if (!kinds.contains(e.kind)) continue;
+        if (!hasKind(kinds, e.kind)) continue;
         out[n] = e.*;
         n += 1;
     }
@@ -159,9 +168,9 @@ test "repeats add up, and the newest of a kind come back oldest first" {
     try testing.expectEqual(2, all[1].count);
     try testing.expectEqualStrings("Villain", all[2].ids[0].text.message());
 
-    const assets = r.newest(.initMany(&.{.asset}), &out);
+    const assets = r.newest(.{ .asset = true }, &out);
     try testing.expectEqual(2, assets.len);
     try testing.expectEqualStrings("Hero", assets[0].ids[0].text.message());
-    try testing.expectEqual(1, r.newest(.initMany(&.{.asset}), out[0..1]).len);
-    try testing.expectEqualStrings("Villain", r.newest(.initMany(&.{.asset}), out[0..1])[0].ids[0].text.message());
+    try testing.expectEqual(1, r.newest(.{ .asset = true }, out[0..1]).len);
+    try testing.expectEqualStrings("Villain", r.newest(.{ .asset = true }, out[0..1])[0].ids[0].text.message());
 }

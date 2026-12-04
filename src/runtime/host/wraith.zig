@@ -916,13 +916,7 @@ const DisplayImpl = struct {
     }
 
     pub fn frameStats(loaded: *Loaded) W.Display.Stats {
-        const Out = W.Display.Stats;
-        const s = host.ui.frameStats(loaded);
-        var out: Out = .{};
-        inline for (comptime std.meta.fieldNames(api.FrameStats)) |n| {
-            @field(out, n) = if (comptime std.mem.eql(u8, n, "total_frames")) @intCast(@field(s, n)) else @field(s, n);
-        }
-        return out;
+        return host.ui.frameStats(loaded);
     }
 
     pub fn times(loaded: *Loaded) []const f32 {
@@ -1135,16 +1129,9 @@ const InputImpl = struct {
             fired.release();
             return error.InvalidChord;
         };
-        const record = keybinds.bind(loaded, .{
-            .id = action.id,
-            .name = action.name,
-            .chord = chord,
-            .also = also_buf[0..action.also.len],
-            .consume = !action.passthrough,
-            .while_typing = action.while_typing,
-            .held = action.held,
-            .scope = if (action.scope == .game) .game else .global,
-        }, fired) catch |err| return keybindError(err);
+        var defaults: tuft_input.Keys = .one(chord);
+        for (also_buf[0..action.also.len]) |c| defaults = defaults.with(c);
+        const record = keybinds.bind(loaded, action, defaults, fired) catch |err| return keybindError(err);
         return .init(record, t.keybind);
     }
 
@@ -1278,17 +1265,14 @@ const DiagnosticsImpl = struct {
     }
 
     pub fn recordScan(loaded: *Loaded, scan: W.Diagnostics.SignatureScan) void {
+        // The older form, saying only whether it read the snapshot
         host.signatures.record(loaded, .{
             .name = scan.name,
             .pattern = scan.pattern,
             .start = scan.start,
-            .len = scan.length,
+            .length = scan.length,
             .source = if (scan.original) .snapshot else .live,
-            .outcome = switch (scan.outcome) {
-                .found => .found,
-                .not_unique => .not_unique,
-                else => .not_found,
-            },
+            .outcome = scan.outcome,
             .address = scan.address,
             .ns = scan.ns,
         });
@@ -1299,21 +1283,7 @@ const DiagnosticsImpl = struct {
     }
 
     pub fn recordScanFrom(loaded: *Loaded, scan: W.Diagnostics.ScanRecord) void {
-        host.signatures.record(loaded, .{
-            .name = scan.name,
-            .pattern = scan.pattern,
-            .start = scan.start,
-            .len = scan.length,
-            .source = apiSource(scan.source),
-            .first_match = scan.first_match,
-            .outcome = switch (scan.outcome) {
-                .found => .found,
-                .not_unique => .not_unique,
-                else => .not_found,
-            },
-            .address = scan.address,
-            .ns = scan.ns,
-        });
+        host.signatures.record(loaded, scan);
     }
 
     pub fn cachedScan(_: *Loaded, start: usize, length: usize, pattern: []const u8, first_match: bool) W.Diagnostics.ScanHit {
@@ -1326,22 +1296,14 @@ const DiagnosticsImpl = struct {
     }
 
     pub fn cacheScan(_: *Loaded, start: usize, length: usize, pattern: []const u8, first_match: bool, hit: W.Diagnostics.ScanHit) void {
-        const kept: ?memory.scans.Hit = if (hit.address == 0) null else .{ .at = hit.address, .source = host.signatures.sourceOf(apiSource(hit.source)) };
+        const kept: ?memory.scans.Hit = if (hit.address == 0) null else .{ .at = hit.address, .source = host.signatures.sourceOf(hit.source) };
         SigCache.global.remember(start, length, pattern, first_match, kept);
     }
 
     pub fn codeCopy(_: *Loaded, start: usize, length: usize, source: W.Addresses.Source) usize {
-        return @intFromPtr(host.signatures.codeCopy(start, length, host.signatures.sourceOf(apiSource(source))));
+        return @intFromPtr(host.signatures.codeCopy(start, length, host.signatures.sourceOf(source)));
     }
 };
-
-fn apiSource(source: W.Addresses.Source) api.AddressSource {
-    return switch (source) {
-        .snapshot => .snapshot,
-        .disk => .disk,
-        else => .live,
-    };
-}
 
 // Sound
 
@@ -1354,10 +1316,7 @@ const SoundImpl = struct {
     }
 
     pub fn playSystem(loaded: *Loaded, which: W.Sound.System) void {
-        host.sound.playSystem(loaded, switch (which) {
-            inline .default, .info, .warning, .@"error", .question, .notification => |s| @field(api.SystemSound, @tagName(s)),
-            else => .default,
-        });
+        host.sound.playSystem(loaded, which);
     }
 
     pub fn stop(loaded: *Loaded) void {

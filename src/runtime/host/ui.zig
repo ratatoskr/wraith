@@ -6,6 +6,7 @@ const Atomic = @import("tuft_arch").atomic.Value;
 const core = @import("wraith_core");
 const tuft_sys = @import("tuft_sys");
 const api = @import("wraith_api");
+const W = api.wraith;
 
 const host = @import("root.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
@@ -169,14 +170,16 @@ fn windowName(buf: []u8, namespace: []const u8, name: []const u8) [:0]const u8 {
     return buf[0 .. shown.len + hashed.len :0];
 }
 
-pub fn inputTaken(_: *Loaded, device: api.InputDevice) bool {
+pub fn inputTaken(_: *Loaded, device: W.Ui.InputDevice) bool {
     const o = overlay orelse return false;
-    return o.taken(deviceOf(device));
+    return o.taken(deviceOf(device) orelse return false);
 }
 
-fn deviceOf(device: api.InputDevice) Overlay.Device {
+/// The overlay's, which can't know the API. Null for one from a newer API.
+fn deviceOf(device: W.Ui.InputDevice) ?Overlay.Device {
     return switch (device) {
         inline else => |d| @field(Overlay.Device, @tagName(d)),
+        _ => null,
     };
 }
 
@@ -193,7 +196,7 @@ pub fn setMouseFree(loaded: *Loaded, free: bool) void {
     o.setMouseFreeHint(free);
 }
 
-pub fn setCursorHint(loaded: *Loaded, hint: api.CursorHint) void {
+pub fn setCursorHint(loaded: *Loaded, hint: W.Ui.CursorHint) void {
     const o = overlay orelse return;
     const lease = requests.lease(&loaded.owner) orelse return;
     defer lease.end();
@@ -202,7 +205,7 @@ pub fn setCursorHint(loaded: *Loaded, hint: api.CursorHint) void {
     o.setCursorHint(switch (hint) {
         .visible => .visible,
         .hidden => .hidden,
-        .auto => .auto,
+        .auto, _ => .auto,
     });
 }
 
@@ -214,12 +217,13 @@ pub fn showCursor(loaded: *Loaded, show: bool) void {
     if (r.shows_cursor.swap(show, .acq_rel) != show) o.requestCursor(show);
 }
 
-pub fn takeInput(loaded: *Loaded, device: api.InputDevice, take: bool) void {
+pub fn takeInput(loaded: *Loaded, device: W.Ui.InputDevice, take: bool) void {
     const o = overlay orelse return;
+    const d = deviceOf(device) orelse return;
     const lease = requests.lease(&loaded.owner) orelse return;
     defer lease.end();
     const r = Requests.of(loaded) orelse return;
-    if (r.takes.getPtr(device).swap(take, .acq_rel) != take) o.take(deviceOf(device), take);
+    if (r.takes.getPtr(device).swap(take, .acq_rel) != take) o.take(d, take);
 }
 
 pub fn holdMouse(loaded: *Loaded, hold: bool) void {
@@ -236,27 +240,28 @@ pub fn mouseMotion() @import("tuft_input").Point {
     return o.mouseMotion();
 }
 
-pub fn toast(loaded: *Loaded, t: api.Toast) api.ToastId {
+/// 0 for none.
+pub fn toast(loaded: *Loaded, t: W.Toast) u32 {
     const o = overlay orelse return 0;
     return o.host.toasts.push(toTuft(loaded, t));
 }
 
-pub fn toastUpdate(loaded: *Loaded, id: api.ToastId, t: api.Toast) bool {
+pub fn toastUpdate(loaded: *Loaded, id: u32, t: W.Toast) bool {
     const o = overlay orelse return false;
     return o.host.toasts.update(id, toTuft(loaded, t));
 }
 
-pub fn toastDismiss(_: *Loaded, id: api.ToastId) void {
+pub fn toastDismiss(_: *Loaded, id: u32) void {
     const o = overlay orelse return;
     o.host.toasts.dismiss(id);
 }
 
-pub fn frameStats(_: *Loaded) api.FrameStats {
+pub fn frameStats(_: *Loaded) W.Display.Stats {
     const o = overlay orelse return .{};
     return o.frames.stats();
 }
 
-/// What the game draws with, by `api.GraphicsApi` name. Null before the first frame. Any thread.
+/// What the game draws with, by `GraphicsApi` name. Null before the first frame. Any thread.
 pub fn graphicsApiName() ?[]const u8 {
     const o = overlay orelse return null;
     const a = o.graphicsApi() orelse return null;
@@ -282,10 +287,14 @@ pub fn frameTimes(_: *Loaded, out: []f32) usize {
     return o.frames.times(out).len;
 }
 
-fn toTuft(loaded: *Loaded, t: api.Toast) ui.Toasts.Toast {
+/// The UI's own, which can't know the API.
+fn toTuft(loaded: *Loaded, t: W.Toast) ui.Toasts.Toast {
     return .{
-        .kind = switch (t.kind) {
-            inline else => |k| @field(ui.Toasts.Kind, @tagName(k)),
+        .kind = switch (t.style) {
+            .success => .success,
+            .warning => .warning,
+            .failure => .@"error",
+            .info, _ => .info,
         },
         .title = if (t.title.len > 0) t.title else loaded.name,
         .text = t.text,
@@ -298,7 +307,7 @@ const Requests = struct {
     loaded: *Loaded,
     shows_cursor: Atomic(bool) = .init(false),
     holds_mouse: Atomic(bool) = .init(false),
-    takes: std.EnumArray(api.InputDevice, Atomic(bool)) = .initFill(.init(false)),
+    takes: std.EnumArray(W.Ui.InputDevice, Atomic(bool)) = .initFill(.init(false)),
 
     fn of(loaded: *Loaded) ?*Requests {
         creating.lock();
@@ -326,9 +335,9 @@ const Requests = struct {
         if (self.holds_mouse.swap(false, .acq_rel)) {
             if (overlay) |o| o.holdMouse(false);
         }
-        for (std.enums.values(api.InputDevice)) |device| {
+        for (std.enums.values(W.Ui.InputDevice)) |device| {
             if (self.takes.getPtr(device).swap(false, .acq_rel)) {
-                if (overlay) |o| o.take(deviceOf(device), false);
+                if (overlay) |o| o.take(deviceOf(device).?, false);
             }
         }
     }
@@ -395,7 +404,7 @@ const tests = struct {
         loaded.name = "kai";
         try testing.expectEqualStrings("kai", toTuft(&loaded, .{}).title);
         try testing.expectEqualStrings("Gold", toTuft(&loaded, .{ .title = "Gold" }).title);
-        try testing.expectEqual(.@"error", toTuft(&loaded, .{ .kind = .@"error" }).kind);
+        try testing.expectEqual(.@"error", toTuft(&loaded, .{ .style = .failure }).kind);
         try testing.expectEqual(0, toast(&loaded, .{}));
 
         var rig: @import("../testing/Rig.zig") = undefined;
@@ -403,7 +412,7 @@ const tests = struct {
         defer rig.deinit();
         setOverlay(rig.overlay);
         defer setOverlay(null);
-        const id = toast(&loaded, .{ .kind = .warning, .text = "Low gold", .seconds = 0 });
+        const id = toast(&loaded, .{ .style = .warning, .text = "Low gold", .seconds = 0 });
         try testing.expect(id != 0);
         for (0..3) |_| rig.present();
         try testing.expectEqual(1, rig.overlay.host.toasts.count());

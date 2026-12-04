@@ -30,21 +30,7 @@ const W = api.wraith;
 
 pub const Error = error{ OwnerGone, Failed };
 
-pub const Options = struct {
-    /// Its tab's label. Empty uses the plugin's name.
-    title: []const u8 = "",
-    /// What it is, like `sheets`. With `id`, how Wraith remembers where it was moved. Empty uses the title.
-    kind: []const u8 = "",
-    /// Which one of its kind, for several at once, like an address.
-    id: []const u8 = "",
-    /// Where it goes the first time it shows. Closed, it comes back from View, or with `focus`.
-    place: W.WorkbenchPanel.Place = .top,
-    /// Lower comes first among tabs in the same place. Wraith's own are 100 apart, from 100, and 0 is after them.
-    order: i32 = 0,
-    /// Inside another tab, as one of its tabs: its kind for one of the plugin's own, like `ffxiv`, else
-    /// `plugin/kind`, like `wraith/debug`.
-    parent: []const u8 = "",
-};
+pub const Options = W.WorkbenchPanel.Options;
 
 /// A panel of yours in the Workbench, gone with the plugin.
 pub const Panel = struct {
@@ -71,7 +57,7 @@ pub fn addPanel(target: anytype, comptime func: fn (@TypeOf(target)) void, optio
     const T = @TypeOf(target);
     if (@typeInfo(T) != .pointer) @compileError("addPanel expects a pointer, found " ++ @typeName(T));
     const owner = Owner.current() orelse return error.OwnerGone;
-    const object = owner.root.ui().addWorkbenchPanel(.{ .title = options.title, .kind = options.kind, .id = options.id, .place = options.place, .order = options.order, .parent = options.parent }, W.WorkbenchPanel.Draw.init(target, func));
+    const object = owner.root.ui().addWorkbenchPanel(options, W.WorkbenchPanel.Draw.init(target, func));
     if (object.table == null) return error.Failed;
     return .{ .object = object };
 }

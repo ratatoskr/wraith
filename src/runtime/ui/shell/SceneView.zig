@@ -10,7 +10,7 @@ const math = @import("tuft_math");
 const host = @import("../../host/root.zig");
 const Scene = @import("../../scene/Scene.zig");
 const Posing = @import("../../posing/Posing.zig");
-const posing_parts = @import("../../posing/components.zig");
+const transform = @import("../../scene/transform.zig");
 const Gizmos = @import("../Gizmos.zig");
 
 const Registry = @import("../../settings/Registry.zig");
@@ -191,8 +191,7 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
     }
     for (self.entities.items) |e| {
         if (!sel.touches(e)) continue;
-        if (v.get(posing_parts.IkChains, &p.chains, e) == null) continue;
-        // Where they're solved to now, keys and all
+        if (p.chains.items(v, e).len == 0) continue;
         var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
         defer arena.deinit();
         drawTargets(s, v, p, e, p.chainsOf(e, arena.allocator()), view_proj, draw_list, thickness, if (free) .{ .mouse = mouse, .best = &best, .dist = &best_dist } else null);
@@ -200,7 +199,7 @@ fn drawSkeletons(self: *SceneView, s: *Scene, p: *Posing, view_proj: Mat4, sel: 
     const b = best orelse return null;
     const bones = (v.get(C.Skeleton, &s.skeleton, b.entity) orelse return null).value.bones;
     const name = bones[b.bone].name;
-    const shown_bone = bones[b.bone].shown();
+    const shown_bone = C.boneShown(bones[b.bone]);
     draw_list.addCircle(b.at, if (b.part == .whole) 6 else 8, hover_colour, 1.5);
     const who = C.shown(if (v.get(C.Name, &s.name, b.entity)) |n| n.value.text else "", if (v.get(C.Friendly, &s.friendly, b.entity)) |n| n.value.text else "");
     const has_who = who.name.len > 0 or who.friendly.len > 0;
@@ -234,20 +233,21 @@ const Seek = struct {
 };
 
 /// Each chain's target, ringed, with a line from its tip, and its pole, if it has one, off its middle.
-fn drawTargets(s: *Scene, v: Scene.View, p: *Posing, e: Entity, chains: []const posing_parts.IkChain, view_proj: Mat4, draw_list: anytype, thickness: f32, seek: ?Seek) void {
+fn drawTargets(s: *Scene, v: Scene.View, p: *Posing, e: Entity, chains: []const Posing.Chain, view_proj: Mat4, draw_list: anytype, thickness: f32, seek: ?Seek) void {
     const bones = (v.get(C.Skeleton, &s.skeleton, e) orelse return).value.bones;
     const to_world = if (v.get(C.Transform, &s.transform, e)) |t| t.value.world else Mat4.identity;
-    for (chains) |c| {
+    for (chains) |chain| {
+        const c = chain.value;
         const space = if (c.space == .character) to_world else Mat4.identity;
         const at = project(view_proj, space.transformPoint(c.target.position)) orelse continue;
         const colour = if (c.enabled) target_colour else dim_colour;
-        const tip = Posing.boneIndex(bones, c.tip) orelse continue;
+        const tip = Posing.boneIndex(bones, chain.key) orelse continue;
         if (p.posed.at(e, tip)) |m| if (project(view_proj, to_world.transformPoint(m.getTranslation()))) |from| draw_list.addLine(from, at, colour, thickness);
         draw_list.addCircle(at, 6, colour, 2);
         draw_list.addCircleFilled(at, 2.5, colour);
         if (seek) |k| k.offer(e, tip, .ik_target, at);
-        const pole = c.pole orelse continue;
-        const pole_at = project(view_proj, space.transformPoint(pole)) orelse continue;
+        if (!c.has_pole) continue;
+        const pole_at = project(view_proj, space.transformPoint(c.pole)) orelse continue;
         var buf: [Posing.max_chain]u32 = undefined;
         const idx = Posing.chainOf(bones, tip, c.bones, &buf);
         if (idx.len >= 3) if (p.posed.at(e, idx[idx.len / 2])) |m| if (project(view_proj, to_world.transformPoint(m.getTranslation()))) |mid| draw_list.addLine(mid, pole_at, pole_colour, 1);
@@ -314,9 +314,9 @@ fn updateTarget(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: 
     };
     const space = if (c.space == .character) to_world else Mat4.identity;
     // On the pole when that's what's picked, while there is one
-    const on_pole = part == .ik_pole and c.pole != null;
+    const on_pole = part == .ik_pole and c.has_pole;
     const world = if (on_pole)
-        Mat4.translation(space.transformPoint(c.pole.?))
+        Mat4.translation(space.transformPoint(c.pole))
     else
         Mat4.transform(c.target.position, c.target.rotation, .one).mul(space);
     // Its own key, so it comes in front as it swaps from the bone to the target or the pole
@@ -336,16 +336,16 @@ fn updateTarget(self: *SceneView, s: *Scene, p: *Posing, g: *Gizmos.Gizmo, sel: 
         const t = to.mul(space.inverse() orelse Mat4.identity);
         if (on_pole) {
             c.pole = t.getTranslation();
-            p.setChain(e, c);
+            p.setChain(e, name, c);
         } else {
             // As its boxes show it, so other picks move the same way, their targets too
             const before: ScenePosing.Edited = .of(p, e, name, arena.allocator());
             c.target = .{ .position = t.getTranslation(), .rotation = t.rotation() };
-            p.setChain(e, c);
+            p.setChain(e, name, c);
             const after: ScenePosing.Edited = .of(p, e, name, arena.allocator());
             ScenePosing.changePicked(s, p, sel, e, name, before.local, after.local);
         }
-        if (c.auto_bake) _ = p.bake(e, c.tip);
+        if (c.auto_bake) _ = p.bake(e, name);
     }
     if (self.drag_from != null and !g.isDragging()) self.endDrag(s);
     self.placed = world;
@@ -358,7 +358,7 @@ fn updateActor(self: *SceneView, s: *Scene, g: *Gizmos.Gizmo, e: Entity) bool {
     const game = s.gamePlacement(e) orelse return self.noGizmo(g);
     const undo = game.inverse() orelse return self.noGizmo(g);
     const moved = s.placement(e) orelse Posing.Local{};
-    const world = moved.matrix().mul(game);
+    const world = transform.matrix(moved).mul(game);
     const key = std.hash.Wyhash.hash(e.id ^ e.owner ^ @backingInt(e.kind) ^ 0x3c, "");
     if (self.shown_for != key) {
         g.show();
@@ -372,7 +372,7 @@ fn updateActor(self: *SceneView, s: *Scene, g: *Gizmos.Gizmo, e: Entity) bool {
             self.dragged.clearRetainingCapacity();
         }
         // As a change in its own axes from where the game has it
-        s.setPlacement(e, .of(to.mul(undo)));
+        s.setPlacement(e, transform.of(to.mul(undo)));
     }
     if (self.drag_from != null and !g.isDragging()) self.endDrag(s);
     self.placed = world;
@@ -410,7 +410,7 @@ fn startDrag(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: 
         if (self.pivot == .each and !pk.is(e, name)) continue;
         if (self.pivot == .middle and ScenePosing.carried(s, sel, pk.entity, b)) continue;
         const world = boneWorld(s, p, pk.entity, b) orelse continue;
-        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneEdit(pk.entity, b)) |l| l.matrix() else Mat4.identity, .world = world };
+        var d: Dragged = .{ .entity = pk.entity, .own = if (p.boneEdit(pk.entity, b)) |l| transform.matrix(l) else Mat4.identity, .world = world };
         d.bone_len = @min(b.len, d.bone_buf.len);
         @memcpy(d.bone_buf[0..d.bone_len], b[0..d.bone_len]);
         self.dragged.append(gpa, d) catch {};
@@ -424,7 +424,7 @@ fn moveTo(self: *SceneView, s: *Scene, p: *Posing, sel: *const Selection, e: Ent
         const bone = d.bone_buf[0..d.bone_len];
         const target = held(d.world, from, to);
         const before = p.boneEdit(d.entity, bone) orelse Posing.Local{};
-        const after: Posing.Local = .of(changedOwn(d.own, d.world, target));
+        const after = transform.of(changedOwn(d.own, d.world, target));
         p.setBoneChange(d.entity, bone, after);
         // Each on its own, the rest take the active one's change, as the boxes do
         if (self.pivot == .each and std.meta.eql(d.entity, e) and std.mem.eql(u8, bone, name)) ScenePosing.changePicked(s, p, sel, e, name, before, after);

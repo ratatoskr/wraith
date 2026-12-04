@@ -220,13 +220,13 @@ const Shot = struct {
     width: u32,
     height: u32,
     pitch: u32,
-    format: api.PixelFormat,
-    color_space: api.ColorSpace,
+    format: api.wraith.PixelFormat,
+    color_space: api.wraith.ColorSpace,
     sdr_white_nits: f32,
     pixels: []u8,
 };
 
-fn startSaving(self: *Screenshot, image: *const api.Image) void {
+fn startSaving(self: *Screenshot, image: *const capture.Image) void {
     const pixels = self.allocator.dupe(u8, image.pixels) catch {
         self.state.store(.idle, .release);
         self.finish(null);
@@ -378,7 +378,7 @@ test "a key press saves the next frame, with an EXR for HDR, and carries the plu
     // Two scRGB half-float pixels, one brighter than SDR
     var pixels: [16]u8 = undefined;
     for ([_]f16{ 0.5, 0.25, 0.125, 1, 4, 2, 1, 1 }, 0..) |v, i| std.mem.writeInt(u16, pixels[i * 2 ..][0..2], @bitCast(v), .little);
-    const image: api.Image = .{ .width = 2, .height = 1, .pitch = 16, .format = .rgba16f, .graphics_api = .d3d11, .color_space = .scrgb, .sdr_white_nits = 80, .pixels = &pixels };
+    const image: capture.Image = .{ .width = 2, .height = 1, .pitch = 16, .format = .rgba16f, .graphics_api = .d3d11, .color_space = .scrgb, .sdr_white_nits = 80, .pixels = &pixels };
     capture.deliver(.{ .done = .{ .point = .before_overlay, .image = &image } });
     shot.saver.?.wait();
     shot.saver = null;

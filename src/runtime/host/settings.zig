@@ -65,16 +65,7 @@ pub const Record = struct {
 
 var records: host.Owned(Record) = .{};
 
-const Common = struct {
-    id: []const u8,
-    name: []const u8,
-    help: []const u8,
-    section: []const u8,
-    scope: api.Scope,
-    restart: bool,
-};
-
-fn register(r: *Registry, loaded: *Loaded, changed: Changed, table: *const anyopaque, def: Common, kind: Registry.Kind) api.SettingError!*Record {
+fn register(r: *Registry, loaded: *Loaded, changed: Changed, table: *const anyopaque, def: Definition, kind: Registry.Kind) api.SettingError!*Record {
     if (!validId(def.id)) return error.InvalidId;
     var id_buf: [160]u8 = undefined;
     const id = std.fmt.bufPrint(&id_buf, "{s}.{s}", .{ loaded.name, def.id }) catch return error.InvalidId;
@@ -86,10 +77,8 @@ fn register(r: *Registry, loaded: *Loaded, changed: Changed, table: *const anyop
         .help = def.help,
         .group = loaded.displayName(),
         .section = def.section,
-        .scope = switch (def.scope) {
-            .global => .global,
-            .game => .game,
-        },
+        // Tuft's own, which can't know the API
+        .scope = if (def.scope == .game) .game else .global,
         .restart = def.restart,
         .kind = kind,
     }, .{ .changed = .{ .ctx = record, .call = Record.onChange } }) catch |err| {
@@ -126,17 +115,7 @@ pub fn add(loaded: *Loaded, def: Definition, changed: Changed, table: *const any
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const kind = kindOfTyped(arena.allocator(), def) catch return error.Failed;
-    return register(r, loaded, changed, table, .{
-        .id = def.id,
-        .name = def.name,
-        .help = def.help,
-        .section = def.section,
-        .scope = switch (def.scope) {
-            .game => .game,
-            else => .global,
-        },
-        .restart = def.restart,
-    }, kind orelse return error.InvalidDefinition) catch |err| typedError(err);
+    return register(r, loaded, changed, table, def, kind orelse return error.InvalidDefinition) catch |err| typedError(err);
 }
 
 /// Null if the default doesn't fit the kind. Options point into `a`, which the registry copies.

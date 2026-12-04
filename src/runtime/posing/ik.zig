@@ -7,40 +7,28 @@ const math = @import("tuft_math");
 const Mat4 = math.Mat4;
 const Vec3 = math.Vec3;
 const Quat = math.Quat;
+const W = @import("wraith_api").wraith;
 
 /// Longer chains are cut to this.
 pub const max_bones = 64;
 
-pub const Request = struct {
-    target: Vec3,
-    /// Where a bend points, for solvers that take one
-    pole: ?Vec3 = null,
-    iterations: u32 = 16,
-    tolerance: f32 = 1e-3,
-    /// The chain's settings, its solver's to read
-    options: []const u8 = "",
-};
+/// `chain` and `bones` as handed to plugins; Wraith's own turn the chain they're given instead.
+pub const Request = W.Ik.Request;
 
 pub const Solve = *const fn (req: *const Request, chain: []Mat4) void;
 
 pub const Builtin = struct {
-    id: []const u8,
-    title: []const u8,
-    help: []const u8,
-    min_bones: u32,
-    /// 0 for no most
-    max_bones: u32,
-    pole: bool,
+    info: W.Ik.Info,
     /// How many a new chain has
     default_bones: u32,
     solve: Solve,
 };
 
 pub const builtins = [_]Builtin{
-    .{ .id = "wraith.two_bone", .title = "Two bone", .help = "Arms and legs: exact, bending toward the pole.", .min_bones = 3, .max_bones = 3, .pole = true, .default_bones = 3, .solve = twoBone },
-    .{ .id = "wraith.ccd", .title = "CCD", .help = "Any length, like tails and spines. Turns each bone toward the target from the tip down.", .min_bones = 2, .max_bones = 0, .pole = false, .default_bones = 3, .solve = ccd },
-    .{ .id = "wraith.fabrik", .title = "FABRIK", .help = "Any length, bending more evenly than CCD.", .min_bones = 2, .max_bones = 0, .pole = false, .default_bones = 3, .solve = fabrik },
-    .{ .id = "wraith.look_at", .title = "Look at", .help = "Turns one bone to point at the target, like a head or an eye.", .min_bones = 1, .max_bones = 1, .pole = false, .default_bones = 1, .solve = lookAt },
+    .{ .info = .{ .id = "wraith.two_bone", .title = "Two bone", .help = "Arms and legs: exact, bending toward the pole.", .min_bones = 3, .max_bones = 3, .pole = true }, .default_bones = 3, .solve = twoBone },
+    .{ .info = .{ .id = "wraith.ccd", .title = "CCD", .help = "Any length, like tails and spines. Turns each bone toward the target from the tip down.", .min_bones = 2, .max_bones = 0, .pole = false }, .default_bones = 3, .solve = ccd },
+    .{ .info = .{ .id = "wraith.fabrik", .title = "FABRIK", .help = "Any length, bending more evenly than CCD.", .min_bones = 2, .max_bones = 0, .pole = false }, .default_bones = 3, .solve = fabrik },
+    .{ .info = .{ .id = "wraith.look_at", .title = "Look at", .help = "Turns one bone to point at the target, like a head or an eye.", .min_bones = 1, .max_bones = 1, .pole = false }, .default_bones = 1, .solve = lookAt },
 };
 
 const tiny = 1e-6;
@@ -90,14 +78,15 @@ fn twoBone(req: *const Request, chain: []Mat4) void {
     // At right angles to `u` in the bend's plane, on the side it bends now, else toward the pole
     var v = w.sub(u.scale(w.dot(u)));
     if (v.lengthSq() < tiny) {
-        const away = if (req.pole) |p| b.sub(p) else Vec3.zero;
+        const away = if (req.has_pole) b.sub(req.pole) else Vec3.zero;
         v = away.sub(u.scale(away.dot(u)));
         if (v.lengthSq() < tiny) v = anyPerpendicular(u);
     }
     v = v.normalize();
     turnToward(chain, 1, w, u.scale(@cos(want)).add(v.scale(@sin(want))));
     turnToward(chain, 0, pos(chain, 2).sub(a), req.target.sub(a));
-    const pole = req.pole orelse return;
+    if (!req.has_pole) return;
+    const pole = req.pole;
     // Round the root-to-target line, the middle toward the pole
     const axis = req.target.sub(a).normalize();
     const mid = pos(chain, 1).sub(a);
@@ -198,7 +187,7 @@ pub fn nearestAxis(dir: Vec3) []const u8 {
 }
 
 pub fn builtin(id: []const u8) ?*const Builtin {
-    for (&builtins) |*b| if (std.mem.eql(u8, b.id, id)) return b;
+    for (&builtins) |*b| if (std.mem.eql(u8, b.info.id, id)) return b;
     return null;
 }
 
@@ -227,7 +216,7 @@ test "two bone reaches the target, keeps its lengths, and bends toward the pole"
         const pole = tp[1];
         const before = arm();
         var chain = before;
-        const req: Request = .{ .target = tp[0], .pole = pole };
+        const req: Request = .{ .target = tp[0], .has_pole = true, .pole = pole };
         twoBone(&req, &chain);
         try testing.expect(pos(&chain, 2).approxEql(req.target, 1e-3));
         try lengthsKept(&before, &chain);

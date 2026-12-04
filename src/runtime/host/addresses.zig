@@ -17,7 +17,7 @@ pub fn get(_: *Loaded, id: []const u8) api.AddressError!usize {
     return Names.global.get(id);
 }
 
-pub fn add(loaded: *Loaded, entry: api.AddressEntry) api.AddressAddError!void {
+pub fn add(loaded: *Loaded, entry: W.Addresses.Entry) api.AddressAddError!void {
     if (entry.id.len == 0 or std.mem.indexOfAny(u8, entry.id, " \t") != null) return error.InvalidId;
     if (entry.address.len == 0) return error.InvalidAddress;
     const lease = cleanup.lease(&loaded.owner) orelse return error.OutOfMemory;
@@ -46,14 +46,14 @@ pub fn remove(loaded: *Loaded, id: []const u8) void {
     Names.global.remove(.plugin, &loaded.owner, full);
 }
 
-pub fn resolve(loaded: *Loaded, text: []const u8, names: []const api.Name, problem: *api.LocationProblem) api.AddressError!usize {
+pub fn resolve(loaded: *Loaded, text: []const u8, names: []const Name, problem: *api.LocationProblem) api.AddressError!usize {
     return (try find(loaded, text, names, problem)).address;
 }
 
 pub const Found = struct { address: usize, source: mem.AddressSource };
 
 /// Like `resolve`, saying which copy of the code it was worked out from.
-pub fn find(loaded: *Loaded, text: []const u8, names: []const api.Name, problem: *api.LocationProblem) api.AddressError!Found {
+pub fn find(loaded: *Loaded, text: []const u8, names: []const Name, problem: *api.LocationProblem) api.AddressError!Found {
     var found: mem.Location.Problem = .{};
     const scope: Scope = .{ .loaded = loaded, .names = names };
     const previous = Names.usePluginSources(sourcesOf(loaded));
@@ -81,13 +81,22 @@ pub fn setSources(loaded: *Loaded, sources: mem.Sources) void {
     loaded.address_sources.store(if (sources.none()) 0 else @bitCast(sources), .release);
 }
 
+const W = api.wraith;
+pub const Name = W.Addresses.Name;
+
+/// The first called `wanted`.
+pub fn findName(names: []const Name, wanted: []const u8) ?usize {
+    for (names) |n| if (std.mem.eql(u8, n.name, wanted)) return n.address;
+    return null;
+}
+
 /// How an owner looks names up: `names`, then its schemas' statics, then its own names unprefixed.
 pub const Scope = struct {
     loaded: ?*Loaded = null,
-    names: []const api.Name = &.{},
+    names: []const Name = &.{},
 
     pub fn resolve(self: *const Scope, name: []const u8) ?usize {
-        if (api.Name.find(self.names, name)) |at| return at;
+        if (findName(self.names, name)) |at| return at;
         const loaded = self.loaded orelse return null;
         if (loaded.schemas) |s| {
             const schema = s.schema();
@@ -215,7 +224,7 @@ const tests = struct {
         try testing.expectEqualStrings("kai", shown[0].group);
 
         var problem: api.LocationProblem = .{};
-        const names = [_]api.Name{.of("mine", 0x40)};
+        const names = [_]Name{.{ .name = "mine", .address = 0x40 }};
         try testing.expectEqual(0x48, try resolve(&loaded, "mine + 8", &names, &problem));
         try testing.expectEqual(@intFromPtr(&value) + 2, try resolve(&loaded, "(kai.hp)+2", &.{}, &problem));
         // Its own, without its name in front

@@ -47,14 +47,14 @@ pub fn destroy(loaded: *Loaded, image: *api.ImageHandle) void {
     Images.global.remove(&loaded.owner, idOf(image));
 }
 
-pub fn size(loaded: *Loaded, image: *api.ImageHandle) api.ImageSize {
-    const s = Images.global.size(&loaded.owner, idOf(image)) orelse return .{};
+pub fn size(loaded: *Loaded, image: *api.ImageHandle) api.wraith.Image.Size {
+    const s = Images.global.size(&loaded.owner, idOf(image)) orelse return .{ .width = 0, .height = 0 };
     return .{ .width = s[0], .height = s[1] };
 }
 
-pub fn textureOf(loaded: *Loaded, image: *api.ImageHandle) api.TextureRef {
-    const ref = Images.global.textureRef(&loaded.owner, idOf(image)) orelse return .{};
-    return .{ .tex_data = ref._TexData, .tex_id = ref._TexID };
+pub fn textureOf(loaded: *Loaded, image: *api.ImageHandle) api.wraith.TextureRef {
+    const ref = Images.global.textureRef(&loaded.owner, idOf(image)) orelse return .{ .data = 0, .id = 0 };
+    return .{ .data = @intFromPtr(ref._TexData), .id = ref._TexID };
 }
 
 fn idOf(image: *api.ImageHandle) u32 {
@@ -82,9 +82,9 @@ const tests = struct {
 
         const pixels: [2 * 1 * 4]u8 = @splat(9);
         const one = try create(&a, 2, 1, &pixels);
-        try testing.expectEqual(api.ImageSize{ .width = 2, .height = 1 }, size(&a, one));
+        try testing.expectEqual(api.wraith.Image.Size{ .width = 2, .height = 1 }, size(&a, one));
         // Only its owner can use it
-        try testing.expectEqual(api.ImageSize{}, size(&b, one));
+        try testing.expectEqual(api.wraith.Image.Size{ .width = 0, .height = 0 }, size(&b, one));
         destroy(&b, one);
         try testing.expectEqual(1, Images.global.count());
         try testing.expectError(error.InvalidImage, create(&a, 2, 2, &pixels));
@@ -93,16 +93,16 @@ const tests = struct {
         const png = try tuft_image.encodePng(testing.allocator, .{ .width = 2, .height = 1, .pixels = @constCast(&pixels) });
         defer testing.allocator.free(png);
         const two = try decode(&a, png);
-        try testing.expectEqual(api.ImageSize{ .width = 2, .height = 1 }, size(&a, two));
+        try testing.expectEqual(api.wraith.Image.Size{ .width = 2, .height = 1 }, size(&a, two));
 
         destroy(&a, one);
         destroy(&a, one);
-        try testing.expectEqual(api.ImageSize{}, size(&a, one));
+        try testing.expectEqual(api.wraith.Image.Size{ .width = 0, .height = 0 }, size(&a, one));
         // No ImGui context, so nothing to draw
-        try testing.expectEqual(null, textureOf(&a, two).tex_data);
+        try testing.expectEqual(0, textureOf(&a, two).data);
         a.deinitForTest();
         try testing.expectEqual(0, Images.global.count());
-        try testing.expectEqual(api.ImageSize{}, size(&a, two));
+        try testing.expectEqual(api.wraith.Image.Size{ .width = 0, .height = 0 }, size(&a, two));
     }
 
     test "drawn in a frame" {
@@ -125,11 +125,11 @@ const tests = struct {
         const image = try create(&a, 1, 1, &pixels);
         c.ImGui_NewFrame();
         const ref = textureOf(&a, image);
-        try testing.expect(ref.tex_data != null);
-        c.ImGui_Image(.{ ._TexData = @ptrCast(@alignCast(ref.tex_data)), ._TexID = ref.tex_id }, .{ .x = 1, .y = 1 });
+        try testing.expect(ref.data != 0);
+        c.ImGui_Image(.{ ._TexData = @ptrFromInt(ref.data), ._TexID = ref.id }, .{ .x = 1, .y = 1 });
         c.ImGui_Render();
         destroy(&a, image);
-        try testing.expectEqual(null, textureOf(&a, image).tex_data);
+        try testing.expectEqual(0, textureOf(&a, image).data);
     }
 };
 

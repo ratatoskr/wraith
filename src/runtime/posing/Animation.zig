@@ -5,6 +5,7 @@ const Animation = @This();
 
 const std = @import("std");
 const sync = @import("tuft_sys").sync;
+const api = @import("wraith_api");
 
 const Scene = @import("../scene/Scene.zig");
 const Entity = Scene.Entity;
@@ -13,18 +14,11 @@ const Entity = Scene.Entity;
 lock: sync.Mutex = .{},
 source: ?Source = null,
 
-/// One of a character's clips, as its engine lists them.
-pub const Clip = struct {
-    id: []const u8,
-    /// Empty for the id
-    title: []const u8 = "",
-    /// Seconds
-    length: f64,
-    loops: bool = false,
-};
-
-/// Where the engine samples a character this frame.
-pub const Sample = struct { clip: []const u8, time: f64 };
+pub const Clip = api.wraith.Animation.Clip;
+pub const Sample = api.wraith.Animation.Sample;
+pub const Clock = api.wraith.Posing.Clock;
+/// One of the engine's clips playing on a character in place of its own animation. Kept, see `Scene.kept`.
+pub const Playing = api.wraith.Posing.Playing;
 
 /// What lists characters' clips: the posing holder's engine plugin.
 pub const Source = struct {
@@ -35,85 +29,63 @@ pub const Source = struct {
     owner: usize,
 };
 
-/// Seconds played, paused or running at `rate`.
-pub const Clock = struct {
-    /// As of `since`
-    at: f64 = 0,
-    /// `core.timing.now` when it last started, 0 while paused
-    since: u64 = 0,
-    rate: f64 = 1,
+/// `c`'s seconds at `now`, by `core.timing.now`.
+pub fn time(c: Clock, now: u64) f64 {
+    if (c.since == 0) return c.at;
+    return c.at + @as(f64, @floatFromInt(now -| c.since)) / std.time.ns_per_s * c.rate;
+}
 
-    pub fn time(c: Clock, now: u64) f64 {
-        if (c.since == 0) return c.at;
-        return c.at + @as(f64, @floatFromInt(now -| c.since)) / std.time.ns_per_s * c.rate;
-    }
+pub fn running(c: Clock) bool {
+    return c.since != 0;
+}
 
-    pub fn playing(c: Clock) bool {
-        return c.since != 0;
-    }
+pub fn played(c: Clock, on: bool, now: u64) Clock {
+    if (on == running(c)) return c;
+    // 0's paused, so a clock that's just started is a tick on
+    return .{ .at = time(c, now), .since = if (on) @max(now, 1) else 0, .rate = c.rate };
+}
 
-    pub fn played(c: Clock, on: bool, now: u64) Clock {
-        if (on == c.playing()) return c;
-        // 0's paused, so a clock that's just started is a tick on
-        return .{ .at = c.time(now), .since = if (on) @max(now, 1) else 0, .rate = c.rate };
-    }
+/// At `t`, playing on from there if it was.
+pub fn seeked(c: Clock, t: f64, now: u64) Clock {
+    return .{ .at = t, .since = if (running(c)) @max(now, 1) else 0, .rate = c.rate };
+}
 
-    /// At `t`, playing on from there if it was.
-    pub fn seeked(c: Clock, t: f64, now: u64) Clock {
-        return .{ .at = t, .since = if (c.playing()) @max(now, 1) else 0, .rate = c.rate };
-    }
+pub fn rated(c: Clock, r: f64, now: u64) Clock {
+    return .{ .at = time(c, now), .since = if (running(c)) @max(now, 1) else 0, .rate = r };
+}
 
-    pub fn rated(c: Clock, r: f64, now: u64) Clock {
-        return .{ .at = c.time(now), .since = if (c.playing()) @max(now, 1) else 0, .rate = r };
-    }
-};
+/// `c` from its start, playing and looping. Its strings are `c`'s.
+pub fn start(c: Clip, now: u64) Playing {
+    return .{ .clip = c.id, .title = c.title, .clip_length = c.length, .loops = true, .clock = played(.{}, true, now) };
+}
 
-/// One of the engine's clips playing on a character in place of its own animation.
-pub const Playing = struct {
-    clip: []const u8,
-    title: []const u8 = "",
-    clip_length: f64,
-    loops: bool,
-    clock: Clock = .{},
+/// Seconds into a clip `length` long: wrapped if it loops, else held at its ends.
+pub fn clipTime(c: Clock, length: f64, loops: bool, now: u64) f64 {
+    const t = time(c, now);
+    if (!(length > 0)) return @max(t, 0);
+    return if (loops) @mod(t, length) else std.math.clamp(t, 0, length);
+}
 
-    /// `c` from its start, playing and looping.
-    pub fn of(c: Clip, now: u64) Playing {
-        return .{ .clip = c.id, .title = c.title, .clip_length = c.length, .loops = true, .clock = (Clock{}).played(true, now) };
-    }
+pub fn at(x: Playing, now: u64) f64 {
+    return clipTime(x.clock, x.clip_length, x.loops, now);
+}
 
-    /// Seconds into the clip: wrapped if it loops, else held at its ends.
-    pub fn at(x: Playing, now: u64) f64 {
-        const t = x.clock.time(now);
-        if (!(x.clip_length > 0)) return @max(t, 0);
-        return if (x.loops) @mod(t, x.clip_length) else std.math.clamp(t, 0, x.clip_length);
-    }
+/// Paused, or playing on. One held at its end plays from the start again.
+pub fn pause(x: *Playing, on: bool, now: u64) void {
+    if (!on and !x.loops and at(x.*, now) >= x.clip_length) x.clock = seeked(x.clock, 0, now);
+    x.clock = played(x.clock, !on, now);
+}
 
-    pub fn shown(x: Playing) []const u8 {
-        return if (x.title.len > 0) x.title else x.clip;
-    }
+/// Looping or not, from where it is, so it doesn't jump.
+pub fn setLoops(x: *Playing, on: bool, now: u64) void {
+    x.clock = seeked(x.clock, at(x.*, now), now);
+    x.loops = on;
+}
 
-    pub fn copy(x: Playing, a: std.mem.Allocator) error{OutOfMemory}!Playing {
-        var out = x;
-        out.clip = try a.dupe(u8, x.clip);
-        errdefer a.free(out.clip);
-        out.title = try a.dupe(u8, x.title);
-        return out;
-    }
-
-    pub fn free(x: Playing, a: std.mem.Allocator) void {
-        a.free(x.clip);
-        a.free(x.title);
-    }
-
-    pub fn eql(x: Playing, y: Playing) bool {
-        return std.mem.eql(u8, x.clip, y.clip) and std.mem.eql(u8, x.title, y.title) and x.clip_length == y.clip_length and
-            x.loops == y.loops and std.meta.eql(x.clock, y.clock);
-    }
-
-    pub fn summary(x: *const Playing, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "playing {s}", .{x.shown()}) catch buf;
-    }
-};
+/// Its title, or the clip's id for none.
+pub fn shown(x: Playing) []const u8 {
+    return if (x.title.len > 0) x.title else x.clip;
+}
 
 pub fn deinit(self: *Animation) void {
     if (self.source) |s| s.release(s.ctx);
@@ -163,24 +135,24 @@ const s_ns = std.time.ns_per_s;
 
 test "a clock pauses, plays at its rate and seeks" {
     var c: Clock = .{};
-    try testing.expectEqual(0, c.time(5 * s_ns));
-    c = c.played(true, 10 * s_ns);
-    try testing.expectApproxEqAbs(2, c.time(12 * s_ns), 1e-9);
-    c = c.rated(0.5, 12 * s_ns);
-    try testing.expectApproxEqAbs(3, c.time(14 * s_ns), 1e-9);
-    c = c.played(false, 14 * s_ns);
-    try testing.expectApproxEqAbs(3, c.time(100 * s_ns), 1e-9);
-    c = c.seeked(1, 100 * s_ns);
-    try testing.expectEqual(1, c.time(200 * s_ns));
+    try testing.expectEqual(0, time(c, 5 * s_ns));
+    c = played(c, true, 10 * s_ns);
+    try testing.expectApproxEqAbs(2, time(c, 12 * s_ns), 1e-9);
+    c = rated(c, 0.5, 12 * s_ns);
+    try testing.expectApproxEqAbs(3, time(c, 14 * s_ns), 1e-9);
+    c = played(c, false, 14 * s_ns);
+    try testing.expectApproxEqAbs(3, time(c, 100 * s_ns), 1e-9);
+    c = seeked(c, 1, 100 * s_ns);
+    try testing.expectEqual(1, time(c, 200 * s_ns));
 }
 
 test "a clip playing wraps when it loops and holds at its end when not" {
-    var x: Playing = .of(.{ .id = "walk", .length = 2 }, 10 * s_ns);
-    try testing.expectApproxEqAbs(1, x.at(13 * s_ns), 1e-9);
+    var x = start(.{ .id = "walk", .length = 2 }, 10 * s_ns);
+    try testing.expectApproxEqAbs(1, at(x, 13 * s_ns), 1e-9);
     x.loops = false;
-    try testing.expectEqual(2, x.at(13 * s_ns));
-    x.clock = x.clock.played(false, 13 * s_ns).seeked(0.5, 13 * s_ns);
-    try testing.expectEqual(0.5, x.at(99 * s_ns));
+    try testing.expectEqual(2, at(x, 13 * s_ns));
+    x.clock = seeked(played(x.clock, false, 13 * s_ns), 0.5, 13 * s_ns);
+    try testing.expectEqual(0.5, at(x, 99 * s_ns));
 }
 
 test "the engine lists clips, and its source goes with its owner" {

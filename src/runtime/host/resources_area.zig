@@ -27,47 +27,18 @@ const allocator = core.heap.main;
 /// Most `recent` gives.
 const max_recent = Resources.capacity;
 
-// Converting
-
-fn kindOf(k: W.Resources.Kind) Resources.Kind {
-    return switch (k) {
-        inline .file, .bundle, .asset, .package, .scene, .other => |t| @field(Resources.Kind, @tagName(t)),
-        _ => .other,
-    };
-}
-
-fn formOf(f: W.Resources.IdForm) Resources.Form {
-    return switch (f) {
-        inline .path, .name, .key, .hash, .guid, .number => |t| @field(Resources.Form, @tagName(t)),
-        _ => .name,
-    };
-}
-
-fn outcomeOf(o: W.Resources.Outcome) Resources.Outcome {
-    return switch (o) {
-        inline .asked, .loaded, .missing => |t| @field(Resources.Outcome, @tagName(t)),
-        _ => .asked,
-    };
-}
-
-fn kindsOf(k: W.Resources.Kinds) Resources.Kinds {
-    var set: Resources.Kinds = .empty;
-    inline for (@typeInfo(Resources.Kind).@"enum".field_names) |name| {
-        if (@field(k, name)) set.insert(@field(Resources.Kind, name));
-    }
-    return set;
-}
+// Kept entries
 
 /// The plugin's request as kept, with what Wraith fills in.
 fn entryOf(request: W.Resources.Request, source: []const u8) Resources.Entry {
     var e: Resources.Entry = .{
-        .kind = kindOf(request.kind),
-        .outcome = outcomeOf(request.outcome),
+        .kind = request.kind,
+        .outcome = request.outcome,
         .thread = @truncate(std.Thread.getCurrentId()),
         .previews = request.previews,
     };
     const n = @min(request.ids.len, Resources.max_ids);
-    for (request.ids[0..n], e.ids[0..n]) |id, *out| out.* = .init(formOf(id.form), id.scope, id.text, id.value);
+    for (request.ids[0..n], e.ids[0..n]) |id, *out| out.* = .init(id.form, id.scope, id.text, id.value);
     e.id_count = @intCast(n);
     e.type.set(request.type);
     e.source.set(source);
@@ -80,14 +51,10 @@ const IdBuf = [Resources.max_ids]W.Resources.Id;
 fn requestOf(e: *const Resources.Entry, ids: *IdBuf) W.Resources.Request {
     for (e.idList(), ids[0..e.id_count]) |*id, *out| out.* = idOf(id);
     return .{
-        .kind = switch (e.kind) {
-            inline else => |t| @field(W.Resources.Kind, @tagName(t)),
-        },
+        .kind = e.kind,
         .ids = ids[0..e.id_count],
         .type = e.type.message(),
-        .outcome = switch (e.outcome) {
-            inline else => |t| @field(W.Resources.Outcome, @tagName(t)),
-        },
+        .outcome = e.outcome,
         .previews = e.previews,
         .source = e.source.message(),
         .thread = e.thread,
@@ -99,9 +66,7 @@ fn requestOf(e: *const Resources.Entry, ids: *IdBuf) W.Resources.Request {
 /// A kept id as the API gives it, pointing into `id`.
 fn idOf(id: *const Resources.Id) W.Resources.Id {
     return .{
-        .form = switch (id.form) {
-            inline else => |t| @field(W.Resources.IdForm, @tagName(t)),
-        },
+        .form = id.form,
         .scope = id.scope.message(),
         .text = id.text.message(),
         .value = id.value,
@@ -121,21 +86,12 @@ pub const Watch = struct {
     stopped: Atomic(bool) = .init(false),
 
     fn fire(self: *Watch, entry: *const Resources.Entry) void {
-        if (!self.kinds.contains(entry.kind)) return;
+        if (!Resources.hasKind(self.kinds, entry.kind)) return;
         var ids: IdBuf = undefined;
-        const r = requestOf(entry, &ids);
-        var raw_ids: [Resources.max_ids]W.Resources.Id.salamander_raw = undefined;
-        for (r.ids, raw_ids[0..r.ids.len]) |id, *o| o.* = .{ .form = id.form, .scope = .init(id.scope), .text = .init(id.text), .value = id.value };
-        self.handler.invoke(.{.{
-            .kind = r.kind,
-            .ids = .init(raw_ids[0..r.ids.len]),
-            .type = .init(r.type),
-            .outcome = r.outcome,
-            .source = .init(r.source),
-            .thread = r.thread,
-            .time_ms = r.time_ms,
-            .count = r.count,
-        }});
+        // Room for the ids as they cross
+        var buf: [Resources.max_ids * @sizeOf(W.Resources.Id.salamander_raw)]u8 align(16) = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&buf);
+        self.handler.invoke(.{sal.toWire(W.Resources.Request.salamander_raw, fixed.allocator(), requestOf(entry, &ids)) catch return});
     }
 
     pub fn going(self: *Watch) bool {
@@ -279,16 +235,7 @@ pub const Shelf = struct {
     finding: bool,
 };
 
-/// An item, copied out of its library.
-pub const Item = struct {
-    path: []const u8,
-    name: []const u8,
-    kind: Resources.Kind,
-    type: []const u8,
-    size: u64,
-    container: bool,
-    previews: Resources.Previews = .{},
-};
+pub const Item = W.Resources.Item;
 
 /// Every library going now, copied into `a`.
 pub fn shelves(a: std.mem.Allocator) ![]Shelf {
@@ -330,7 +277,7 @@ pub fn listItems(a: std.mem.Allocator, id: u64, inside: ?[]const u8) ![]Item {
     for (items, out) |it, *o| o.* = .{
         .path = try a.dupe(u8, it.path),
         .name = try a.dupe(u8, it.name),
-        .kind = kindOf(it.kind),
+        .kind = it.kind,
         .type = try a.dupe(u8, it.type),
         .size = it.size,
         .container = it.container,
@@ -399,7 +346,7 @@ pub const Impl = struct {
         const a = scratch.begin();
         const n: usize = @min(max, max_recent);
         const entries = a.alloc(Resources.Entry, n) catch return &.{};
-        const got = Resources.global.newest(kindsOf(kinds), entries);
+        const got = Resources.global.newest(kinds, entries);
         const ids = a.alloc(IdBuf, got.len) catch return &.{};
         const out = a.alloc(W.Resources.Request, got.len) catch return &.{};
         for (got, ids, out) |*e, *i, *o| o.* = requestOf(e, i);
@@ -411,7 +358,7 @@ pub const Impl = struct {
             handler.release();
             return error.Failed;
         };
-        const w = try startWatch(loaded, kindsOf(kinds), handler);
+        const w = try startWatch(loaded, kinds, handler);
         return .init(w, t.resource_watch);
     }
 

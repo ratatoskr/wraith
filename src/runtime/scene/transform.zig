@@ -2,30 +2,33 @@
 
 const std = @import("std");
 const math = @import("tuft_math");
+const api = @import("wraith_api");
 
 const Vec3 = math.Vec3;
 const Quat = math.Quat;
 const Mat4 = math.Mat4;
 
 /// Scaled, then turned, then moved, like a world transform or a bone's change from its animation.
-pub const Local = struct {
-    rotation: Quat = .identity,
-    position: Vec3 = .zero,
-    scale: Vec3 = .one,
+pub const Local = api.wraith.Posing.Transform;
 
-    pub fn matrix(l: *const Local) Mat4 {
-        return .transform(l.position, l.rotation, l.scale);
-    }
+pub fn matrix(l: Local) Mat4 {
+    return .transform(l.position, l.rotation, l.scale);
+}
 
-    /// `m`'s, which has to be scaled, then turned, then moved.
-    pub fn of(m: Mat4) Local {
-        return .{
-            .scale = .init(m.row(0).xyz().length(), m.row(1).xyz().length(), m.row(2).xyz().length()),
-            .rotation = m.rotation(),
-            .position = m.getTranslation(),
-        };
-    }
-};
+/// No turn, move or scale at all.
+pub fn isNothing(l: Local) bool {
+    const r = l.rotation;
+    return r.x == 0 and r.y == 0 and r.z == 0 and std.meta.eql(l.position, Vec3.zero) and std.meta.eql(l.scale, Vec3.one);
+}
+
+/// `m`'s, which has to be scaled, then turned, then moved.
+pub fn of(m: Mat4) Local {
+    return .{
+        .scale = .init(m.row(0).xyz().length(), m.row(1).xyz().length(), m.row(2).xyz().length()),
+        .rotation = m.rotation(),
+        .position = m.getTranslation(),
+    };
+}
 
 /// How one changed, put on another as it is: the same turn in its own axes, the same move, and the
 /// same scale, as a ratio.
@@ -99,7 +102,7 @@ test "a transform's matrix comes back as the same transform, straight up too" {
     };
     for (cases) |c| {
         const l: Local = .{ .rotation = euler(c[0]), .position = c[1], .scale = c[2] };
-        const back: Local = .of(l.matrix());
+        const back = of(matrix(l));
         try testing.expect(sameTurn(back.rotation, l.rotation));
         try testing.expect(back.position.approxEql(l.position, 1e-4));
         try testing.expect(back.scale.approxEql(l.scale, 1e-4));

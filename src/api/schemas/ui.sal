@@ -26,19 +26,19 @@ namespace WorkbenchPanel {
     enum Place : u8 { top, bottom, left }
 
     struct Options {
-        // Its tab's label
-        string title;
+        // Its tab's label. Empty uses the plugin's name
+        string title = "";
         // What it is, like `sheets`. With `id`, how Wraith remembers where it was moved. Empty uses the title
-        string kind;
+        string kind = "";
         // Which one of its kind, for several at once, like an address. Can be empty
-        string id;
+        string id = "";
         // Where it goes the first time it shows. Closed, it comes back from View, or with `focus`
-        Place place;
+        Place place = top;
         // Lower comes first among tabs in the same place. Wraith's own are 100 apart, from 100, and 0 is after them
-        i32 order;
+        i32 order = 0;
         // Inside another tab, as one of its tabs: its kind for one of the plugin's own, like `ffxiv`, else
         // `plugin/kind`, like `wraith/debug`. Empty for one of its own
-        string parent;
+        string parent = "";
     }
 }
 

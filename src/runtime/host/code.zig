@@ -13,6 +13,8 @@ const host = @import("root.zig");
 const Loaded = @import("../PluginLoader.zig").Loaded;
 const GameNames = @import("../Names.zig");
 const addresses = @import("addresses.zig");
+const W = api.wraith;
+const Name = addresses.Name;
 
 const log = core.log.scoped(.wraith_runtime);
 
@@ -23,7 +25,7 @@ pub const Names = struct {
     resume_at: ?usize = null,
     /// It asked for `original` and there wasn't one.
     missing_original: bool = false,
-    scope: []const api.Name = &.{},
+    scope: []const Name = &.{},
     /// Data `place` is placing, whose names come first.
     pending: ?*const Pending = null,
     /// Where the code's going, which pending data that isn't placed yet goes right by.
@@ -64,7 +66,7 @@ pub fn assemble(loaded: *Loaded, source: []const u8, address: usize, out: []u8, 
 }
 
 /// The names in `scope` that are data we placed, which code using them has to reach.
-pub fn reachOf(scope: []const api.Name, out: []usize) []usize {
+pub fn reachOf(scope: []const Name, out: []usize) []usize {
     var n: usize = 0;
     for (scope) |name| {
         if (n == out.len) break;
@@ -77,13 +79,15 @@ pub fn reachOf(scope: []const api.Name, out: []usize) []usize {
 
 /// The data `place` is placing, by its names.
 pub const Pending = struct {
-    data: []const api.PlaceData,
+    data: []const W.Code.PlaceData,
     placed: []const mem.Placement,
 
     /// Right by `stand_in` till it's placed.
     pub fn find(self: *const Pending, name: []const u8, stand_in: usize) ?usize {
         for (self.data, self.placed) |d, p| {
-            const offset = api.Name.find(d.names(), name) orelse continue;
+            const offset = for (d.names) |n| {
+                if (std.mem.eql(u8, n.name, name)) break n.offset;
+            } else continue;
             return (if (p.data.len > 0) @intFromPtr(p.data.ptr) else stand_in) + offset;
         }
         return null;
@@ -96,7 +100,7 @@ pub const Build = struct {
     source: []const u8,
     problem: *api.AsmProblem,
     loaded: ?*Loaded = null,
-    scope: []const api.Name = &.{},
+    scope: []const Name = &.{},
     pending: ?*const Pending = null,
     /// A real problem, not just not fitting in place.
     failed: ?api.AsmError = null,
@@ -155,13 +159,15 @@ const PatchRecord = struct {
 
 var patches: host.Owned(PatchRecord) = .{};
 
-pub fn patch(loaded: *Loaded, address: usize, bytes: []const u8, options: api.PatchOptions) api.PatchError!*api.Patch {
+/// Only `expect` and `names` count.
+pub fn patch(loaded: *Loaded, address: usize, bytes: []const u8, options: W.Patch.Options) api.PatchError!*api.Patch {
     var names: Names = .{ .loaded = loaded, .scope = options.names };
     const p = engine.Patch.create(address, bytes, .{ .expect = options.expect, .resolver = names.resolver() }) catch |err| return patchError(err, address);
     return keep(loaded, .{ .in_place = p });
 }
 
-pub fn patchAsm(loaded: *Loaded, address: usize, source: []const u8, options: api.AsmPatchOptions, problem: *api.AsmProblem) api.PatchError!*api.Patch {
+/// `disabled` doesn't count.
+pub fn patchAsm(loaded: *Loaded, address: usize, source: []const u8, options: W.Patch.Options, problem: *api.AsmProblem) api.PatchError!*api.Patch {
     var build: Build = .{ .gpa = loaded.allocator, .source = source, .problem = problem, .loaded = loaded, .scope = options.names };
     var expect_problem: engine.Patch.ExpectProblem = .{};
     var expect_names: Names = .{ .loaded = loaded, .scope = options.names };
@@ -203,7 +209,7 @@ fn keep(loaded: *Loaded, made: @FieldType(PatchRecord, "engine")) api.PatchError
 }
 
 /// Says where the instructions there end, so the size can be fixed.
-fn describeSplit(address: usize, options: api.AsmPatchOptions, problem: *api.AsmProblem) void {
+fn describeSplit(address: usize, options: W.Patch.Options, problem: *api.AsmProblem) void {
     var names: Names = .{ .scope = options.names };
     const size: usize = if (options.size > 0) options.size else engine.Patch.expected(address, options.expect, .{ .resolver = names.resolver() }) catch 0;
     var buf: [200]u8 = undefined;
@@ -349,7 +355,7 @@ pub fn free(loaded: *Loaded, address: usize) void {
 }
 
 /// Data and the code that reads it, placed as one by `engine.Batch`.
-pub fn place(loaded: *Loaded, request: api.PlaceRequest, data_out: []usize, code_out: []*api.Patch, problem: *api.PlaceProblem) api.PlaceError!void {
+pub fn place(loaded: *Loaded, request: W.Code.PlaceRequest, data_out: []usize, code_out: []*api.Patch, problem: *api.PlaceProblem) api.PlaceError!void {
     if (data_out.len != request.data.len or code_out.len != request.code.len) return error.PatchFailed;
     const gpa = loaded.allocator;
     const data_n = request.data.len;
@@ -359,7 +365,7 @@ pub fn place(loaded: *Loaded, request: api.PlaceRequest, data_out: []usize, code
     defer gpa.free(placed);
     const data = try gpa.alloc(engine.Batch.Data, data_n);
     defer gpa.free(data);
-    for (request.data, data) |d, *out| out.* = .{ .len = @max(d.len, 1), .alignment = @max(d.alignment, 1) };
+    for (request.data, data) |d, *out| out.* = .{ .len = @max(d.size, 1), .alignment = if (d.alignment == 0) 8 else d.alignment };
     var pending: Pending = .{ .data = request.data, .placed = placed };
 
     const builds = try gpa.alloc(Build, code_n);
@@ -374,11 +380,11 @@ pub fn place(loaded: *Loaded, request: api.PlaceRequest, data_out: []usize, code
     var reach: [16]usize = undefined;
     var reach_n: usize = 0;
     for (request.code, builds, expect_names, code) |c, *b, *e, *out| {
-        b.* = .{ .gpa = gpa, .source = c.source(), .problem = &problem.problem, .loaded = loaded, .scope = c.names(), .pending = &pending };
-        e.* = .{ .loaded = loaded, .scope = c.names() };
-        out.* = .{ .address = c.address, .build = b.of() };
-        if (!c.inject) out.replace = .{ .size = c.size, .expect = c.expect(), .problem = &expect_problem, .resolver = e.resolver() };
-        reach_n += reachOf(c.names(), reach[reach_n..]).len;
+        b.* = .{ .gpa = gpa, .source = c.source, .problem = &problem.problem, .loaded = loaded, .scope = c.names, .pending = &pending };
+        e.* = .{ .loaded = loaded, .scope = c.names };
+        out.* = .{ .address = c.target, .build = b.of() };
+        if (!c.inject) out.replace = .{ .size = c.size, .expect = c.expect, .problem = &expect_problem, .resolver = e.resolver() };
+        reach_n += reachOf(c.names, reach[reach_n..]).len;
     }
 
     // Made first, so nothing but keeping them can fail once it's placed
@@ -404,9 +410,9 @@ pub fn place(loaded: *Loaded, request: api.PlaceRequest, data_out: []usize, code
         if (builds[i].failed) |failed| return failed;
         problem.problem = .{};
         const c = request.code[i];
-        if (err == error.SplitsInstruction) describeSplit(c.address, .{ .size = c.size, .expect = c.expect(), .names = c.names() }, &problem.problem);
+        if (err == error.SplitsInstruction) describeSplit(c.target, .{ .size = c.size, .expect = c.expect, .names = c.names }, &problem.problem);
         describeExpect(err, &expect_problem, &problem.problem);
-        return patchError(err, c.address);
+        return patchError(err, c.target);
     };
 
     var ok = true;
@@ -431,7 +437,7 @@ pub fn place(loaded: *Loaded, request: api.PlaceRequest, data_out: []usize, code
     }
     var kept_data: usize = 0;
     for (placed, kept_blocks, request.data, data_out) |p, block, d, *out| {
-        out.* = keepBlock(block, loaded, p, d.len) catch {
+        out.* = keepBlock(block, loaded, p, d.size) catch {
             ok = false;
             continue;
         };
@@ -589,7 +595,7 @@ const tests = struct {
             if (!near and (reaches or d < 0x8000_0000)) return error.SkipZigTest;
 
             var problem: api.AsmProblem = .{};
-            const names = [_]api.Name{.of("d", d)};
+            const names = [_]Name{.{ .name = "d", .address = d }};
             const p = try patchAsm(&loaded, at, source, .{ .size = 10, .names = &names }, &problem);
             defer patchDestroy(&loaded, p);
             const record = PatchRecord.of(p);

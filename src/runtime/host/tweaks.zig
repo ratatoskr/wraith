@@ -153,73 +153,53 @@ fn addKept(loaded: *Loaded, section: []const u8, definition: W.Tweaks.Definition
     try place(&loaded.owner, entry);
 }
 
+/// As the tweak file's model, which scripts' tweaks share.
 fn typed(loaded: *Loaded, d: W.Tweaks.Definition, handler: Handler) api.TweakError!*Entry {
+    if (!validId(d.id)) return error.InvalidId;
     var arena: std.heap.ArenaAllocator = .init(allocator);
     errdefer arena.deinit();
     const a = arena.allocator();
-    const fields = try a.alloc(api.TweakField, d.fields.len);
+    const fields = try a.alloc(api.tweak.Field, d.fields.len);
     for (d.fields, fields) |f, *out| {
+        if (f.name.len == 0) return error.InvalidDefinition;
         const choices = try a.alloc(api.tweak.Choice, f.choices.len);
         for (f.choices, choices) |ch, *c| c.* = .{ .value = ch.value, .label = try a.dupe(u8, ch.label) };
+        const name = try a.dupe(u8, f.name);
         out.* = .{
-            .name = try a.dupe(u8, f.name),
+            .name = name,
             .type = switch (f.type) {
                 inline .f64, .f32, .i64, .i32, .i16, .i8, .u64, .u32, .u16, .u8, .bool => |t| @field(api.tweak.Type, @tagName(t)),
-                else => return error.InvalidDefinition,
+                _ => return error.InvalidDefinition,
             },
             .value = f.value,
-            .label = try a.dupe(u8, f.label),
+            .label = if (f.label.len > 0) try a.dupe(u8, f.label) else name,
             .toggle = f.toggle,
             .hex = f.hex,
             .min = if (f.has_min) f.min else null,
             .max = if (f.has_max) f.max else null,
-            .key = try a.dupe(u8, f.key),
+            .key = try chord(f.key),
             .choices = choices,
         };
     }
-    const entry = try build(&arena, &loaded.owner, loaded.name, loaded.displayName(), .{
-        .id = try a.dupe(u8, d.id),
-        .title = try a.dupe(u8, d.title),
-        .key = try a.dupe(u8, d.key),
-        .mode = if (d.mode == .toggle) .toggle else .action,
-        .fields = fields,
-    }, handler);
-    entry.opens = d.mode == .open;
-    return entry;
-}
-
-/// Takes `arena` once it's made, which `def` points into.
-fn build(arena: *std.heap.ArenaAllocator, owner: *Owner, plugin: []const u8, plugin_title: []const u8, def: api.TweakDefinition, handler: Handler) api.TweakError!*Entry {
-    const a = arena.allocator();
-    if (!validId(def.id)) return error.InvalidId;
-    const fields = try a.alloc(api.tweak.Field, def.fields.len);
-    for (fields, def.fields) |*dst, src| {
-        if (src.name.len == 0) return error.InvalidDefinition;
-        dst.* = .{
-            .name = src.name,
-            .type = src.type,
-            .value = src.value,
-            .label = if (src.label.len > 0) src.label else src.name,
-            .toggle = src.toggle,
-            .hex = src.hex,
-            .min = src.min,
-            .max = src.max,
-            .key = try chord(src.key),
-            .choices = src.choices,
-        };
-    }
+    const id = try a.dupe(u8, d.id);
     const entry = try a.create(Entry);
     entry.* = .{
-        .owner = owner,
-        .name = try std.fmt.allocPrint(a, "{s}:{s}", .{ plugin, def.id }),
-        .plugin = try a.dupe(u8, plugin),
-        .plugin_title = try a.dupe(u8, plugin_title),
-        .id = def.id,
-        .def = .{ .title = if (def.title.len > 0) def.title else null, .key = try chord(def.key), .mode = def.mode, .fields = fields },
+        .owner = &loaded.owner,
+        .name = try std.fmt.allocPrint(a, "{s}:{s}", .{ loaded.name, id }),
+        .plugin = try a.dupe(u8, loaded.name),
+        .plugin_title = try a.dupe(u8, loaded.displayName()),
+        .id = id,
+        .def = .{
+            .title = if (d.title.len > 0) try a.dupe(u8, d.title) else null,
+            .key = try chord(d.key),
+            .mode = if (d.mode == .toggle) .toggle else .action,
+            .fields = fields,
+        },
         .handler = handler,
         .arena = undefined,
     };
-    entry.arena = arena.*;
+    entry.opens = d.mode == .open;
+    entry.arena = arena;
     return entry;
 }
 
@@ -295,7 +275,7 @@ pub const Reading = struct {
 pub const Result = enum { ok, failed, gone };
 
 /// Render thread, with no locks held, since the plugin can add and remove from inside.
-pub fn call(name: []const u8, event: api.TweakEvent, problem: *api.TweakProblem) Result {
+pub fn call(name: []const u8, event: W.Tweaks.Event, problem: *api.TweakProblem) Result {
     const entry = blk: {
         lock.lockShared();
         defer lock.unlockShared();
@@ -310,9 +290,7 @@ pub fn call(name: []const u8, event: api.TweakEvent, problem: *api.TweakProblem)
     calling += 1;
     defer calling -= 1;
     entry.handler.invoke(.{.{
-        .kind = switch (event.kind) {
-            inline else => |k| @field(W.Tweaks.EventKind, @tagName(k)),
-        },
+        .kind = event.kind,
         .field = .init(event.field),
         .value = event.value,
     }}) catch |err| {

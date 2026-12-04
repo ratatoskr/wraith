@@ -17,8 +17,8 @@ namespace Posing {
     // Scaled, then turned, then moved
     struct Transform {
         Vec3 position;
-        Quat rotation;
-        Vec3 scale;
+        Quat rotation = { w: 1 };
+        Vec3 scale = { x: 1, y: 1, z: 1 };
     }
 
     struct BonePose {
@@ -33,25 +33,6 @@ namespace Posing {
         f32 weight;
     }
 
-    // A `.pose` file, as JSON: a character as posed, and the edits that made it.
-    struct PoseFile {
-        // Goes up when what's in it changes
-        u32 version;
-        string actor;
-        // Each bone relative to its parent, as posed
-        []BonePose bones;
-        // Only the player's changes, each in its bone's own axes, on top of its animation. Till version 3
-        []BonePose edits;
-        // Every shape's weight, as posed
-        []ShapePose shapes;
-        // Till version 3
-        []ShapePose shape_edits;
-        // IK chains, from version 2
-        []IkChain ik;
-        // Every edit, of every kind, from version 3
-        []Edit changes;
-    }
-
     enum EditMode : u8 {
         // On top of the game's, which still moves under it
         relative,
@@ -59,23 +40,44 @@ namespace Posing {
         absolute,
     }
 
-    enum EditValueKind : u8 { transform, weight }
-
-    union EditValue : EditValueKind {
-        Transform transform;
-        f32 weight;
+    // A bone's change from its animation, in its own axes, keyed by the bone's name.
+    struct BoneEdit {
+        Transform change;
+        EditMode mode;
     }
 
-    // One of the player's edits, of any kind.
-    struct Edit {
-        // Its kind, like `bones`, `shapes` or `placement`
-        string table;
-        // What it's within, like a shape's mesh, empty for every one
-        string scope;
-        // What it's on, like a bone, empty for the character itself
-        string key;
-        EditMode mode;
-        EditValue value;
+    // A blend shape's weight, keyed by `mesh/shape`.
+    struct ShapeEdit {
+        // Empty for every mesh's shape named `shape`
+        string mesh;
+        string shape;
+        f32 weight;
+        EditMode mode = absolute;
+    }
+
+    // Seconds played, paused or running at `rate`.
+    struct Clock {
+        // As of `since`
+        f64 at;
+        // When it last started, by Wraith's clock, 0 while paused
+        u64 since;
+        f64 rate = 1;
+    }
+
+    // An engine clip a character plays in place of its own animation.
+    struct Playing {
+        string clip;
+        // As shown, or empty for the clip
+        string title;
+        // Seconds
+        f64 clip_length;
+        bool loops;
+        Clock clock;
+    }
+
+    // Held where it is, edits and all, whatever the game animates.
+    struct Frozen {
+        bool held = true;
     }
 
     enum IkSpace : u8 {
@@ -84,14 +86,12 @@ namespace Posing {
         world,
     }
 
-    // A chain of bones turned so its tip reaches a target, every frame after the edits.
+    // A chain of bones turned so its tip reaches a target, every frame after the edits. Keyed by its tip.
     struct IkChain {
-        // The last bone, which reaches the target
-        string tip;
         // How many, the tip and those above it
-        u32 bones;
+        u32 bones = 2;
         // An `Ik.Info` id, like `wraith.two_bone`, or `plugin.id` for a plugin's
-        string solver;
+        string solver = "wraith.ccd";
         // In `space`. Its rotation only counts with `match_rotation`
         Transform target;
         IkSpace space;
@@ -99,14 +99,14 @@ namespace Posing {
         bool has_pole;
         Vec3 pole;
         // 0 to 1
-        f32 weight;
-        bool enabled;
+        f32 weight = 1;
+        bool enabled = true;
         // Not solved each frame. Moving the target bakes it into the edits instead
         bool auto_bake;
         // The tip turned to the target's rotation too
         bool match_rotation;
-        u32 iterations;
-        f32 tolerance;
+        u32 iterations = 16;
+        f32 tolerance = 0.001;
         // The solver's own settings
         string options;
     }
@@ -134,8 +134,8 @@ namespace Ik {
         Vec3 target;
         bool has_pole;
         Vec3 pole;
-        u32 iterations;
-        f32 tolerance;
+        u32 iterations = 16;
+        f32 tolerance = 0.001;
         // The chain's own settings, as `DrawOptions` left them
         string options;
     }

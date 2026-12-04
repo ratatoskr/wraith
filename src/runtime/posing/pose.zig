@@ -59,11 +59,7 @@ pub fn nearlyNothing(l: transform.Local) bool {
         l.scale.approxEql(.one, same_distance);
 }
 
-/// No turn, move or scale at all.
-pub fn isNothing(l: transform.Local) bool {
-    const r = l.rotation;
-    return r.x == 0 and r.y == 0 and r.z == 0 and std.meta.eql(l.position, math.Vec3.zero) and std.meta.eql(l.scale, math.Vec3.one);
-}
+pub const isNothing = transform.isNothing;
 
 const testing = std.testing;
 const euler = transform.euler;

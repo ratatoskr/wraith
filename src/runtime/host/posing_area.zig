@@ -44,11 +44,8 @@ pub fn stop(allocator: std.mem.Allocator) void {
 
 /// Null for a kind from a newer API this Wraith doesn't know.
 fn entityOf(loaded: *Loaded, id: W.Scene.Id) ?Entity {
-    const kind: Scene.Kind = switch (id.kind) {
-        _ => return null,
-        inline else => |k| @field(Scene.Kind, @tagName(k)),
-    };
-    return .{ .owner = @intFromPtr(&loaded.owner), .kind = kind, .id = id.key };
+    if (std.enums.tagName(W.Scene.Kind, id.kind) == null) return null;
+    return .{ .owner = @intFromPtr(&loaded.owner), .kind = id.kind, .id = id.key };
 }
 
 const gpa = core.heap.main;
@@ -69,23 +66,13 @@ fn fullId(buf: []u8, loaded: *Loaded, id: []const u8) ?[]const u8 {
 const PluginSolver = struct {
     solve: W.Ik.Solve,
     options: ?W.Ik.DrawOptions,
-    names: std.ArrayList(sal.String) = .empty,
+    /// Each call's request as it crosses
+    arena: std.heap.ArenaAllocator = .init(gpa),
 
-    fn solveFn(ctx: *anyopaque, req: *const ik.Request, names: []const []const u8, chain: []math.Mat4) void {
+    fn solveFn(ctx: *anyopaque, req: *const ik.Request, chain: []math.Mat4) void {
         const self: *PluginSolver = @ptrCast(@alignCast(ctx));
-        self.names.resize(gpa, names.len) catch return;
-        for (names, self.names.items) |n, *o| o.* = .init(n);
-        const got = self.solve.invoke(.{.{
-            .chain = .init(chain),
-            .bones = .init(self.names.items),
-            .target = req.target,
-            .has_pole = req.pole != null,
-            .pole = req.pole orelse .zero,
-            .iterations = req.iterations,
-            .tolerance = req.tolerance,
-            .options = .init(req.options),
-        }});
-        const out = got;
+        _ = self.arena.reset(.retain_capacity);
+        const out = self.solve.invoke(.{sal.toWire(W.Ik.Request.salamander_raw, self.arena.allocator(), req.*) catch return});
         // Empty leaves it, and the wrong length's ignored
         if (out.len == chain.len) @memcpy(chain, out);
     }
@@ -100,7 +87,7 @@ const PluginSolver = struct {
         const self: *PluginSolver = @ptrCast(@alignCast(ctx));
         self.solve.release();
         if (self.options) |o| o.release();
-        self.names.deinit(gpa);
+        self.arena.deinit();
         gpa.destroy(self);
     }
 };
@@ -136,15 +123,9 @@ fn addSolverFor(loaded: *Loaded, info: W.Ik.Info, solve: W.Ik.Solve, options: ?W
     };
     ps.* = .{ .solve = solve, .options = options };
     // Released by `add` on error too
-    p.solvers.add(@intFromPtr(&loaded.owner), .{
-        .id = id.?,
-        .title = info.title,
-        .help = info.help,
-        .min_bones = info.min_bones,
-        .max_bones = info.max_bones,
-        .pole = info.pole,
-        .default_bones = info.min_bones,
-    }, .{
+    var named = info;
+    named.id = id.?;
+    p.solvers.add(@intFromPtr(&loaded.owner), .{ .ik = named, .default_bones = info.min_bones }, .{
         .ctx = ps,
         .solve = PluginSolver.solveFn,
         .draw = if (options != null) PluginSolver.drawFn else null,
@@ -227,11 +208,11 @@ test "a plugin's IK solver is called by its full id, and goes with the plugin" {
     try Impl.addSolver(&game, .{ .id = "foot", .title = "Foot", .min_bones = 2, .max_bones = 2 }, W.Ik.Solve.init(&foot, Foot.solve), null);
     const p = posing.?;
     var chain = [_]math.Mat4{ .identity, .translation(.init(1, 0, 0)) };
-    const req: ik.Request = .{ .target = .init(0, 3, 0) };
-    try testing.expect(p.solvers.solve("kai.foot", &req, &.{ "knee", "ankle" }, &chain));
+    const req: ik.Request = .{ .chain = &chain, .bones = &.{ "knee", "ankle" }, .target = .init(0, 3, 0) };
+    try testing.expect(p.solvers.solve("kai.foot", &req, &chain));
     try testing.expectEqual(2, foot.bones);
     try testing.expect(chain[1].getTranslation().approxEql(.init(0, 3, 0), 1e-6));
     game.deinitForTest();
     gone = true;
-    try testing.expect(!p.solvers.solve("kai.foot", &req, &.{}, &chain));
+    try testing.expect(!p.solvers.solve("kai.foot", &req, &chain));
 }
